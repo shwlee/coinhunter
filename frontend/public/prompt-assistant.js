@@ -1,11 +1,16 @@
 ﻿import { api } from './account.js';
 import { buildCopyablePrompt, hasPromptSource, validatePromptContract } from './prompt-builder.js';
 import { normalizeStrategyInput } from '../../shared/algorithm-strategy.js';
+import { algorithmLanguage } from './algorithm-languages.js';
 
-export function initializePromptAssistant({ source, priorities, emptyAlgorithm }) {
+export function initializePromptAssistant({
+  source,
+  priorities,
+  emptyAlgorithm,
+  language = () => 'javascript',
+}) {
   const $ = (id) => document.getElementById(id);
   let contract = null,
-    lastContentVersion = null,
     loading = false,
     copying = false,
     current = null,
@@ -13,6 +18,9 @@ export function initializePromptAssistant({ source, priorities, emptyAlgorithm }
     previousProblem = '',
     revision = 0,
     documentEpoch = 0;
+  let contractRequest = 0,
+    requestedLanguage = null;
+  const contentVersions = new Map();
   const conversationMode = () => ($('prompt-mode-continue').checked ? 'continue' : 'new');
   function setConversationMode(mode) {
     $('prompt-mode-new').checked = mode === 'new';
@@ -32,6 +40,7 @@ export function initializePromptAssistant({ source, priorities, emptyAlgorithm }
       (!!a &&
         !!b &&
         a.intent === b.intent &&
+        a.language === b.language &&
         a.conversationMode === b.conversationMode &&
         a.contentVersion === b.contentVersion &&
         a.prompt === b.prompt &&
@@ -45,7 +54,14 @@ export function initializePromptAssistant({ source, priorities, emptyAlgorithm }
     const code = source();
     const mode = conversationMode();
     const intent = $('prompt-purpose').value;
-    const available = hasPromptSource(code, emptyAlgorithm);
+    const selectedLanguage = language();
+    const available = hasPromptSource(
+      code,
+      typeof emptyAlgorithm === 'function' ? emptyAlgorithm() : emptyAlgorithm,
+    );
+    if ($('prompt-language-help'))
+      $('prompt-language-help').textContent =
+        `사용하는 AI에 프롬프트를 전달하고, 받은 ${algorithmLanguage(selectedLanguage).name} 코드를 편집기에 붙여 넣어 코드 검사·테스트를 진행하세요. 프롬프트 복사는 API 키나 API 사용료가 필요하지 않습니다.`;
     $('prompt-include-source').disabled = !available || intent === 'generate';
     if ($('prompt-include-source').disabled) $('prompt-include-source').checked = false;
     $('prompt-mode-help').textContent =
@@ -74,6 +90,7 @@ export function initializePromptAssistant({ source, priorities, emptyAlgorithm }
         );
       input = {
         ...strategy,
+        language: selectedLanguage,
         source: $('prompt-include-source').checked ? code : undefined,
         conversationMode: mode,
         contentVersion: contract?.contentVersion ?? null,
@@ -90,10 +107,12 @@ export function initializePromptAssistant({ source, priorities, emptyAlgorithm }
     const fresh = !!(
       current &&
       contract &&
+      contract.language === selectedLanguage &&
       current.contentVersion === contract.contentVersion &&
       sameInput(current.input, input)
     );
-    $('generate-prompt').disabled = !contract || !input || loading || copying;
+    $('generate-prompt').disabled =
+      !contract || contract.language !== selectedLanguage || !input || loading || copying;
     $('copy-prompt').disabled = !fresh || copying || loading;
     $('copy-prompt').setAttribute('aria-busy', String(copying));
     $('copy-prompt-label').textContent = copying
@@ -107,7 +126,7 @@ export function initializePromptAssistant({ source, priorities, emptyAlgorithm }
     $('prompt-preview').dataset.stale = String(!!current && !fresh);
     $('prompt-summary').dataset.state = current && !fresh ? 'stale' : current ? 'ready' : 'empty';
     const summary = current
-      ? `${current.conversationMode === 'new' ? '새 대화' : '후속 요청'} · ${current.includesFullRules ? '전체 규약' : '규약 요약'} · ${current.includesSource ? '현재 코드 포함' : current.intent === 'modify' ? '이전 대화 코드 사용' : '코드 제외'}${current.includesExample ? ' · 기본 골격 포함' : ''} · ${current.length.toLocaleString('ko-KR')}자`
+      ? `${algorithmLanguage(current.language).name} · ${current.conversationMode === 'new' ? '새 대화' : '후속 요청'} · ${current.includesFullRules ? '전체 규약' : '규약 요약'} · ${current.includesSource ? '현재 코드 포함' : current.intent === 'modify' ? '이전 대화 코드 사용' : '코드 제외'}${current.includesExample ? ' · 기본 골격 포함' : ''} · ${current.length.toLocaleString('ko-KR')}자`
       : '';
     $('prompt-summary').textContent = current
       ? loading
@@ -131,13 +150,25 @@ export function initializePromptAssistant({ source, priorities, emptyAlgorithm }
     $('prompt-preview-text').setSelectionRange(0, current.text.length);
   }
   async function loadContract() {
-    if (loading) return;
+    const selectedLanguage = language();
+    const request = ++contractRequest;
+    requestedLanguage = selectedLanguage;
     loading = true;
+    // Keep the same-language identity while rechecking rules. Loading already
+    // blocks copying; a rules check alone must not masquerade as a code edit.
+    if (contract?.language !== selectedLanguage) contract = null;
     $('prompt-contract-status').textContent = '게임 규약을 준비하고 있습니다…';
     refresh();
     try {
-      const loaded = await api('/api/algorithm-assistant/contract');
-      validatePromptContract(loaded);
+      const loaded = await api(
+        '/api/algorithm-assistant/contract' +
+          (selectedLanguage === 'javascript'
+            ? ''
+            : `?language=${encodeURIComponent(selectedLanguage)}`),
+      );
+      if (request !== contractRequest || selectedLanguage !== language()) return;
+      validatePromptContract(loaded, selectedLanguage);
+      const lastContentVersion = contentVersions.get(selectedLanguage);
       if (lastContentVersion && lastContentVersion !== loaded.contentVersion) {
         setConversationMode('new');
         contextNotice(
@@ -145,19 +176,22 @@ export function initializePromptAssistant({ source, priorities, emptyAlgorithm }
         );
       }
       contract = loaded;
-      lastContentVersion = loaded.contentVersion;
+      contentVersions.set(selectedLanguage, loaded.contentVersion);
       $('prompt-contract-status').textContent = '';
     } catch (error) {
+      if (request !== contractRequest || selectedLanguage !== language()) return;
       contract = null;
       $('prompt-contract-status').textContent = `규약을 준비하지 못했습니다. ${error.message}`;
     } finally {
-      loading = false;
-      $('retry-prompt-contract').hidden = false;
-      refresh();
+      if (request === contractRequest) {
+        loading = false;
+        $('retry-prompt-contract').hidden = false;
+        refresh();
+      }
     }
   }
   $('generate-prompt').onclick = () => {
-    if (loading || copying || !contract) return;
+    if (loading || copying || !contract || contract.language !== language()) return;
     const { input } = refresh();
     if (!input) return;
     try {
@@ -249,6 +283,7 @@ export function initializePromptAssistant({ source, priorities, emptyAlgorithm }
       $('prompt-include-source').checked = false;
       $('prompt-preview-text').value = '';
       copyStatus();
+      if (requestedLanguage !== language()) void loadContract();
       refresh();
     },
   };

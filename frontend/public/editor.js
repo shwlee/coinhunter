@@ -13,7 +13,6 @@ import {
 } from './algorithm-languages.js';
 const $ = (id) => document.getElementById(id);
 const editor = createCodeEditor($('code'), $('code-editor'), $('cursor'));
-const emptyAlgorithm = emptyAlgorithmFor('javascript');
 let documentLanguage = 'javascript';
 let languageCapabilities = DEFAULT_CAPABILITIES;
 let authenticated = false;
@@ -253,7 +252,8 @@ function refreshLanguageUi() {
   const reason = unavailableLanguage(languageCapabilities, documentLanguage, authenticated);
   $('language-status').hidden = !reason && documentLanguage !== 'csharp';
   $('language-status').textContent =
-    reason || 'C# 베타 · 승인된 API만 지원합니다. 프롬프트 생성은 현재 JavaScript용입니다.';
+    reason ||
+    'C# 베타 · 승인된 API만 지원합니다. 작성 도우미에서 C# 규약을 포함한 프롬프트를 생성할 수 있습니다.';
   $('code-language-label').textContent = `${language.name} · 단일 파일`;
   $('code').setAttribute('aria-label', `${language.name} 알고리즘 코드`);
   $('import').accept = ALGORITHM_LANGUAGES.filter(
@@ -267,7 +267,6 @@ function refreshLanguageUi() {
   $('language-example').hidden = Boolean(reason);
   $('language-rules-button').hidden = documentLanguage !== 'csharp';
   $('language-rules').hidden = true;
-  aiLayout.classList.toggle('csharp-document', documentLanguage === 'csharp');
   queueEditorRefresh();
 }
 $('algorithm-language').onchange = run(async () => {
@@ -876,13 +875,18 @@ try {
       languageCapabilities = DEFAULT_CAPABILITIES;
     }
     refreshLanguageUi();
-    reset({ source: emptyAlgorithm });
+    const initialLanguage =
+      ALGORITHM_LANGUAGES.find(
+        (item) => !unavailableLanguage(languageCapabilities, item.id, authenticated),
+      )?.id || 'javascript';
+    reset({ language: initialLanguage, source: emptyAlgorithmFor(initialLanguage) });
     await library();
     $('workbench').hidden = false;
     promptAssistant = initializePromptAssistant({
       source: () => $('code').value,
       priorities: () => [...priorityIds],
-      emptyAlgorithm,
+      language: () => documentLanguage,
+      emptyAlgorithm: () => emptyAlgorithmFor(documentLanguage),
     });
     applyAiWidth();
     new ResizeObserver(applyAiWidth).observe(aiLayout);

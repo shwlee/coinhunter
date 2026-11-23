@@ -31,7 +31,7 @@ public sealed class CSharpCandidate : IDisposable
     public Guid InstanceId { get; } = Guid.NewGuid();
     public AnalysisResult Analysis { get; }
     public IReadOnlyList<GuardSite> GuardSites { get; }
-    public const string GuardVersion = "c2-poll-bounded-v4";
+    public const string GuardVersion = "c2-poll-bounded-v5";
     internal Action<long, BudgetScope>? CallStarted { get; set; }
     // Opt-in candidate memory window only; default game/preflight leave it unset.
     internal long? ExperimentalAllocationBudgetBytes { get; set; }

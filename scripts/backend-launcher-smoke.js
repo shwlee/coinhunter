@@ -28,6 +28,12 @@ const child = spawn('node', ['scripts/backend.js', 'web'], {
     COINHUNTER_OPERATIONS_URL: `http://127.0.0.1:${operations}`,
     COINHUNTER_EXECUTION_URL: `http://127.0.0.1:${execution}`,
     COINHUNTER_PUBLIC_URL: `http://127.0.0.1:${frontend}`,
+    ...(process.env.COINHUNTER_BUILD_ROOT
+      ? { COINHUNTER_BUILD_ROOT: process.env.COINHUNTER_BUILD_ROOT }
+      : {}),
+    ...(process.env.COINHUNTER_BUILD_CONFIGURATION
+      ? { COINHUNTER_BUILD_CONFIGURATION: process.env.COINHUNTER_BUILD_CONFIGURATION }
+      : {}),
   },
 });
 let output = '';
@@ -68,7 +74,7 @@ try {
   for (const port of [frontend, operations, execution])
     await assert.rejects(request(port, '/health/live'));
   console.log(
-    'PASS split launcher: builds, waits for readiness, serves UI/API and gracefully closes all three listeners.',
+    'PASS split launcher: runs existing build, waits for readiness, serves UI/API and gracefully closes all three listeners.',
   );
 } finally {
   if (child.exitCode === null && child.signalCode === null) {

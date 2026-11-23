@@ -8,7 +8,7 @@ import { oneDark } from '@codemirror/theme-one-dark';
 
 // Display lexer only. Roslyn and the execution preflight own C# diagnostics.
 const csharpKeywords = new Set(
-  'public private protected internal class void return if else for foreach while do break continue new this using namespace const static int long double bool char string true false null var in switch case default sizeof'.split(
+  'public private protected internal class struct readonly void return if else for foreach while do break continue new this using namespace const static int long double bool char string true false null var in switch case default sizeof'.split(
     ' ',
   ),
 );

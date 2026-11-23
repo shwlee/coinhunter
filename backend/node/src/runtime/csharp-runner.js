@@ -232,7 +232,7 @@ export class CSharpRunner {
     if (
       context.language !== 'csharp' ||
       context.artifact.format !== 'dotnet-assembly' ||
-      context.artifact.profileId !== 'csharp-restricted-c1-v4' ||
+      context.artifact.profileId !== 'csharp-restricted-c1-v5' ||
       context.artifact.adapterVersion !== 'csharp-direct-pipe-v2' ||
       context.limits.algorithmMemoryBytes !== null
     )

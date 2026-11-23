@@ -79,6 +79,7 @@ public sealed class ExecutionManager : IHostedService, IDisposable
     private readonly ExecutionResources resources;
     private readonly ExecutionResourceSettings resourceSettings;
     private readonly CSharpValidationService? csharp;
+    private readonly AlgorithmLanguages languages;
     public object ResourceStatus => resources.Status;
     private readonly ConcurrentDictionary<Guid, ExecutionRecord> records = new();
     private readonly SemaphoreSlim admission = new(1);
@@ -89,11 +90,12 @@ public sealed class ExecutionManager : IHostedService, IDisposable
     private readonly ConcurrentDictionary<Guid, byte> privateCleanup = new();
     private readonly CancellationTokenSource maintenanceStop = new();
     private Task maintenance = Task.CompletedTask;
-    public ExecutionManager(StorageSettings settings, GameContent content, ExecutionResources resources, ExecutionResourceSettings resourceSettings, CSharpValidationService? csharp = null)
+    public ExecutionManager(StorageSettings settings, GameContent content, ExecutionResources resources, ExecutionResourceSettings resourceSettings, CSharpValidationService? csharp = null, IConfiguration? configuration = null)
     {
         this.settings = settings; this.content = content;
         this.resources = resources; this.resourceSettings = resourceSettings;
         this.csharp = csharp;
+        languages = new AlgorithmLanguages(configuration ?? new ConfigurationBuilder().Build());
         Directory.CreateDirectory(settings.ExecutionRoot);
         lease = new FileStream(Path.Combine(settings.ExecutionRoot, ".writer.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
     }
@@ -154,6 +156,10 @@ public sealed class ExecutionManager : IHostedService, IDisposable
             if (stopping) throw new ServiceFault(503, "실행 서비스 종료 중입니다.");
             bool beta = !candidate && request.Participants?.Any(p => p?.Language == "csharp") == true;
             ContractValidation.Execution(request, candidate || beta);
+            // Built-in JS dummies remain engine fixtures even when user JS support is disabled.
+            if (!candidate)
+                foreach (var player in request.Participants!.Take(request.Options.Mode == "duel" ? 2 : 1))
+                    if (player.Language == "javascript") languages.Require(player.Language, request.Scope.Kind == "user");
             if (candidate && (csharp?.GameCandidateEnabled != true || !request.Participants!.Any(p => p.Language == "csharp"))) throw new ServiceFault(503, "C# 게임 후보 실행은 비활성입니다.");
             if (beta && (csharp?.PublicBetaEnabled != true || request.Scope.Kind != "user")) throw new ServiceFault(503, "C# 베타 지원이 활성화되지 않았습니다.");
             if (beta && request.Participants!.Count(p => p.Language == "csharp") > 2) throw new ServiceFault(400, "C# 베타는 게임당 최대 두 실행기를 지원합니다.");
@@ -450,6 +456,7 @@ public sealed class ExecutionManager : IHostedService, IDisposable
     {
         if (stopping || request.RequestId == Guid.Empty || request.Scope is null || request.Source is null || request.Scope.SubjectId == Guid.Empty || request.Scope.Kind is not ("user" or "guest")) throw new ServiceFault(400, "검사 요청을 확인하세요.");
         if (request.Language is not ("javascript" or "csharp") || request.Source.SourceKey == Guid.Empty || request.Source.ByteLength < 0 || !CSharpArtifactKeys.Valid(request.Source.Sha256)) throw new ServiceFault(400, "검사 언어·코드 참조를 확인하세요.");
+        if (request.Language == "javascript") languages.Require(request.Language, request.Scope.Kind == "user");
         if (request.Language == "csharp" && (csharp is null || request.Scope.Kind != "user")) throw new ServiceFault(503, "C# 후보 검사가 활성화되지 않았습니다.");
         var owner = request.Scope.Kind + request.Scope.SubjectId;
         if (!validating.TryAdd(owner, 0)) throw new ServiceFault(429, "코드 검사가 진행 중입니다.");

@@ -1,0 +1,63 @@
+{
+  "schemaVersion": 1,
+  "baseCommit": "5e3afd7",
+  "implementedLanguages": ["javascript", "csharp"],
+  "defaults": {
+    "javascriptEnabled": true,
+    "csharpBetaEnabled": false
+  },
+  "userConfigurationModified": false,
+  "externalAiUsed": false,
+  "isolatedBuild": {
+    "path": "artifacts/language-prompts-build",
+    "warnings": 0,
+    "errors": 0
+  },
+  "focusedNodeTests": {
+    "passed": 48,
+    "failed": 0,
+    "artifact": "artifacts/language-prompts-node-tests.txt"
+  },
+  "serverComponents": {
+    "userSupport": 22,
+    "recoveryFixes": 23
+  },
+  "browserComponents": [
+    "disabled capability",
+    "C# editor mode and visible prompt assistant",
+    "C# full prompt and language-specific empty source detection",
+    "C# language toolbar fits mobile width",
+    "diagnostic source position",
+    "language save/load",
+    ".cs export",
+    "iframe language handoff",
+    "JS editor restoration",
+    "cancelled import preserves new document edits",
+    "older import cannot overwrite latest file selection",
+    "in-flight import preserves concurrent code edit",
+    "late C# contract cannot overwrite newer JavaScript document rules"
+  ],
+  "existingJavaScriptBrowser": {
+    "passed": true,
+    "uiCombinations": 18,
+    "includes": ["rules and clipboard races", "large exact source", "desktop and mobile layout"]
+  },
+  "actualIntegration": {
+    "at": "2026-11-21T09:41:22.725Z",
+    "externalAiUsed": false,
+    "directory": "D:\\proj\\algorithms\\coinhunter\\artifacts\\backend-integration-XwzBY7",
+    "checks": [
+      "authenticated language contracts and actual C# starter preflight: 36 calls",
+      "JavaScript disabled in capability, prompt, sample, validate and save APIs",
+      "actual browser C# default, language-specific strategy prompt, compiler check and test game",
+      "disabled C# contract rejected while JavaScript remains available",
+      "both languages can be disabled without advertising an enabled language"
+    ],
+    "passed": true
+  },
+  "remaining": [
+    "R1 provisional failed result finalization",
+    "full C# acceptance and activation",
+    "strict interruption and Linux/deployment acceptance"
+  ]
+}

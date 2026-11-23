@@ -157,14 +157,19 @@ function refreshLanguageUi() {
   );
   $('algorithm-file').accept = supported.map((item) => item.extension).join(',');
   if (!source)
-    $('file-label').textContent =
-      `${supported.map((item) => item.extension).join(' / ')} 파일을 선택하세요`;
-  $('file-help').textContent =
-    `한 파일의 동기 알고리즘 · ${supported.map((item) => item.name).join(' / ')}`;
+    $('file-label').textContent = supported.length
+      ? `${supported.map((item) => item.extension).join(' / ')} 파일을 선택하세요`
+      : '현재 사용할 수 있는 알고리즘 언어가 없습니다';
+  $('file-help').textContent = supported.length
+    ? `한 파일의 동기 알고리즘 · ${supported.map((item) => item.name).join(' / ')}`
+    : '서버의 지원 언어 설정을 확인하세요. C# 베타는 로그인 후 사용할 수 있습니다.';
   $('algorithm-language-status').textContent = source
     ? `선택한 코드: ${algorithmLanguage(sourceLanguage).name}${sourceLanguage === 'csharp' ? ' · 베타' : ''}`
     : '';
   $('algorithm-language-status').hidden = !source;
+  $('game-example').hidden = Boolean(
+    unavailableLanguage(languageCapabilities, 'javascript', loggedIn),
+  );
   $('csharp-example').hidden = Boolean(
     unavailableLanguage(languageCapabilities, 'csharp', loggedIn),
   );

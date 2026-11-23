@@ -246,10 +246,12 @@
                 <details id="language-rules" hidden>
                   <summary>C# 작성 규약</summary>
                   <p>
-                    기본 타입 int·long·double·bool·char·string과 1차원 배열, int 기반
-                    Queue·List·HashSet·Dictionary·PriorityQueue를 지원합니다. 컬렉션은 승인된
-                    생성·추가·조회·삭제 메서드만 허용하며 LINQ·Sort·사용자 comparer는 지원하지
-                    않습니다. Dictionary의 새 키 추가에는 Add를 사용하세요.
+                    기본 타입 int·long·double·bool·char·string, 기본 값 tuple(최대 7요소), 필드만
+                    가진 단순 struct(최대 32필드), 최대 4차원 배열과 중첩 8단계 가변 배열을
+                    지원합니다. List·Queue의 값, Dictionary의 값과 PriorityQueue의 요소에도 사용할
+                    수 있습니다. HashSet 요소·Dictionary 키·우선순위는 int입니다. 컬렉션은 승인된
+                    메서드만 허용하며 비-int 값의 Contains·IndexOf·Remove, LINQ·Sort·사용자
+                    comparer는 지원하지 않습니다.
                   </p>
                   <p>
                     Math는 Abs·Min·Max·Clamp·Sqrt·Pow·Floor·Ceiling의 승인된 overload를 지원합니다.
@@ -271,13 +273,13 @@
                   <p>
                     단일 파일·동기 코드와 승인된 기본 API만 사용하세요. 외부 라이브러리, 사용자
                     static 선언, 재귀, goto, try/catch/finally, 비동기·스레드·Task, sleep,
-                    파일·네트워크·리플렉션을 허용하지 않습니다. 명시적 생성자·추가
-                    클래스·상속·LINQ·lambda도 지원하지 않습니다.
+                    파일·네트워크·리플렉션을 허용하지 않습니다. 단순 struct의 생성자·속성·메서드·
+                    필드 초기화와 추가 클래스·상속·LINQ·lambda도 지원하지 않습니다.
                   </p>
                   <p>
                     각 호출의 알고리즘 제한은 500ms이며 timeout은 해당 턴의 제자리 패널티입니다.
                     승인 API도 크기/연산 한도가 있습니다. 검사는 모든 입력의 종료를 증명하지
-                    않습니다. 프롬프트 생성은 현재 JavaScript용입니다.
+                    않습니다. 작성 도우미의 프롬프트에는 이 언어의 규약이 함께 포함됩니다.
                   </p>
                 </details>
                 <textarea
@@ -418,7 +420,7 @@
                     </fieldset>
                     <p id="prompt-context-notice" role="status" hidden></p>
                     <button id="generate-prompt" type="button" disabled>프롬프트 생성</button>
-                    <p class="prompt-copy-help">
+                    <p id="prompt-language-help" class="prompt-copy-help">
                       사용하는 AI에 프롬프트를 전달하고, 받은 JavaScript 코드는 편집기에 붙여 넣어
                       코드 검사·테스트를 진행하세요. 프롬프트 복사는 API 키나 API 사용료가 필요하지
                       않습니다.

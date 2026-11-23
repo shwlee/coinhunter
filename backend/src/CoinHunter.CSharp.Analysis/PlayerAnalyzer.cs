@@ -10,7 +10,7 @@ public sealed record PolicyDiagnostic(string Code, string Message, int Line, int
 public sealed record AnalysisResult(string SourceHash, string Profile, bool StaticPassed, bool ExecutionAllowed, IReadOnlyList<PolicyDiagnostic> Diagnostics)
 {
     public string PolicyVersion => "authoring-policy-v1";
-    public string AnalyzerVersion => "c1-5";
+    public string AnalyzerVersion => "c1-6";
     public string RuntimeVersion => Environment.Version.ToString();
     public string RoslynVersion => typeof(CSharpCompilation).Assembly.GetName().Version!.ToString();
 }
@@ -18,11 +18,12 @@ public sealed record AnalysisResult(string SourceHash, string Profile, bool Stat
 // Candidate profile only. No user assembly is emitted, loaded or executed here.
 public static class PlayerAnalyzer
 {
-    public const string Profile = "csharp-restricted-c1-v4";
+    public const string Profile = "csharp-restricted-c1-v5";
     private static readonly HashSet<string> Syntax = new(StringComparer.Ordinal)
     {
         "CompilationUnit", "UsingDirective", "NameEquals", "QualifiedName", "AliasQualifiedName", "IdentifierName", "GenericName", "TypeArgumentList",
-        "ClassDeclaration", "FieldDeclaration", "VariableDeclaration", "VariableDeclarator", "EqualsValueClause", "MethodDeclaration", "ArrowExpressionClause",
+        "ClassDeclaration", "StructDeclaration", "FieldDeclaration", "VariableDeclaration", "VariableDeclarator", "EqualsValueClause", "MethodDeclaration", "ArrowExpressionClause",
+        "TupleType", "TupleElement", "TupleExpression", "DeclarationExpression", "ParenthesizedVariableDesignation", "SingleVariableDesignation", "DefaultExpression", "DefaultLiteralExpression", "ObjectInitializerExpression",
         "ParameterList", "Parameter", "PredefinedType", "ArrayType", "ArrayRankSpecifier", "OmittedArraySizeExpression",
         "Block", "LocalDeclarationStatement", "ExpressionStatement", "ReturnStatement", "IfStatement", "ElseClause", "ForStatement", "WhileStatement", "DoStatement",
         "BreakStatement", "ContinueStatement", "EmptyStatement", "ForEachStatement", "SwitchStatement", "SwitchSection", "CaseSwitchLabel", "DefaultSwitchLabel",
@@ -42,18 +43,20 @@ public static class PlayerAnalyzer
         var names = new[] { "System.Private.CoreLib.dll", "System.Runtime.dll", "System.Collections.dll" };
         return names.Select(name => MetadataReference.CreateFromFile(Path.Combine(runtimeDirectory, name))).ToArray();
     });
-    private static bool Scalar(ITypeSymbol type) => type.SpecialType is SpecialType.System_Int32 or SpecialType.System_Int64 or SpecialType.System_Double or SpecialType.System_Boolean or SpecialType.System_Char or SpecialType.System_String or SpecialType.System_Void;
-    private static bool Collection(ITypeSymbol type) => type is INamedTypeSymbol n && n.ContainingNamespace.ToDisplayString() == "System.Collections.Generic" &&
-        n.Name is "Queue" or "List" or "HashSet" or "Dictionary" or "PriorityQueue" && n.TypeArguments.All(t => t.SpecialType == SpecialType.System_Int32);
-    private static bool AllowedType(ITypeSymbol type) => Scalar(type) || type is IArrayTypeSymbol a && a.Rank == 1 && Scalar(a.ElementType) || Collection(type);
+    private static bool Scalar(ITypeSymbol type) => ValueShapes.Scalar(type);
+    private static bool Collection(ITypeSymbol type) => ValueShapes.Collection(type);
+    private static bool AllowedType(ITypeSymbol type) => ValueShapes.Allowed(type);
     private static bool Api(IMethodSymbol method)
     {
         if(PlayerDebugSdk.IsPrint(method))return true;
         var type = method.ContainingType;
+        if (method.MethodKind == MethodKind.Constructor && ValueShapes.Struct(type)) return method.IsImplicitlyDeclared && method.Parameters.Length == 0;
+        if (type.SpecialType == SpecialType.System_Array) return method.Name == "GetLength" && method.Parameters.Length == 1 && method.Parameters[0].Type.SpecialType == SpecialType.System_Int32;
         if (type.ToDisplayString() == "System.Math") return method.Name is "Abs" or "Min" or "Max" or "Clamp" or "Sqrt" or "Pow" or "Floor" or "Ceiling" && method.Parameters.All(p => Scalar(p.Type));
         if (!Collection(type)) return false;
         if (method.MethodKind == MethodKind.Constructor) return method.Parameters.Length == 0 || method.Parameters.Length == 1 && method.Parameters[0].Type.SpecialType == SpecialType.System_Int32;
-        if (method.Parameters.Any(p => p.RefKind != RefKind.None || !Scalar(p.Type))) return false;
+        if (method.Parameters.Any(p => p.RefKind != RefKind.None || !ValueShapes.Value(p.Type))) return false;
+        if ((type.Name is "List" or "Queue") && type.TypeArguments[0].SpecialType != SpecialType.System_Int32 && (method.Name is "Contains" or "IndexOf" or "Remove")) return false;
         return (type.Name, method.Name) switch
         {
             ("Queue", "Enqueue" or "Dequeue" or "Peek" or "Clear" or "Contains") => true,
@@ -99,6 +102,8 @@ public static class PlayerAnalyzer
         if (diagnostics.Count != 0) return Result();
         var model = compilation.GetSemanticModel(tree);
         var player = (INamedTypeSymbol)model.GetDeclaredSymbol(classes[0], cancellationToken)!;
+        foreach (var declaration in root.DescendantNodes().OfType<StructDeclarationSyntax>())
+            if (!ValueShapes.Struct(model.GetDeclaredSymbol(declaration, cancellationToken)!)) Add("AP001", "struct는 기본 타입의 인스턴스 필드 1~32개만 허용하며 생성자·속성·메서드·필드 초기화·상속은 지원하지 않습니다.", declaration.GetLocation());
         if (player.DeclaredAccessibility != Accessibility.Public) Add("AR013", "Player 클래스는 public이어야 합니다.", classes[0].GetLocation());
         bool Own(ISymbol s) => SymbolEqualityComparer.Default.Equals(s.ContainingType, player);
         var methods = classes[0].Members.OfType<MethodDeclarationSyntax>().Select(m => (Syntax: m, Symbol: model.GetDeclaredSymbol(m, cancellationToken)!)).ToArray();
@@ -113,7 +118,7 @@ public static class PlayerAnalyzer
         foreach (var node in root.DescendantNodes())
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if(node is InitializerExpressionSyntax direct && direct.IsKind(SyntaxKind.ArrayInitializerExpression) && direct.Parent is EqualsValueClauseSyntax && direct.Expressions.Count>CheckedOperations.MaxArrayElements)Add("AP001","배열 초기화 요소 한도를 넘었습니다.",node.GetLocation());
+            if(node is InitializerExpressionSyntax direct && direct.IsKind(SyntaxKind.ArrayInitializerExpression) && direct.Parent is EqualsValueClauseSyntax && ValueShapes.InitializerCount(direct)>CheckedOperations.MaxArrayElements)Add("AP001","배열 초기화 요소 한도를 넘었습니다.",node.GetLocation());
             if(node is LiteralExpressionSyntax literal&&literal.IsKind(SyntaxKind.StringLiteralExpression)&&literal.Token.ValueText.Length>CheckedOperations.MaxStringCharacters)Add("AP001","문자열 길이 한도를 넘었습니다.",node.GetLocation());
             if(node is BinaryExpressionSyntax constant&&model.GetConstantValue(constant,cancellationToken) is {HasValue:true,Value:string value}&&value.Length>CheckedOperations.MaxStringCharacters)Add("AP001","상수 문자열 길이 한도를 넘었습니다.",node.GetLocation());
             if(node is AssignmentExpressionSyntax append&&append.IsKind(SyntaxKind.AddAssignmentExpression)&&model.GetTypeInfo(append.Left,cancellationToken).Type?.SpecialType==SpecialType.System_String)Add("AP001","문자열 += 대신 s = s + value 형태를 사용하세요.",node.GetLocation());
@@ -123,13 +128,17 @@ public static class PlayerAnalyzer
             // unbound member/indexer that silently skips the symbol checks.
             if(node is ExpressionSyntax expression && model.GetTypeInfo(expression,cancellationToken).Type?.TypeKind==TypeKind.Dynamic)
                 Add("AP001","동적 타입과 동적 접근은 지원하지 않습니다.",node.GetLocation());
+            if(node is TupleExpressionSyntax tuple && model.GetTypeInfo(tuple,cancellationToken).Type is { } tupleType && !ValueShapes.Tuple(tupleType))
+                Add("AP001","tuple은 기본 타입 요소 2~7개만 지원합니다.",tuple.GetLocation());
+            if(node is SingleVariableDesignationSyntax designation && model.GetDeclaredSymbol(designation,cancellationToken) is ILocalSymbol local && !AllowedType(local.Type))
+                Add("AR002","허용되지 않은 분해 변수 타입입니다.",designation.GetLocation());
             if(node is CastExpressionSyntax cast && model.GetTypeInfo(cast.Type,cancellationToken).Type is { } castType && castType.TypeKind!=TypeKind.Dynamic && !AllowedType(castType) && castType.SpecialType is not (SpecialType.System_UInt32 or SpecialType.System_UInt64))
                 Add("AR002","허용되지 않은 캐스트 대상 타입입니다.",cast.Type.GetLocation());
             if(node is ArrayCreationExpressionSyntax or ImplicitArrayCreationExpressionSyntax)
             {
-                if(model.GetTypeInfo(node,cancellationToken).Type is not IArrayTypeSymbol a || a.Rank!=1 || !Scalar(a.ElementType)) Add("AP001","허용된 1차원 값 배열만 생성할 수 있습니다.",node.GetLocation());
+                if(model.GetTypeInfo(node,cancellationToken).Type is not IArrayTypeSymbol a || !ValueShapes.Array(a)) Add("AP001","배열은 승인된 값 요소·최대 4차원·중첩 깊이 8까지만 지원합니다.",node.GetLocation());
                 var initializer=node is ArrayCreationExpressionSyntax ac ? ac.Initializer : ((ImplicitArrayCreationExpressionSyntax)node).Initializer;
-                if(initializer?.Expressions.Count>CheckedOperations.MaxArrayElements) Add("AP001","배열 초기화 요소 한도를 넘었습니다.",node.GetLocation());
+                if(initializer is not null && ValueShapes.InitializerCount(initializer)>CheckedOperations.MaxArrayElements) Add("AP001","배열 초기화 요소 한도를 넘었습니다.",node.GetLocation());
                 if(node is ArrayCreationExpressionSyntax sized)
                     foreach(var size in sized.Type.RankSpecifiers.SelectMany(r=>r.Sizes))
                         if(model.GetConstantValue(size,cancellationToken) is {HasValue:true,Value:{ } n} && n is int or long or uint or ulong && Convert.ToDecimal(n)>CheckedOperations.MaxArrayElements)Add("AP001","단일 배열 요소 한도는 "+CheckedOperations.MaxArrayElements+"개입니다.",size.GetLocation());
@@ -166,7 +175,7 @@ public static class PlayerAnalyzer
             if (node is SimpleNameSyntax simple && model.GetSymbolInfo(simple, cancellationToken).Symbol is { } symbol)
             {
                 if (symbol is IPropertySymbol property && !(Collection(property.ContainingType) && property.Name is "Count" or "Item") && !(property.ContainingType.SpecialType == SpecialType.System_Array && property.Name == "Length") && !(property.ContainingType.SpecialType == SpecialType.System_String && property.Name == "Length")) Add("AR002", "승인되지 않은 속성입니다.", node.GetLocation());
-                if (symbol is IFieldSymbol field && !Own(field) && !(field.IsConst && Scalar(field.ContainingType))) Add("AR002", "승인되지 않은 필드입니다.", node.GetLocation());
+                if (symbol is IFieldSymbol field && !Own(field) && !(field.IsConst && Scalar(field.ContainingType)) && !ValueShapes.Struct(field.ContainingType) && !ValueShapes.Tuple(field.ContainingType)) Add("AR002", "승인되지 않은 필드입니다.", node.GetLocation());
             }
         }
         foreach (var start in edges.Keys)

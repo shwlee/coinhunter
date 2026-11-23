@@ -204,7 +204,7 @@ public sealed class CSharpHostSession : IAsyncDisposable
                     ((bool?)data["experimentalGc"]??false)!=launch.ExperimentalGcWindow||
                     ((bool?)data["experimentalGcEntryCollection"]??false)!=launch.ExperimentalGcEntryCollection||
                     !string.Equals((string?)data["SourceHash"],launch.SourceHash,StringComparison.OrdinalIgnoreCase)||
-                    (string?)data["Profile"]!="csharp-restricted-c1-v4"||(string?)data["guardVersion"]!="c2-poll-bounded-v4")throw new IOException("Readiness identity/profile mismatch.");
+                    (string?)data["Profile"]!="csharp-restricted-c1-v5"||(string?)data["guardVersion"]!="c2-poll-bounded-v5")throw new IOException("Readiness identity/profile mismatch.");
                 ready.TrySetResult(new(gen,identity,process.Id,data["frequency"]!.GetValue<long>(),(string)data["SourceHash"]!, (string)data["Profile"]!, (string)data["guardVersion"]!));return;
             }
             if(kind is "host-failed" or "rejected")

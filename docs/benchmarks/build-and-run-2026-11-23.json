@@ -1,0 +1,63 @@
+{
+  "schemaVersion": 1,
+  "baseCommit": "5e3afd7",
+  "buildRunSeparation": {
+    "at": "2026-11-23T01:43:36.779Z",
+    "directory": "D:\\proj\\algorithms\\coinhunter\\artifacts\\build-start-DJnq70",
+    "checks": [
+      "npm start with missing DLLs fails before service/data creation and gives build instructions",
+      "invalid build configuration rejected before launch",
+      "npm run build creates FE, generated content and isolated Debug DLLs",
+      "start Debug: ready, no build/import/write, all owned listeners closed",
+      "backend:start Debug: ready, no build/import/write, all owned listeners closed",
+      "backend:web Debug: ready, no build/import/write, all owned listeners closed",
+      "maintenance inspect uses existing DLLs without build tools or output changes",
+      "dev Debug: ready, build before run, all owned listeners closed",
+      "backend:dev Debug: ready, build before run, all owned listeners closed",
+      "start Release: ready, no build/import/write, all owned listeners closed",
+      "Release build and start use the same isolated output configuration"
+    ],
+    "outputs": {
+      "start:Debug": {
+        "exited": 0,
+        "restoredOrBuilt": false,
+        "unchangedBuildOutputs": true
+      },
+      "backend:start:Debug": {
+        "exited": 0,
+        "restoredOrBuilt": false,
+        "unchangedBuildOutputs": true
+      },
+      "backend:web:Debug": {
+        "exited": 0,
+        "restoredOrBuilt": false,
+        "unchangedBuildOutputs": true
+      },
+      "dev:Debug": {
+        "exited": 0,
+        "restoredOrBuilt": true,
+        "unchangedBuildOutputs": false
+      },
+      "backend:dev:Debug": {
+        "exited": 0,
+        "restoredOrBuilt": true,
+        "unchangedBuildOutputs": false
+      },
+      "start:Release": {
+        "exited": 0,
+        "restoredOrBuilt": false,
+        "unchangedBuildOutputs": true
+      }
+    },
+    "passed": true,
+    "userConfigurationModified": false
+  },
+  "existingLauncherSmoke": {
+    "passed": true,
+    "buildConfiguration": "Debug",
+    "prebuiltOutputs": true,
+    "allOwnedListenersClosed": true
+  },
+  "userEnvironmentModified": false,
+  "publishedOrDeployed": false
+}

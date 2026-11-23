@@ -10,12 +10,16 @@
 
 ```sh
 npm ci
+npm run build
 npm start
 ```
 
 브라우저에서 <http://127.0.0.1:3000>을 열면 실제 플레이 영상이 있는 로그인 화면으로 이동합니다. 로컬 개발용 계정으로 로그인하면 홈 화면에서 **알고리즘 작성** 또는 **게임 플레이**를 선택할 수 있습니다. 게스트는 로그인 화면에서 게임으로 바로 진입할 수 있습니다. 게임 화면의 **샘플 알고리즘 내려받기**로 받은 파일이나 `backend/node/examples/nearest-coin.js`를 업로드해 플레이할 수 있습니다.
 
+`npm run build`는 에디터·게임 규약/샘플 데이터·.NET 서비스를 빌드하고, `npm start`는 기존 산출물만 실행합니다. 개발 중 빌드 후 바로 실행하려면 `npm run dev`를 사용합니다. 소스 변경 후에는 다시 빌드해야 합니다. [빌드/실행 분리와 Debug·Release 설정](docs/build-and-run.md).
+
 - 다른 포트는 `PORT` 환경 변수로 지정합니다.
+- [지원 언어·언어별 프롬프트 설정](docs/language-prompts.md): `.env`의 `Backend__Languages__JavaScriptEnabled`와 `Backend__Languages__CSharpBetaEnabled`로 선택 가능한 언어를 관리합니다. 기본값은 JavaScript 활성/C# 비활성이며, C#은 Windows·로그인 베타입니다. 작업실 프롬프트는 선택 언어의 규약을 포함합니다.
 - 서버는 로컬 검증용으로 `127.0.0.1`에만 바인딩됩니다. 사내/Azure 배포는 아직 구성하지 않았습니다.
 - 로컬 검증 환경: Windows, Node.js 18.20.2, npm 10.9.0. CI 구성은 Node.js 22 기준이며 원격 CI 실행 여부는 별도 확인이 필요합니다.
 

@@ -12,6 +12,8 @@ public sealed class GameContent(StorageSettings settings)
     public JsonObject Defaults => Value["defaults"]!.CloneObject();
     public JsonObject Limits => Value["limits"]!.CloneObject();
     public JsonObject Contract => Value["contract"]!.CloneObject();
+    public JsonObject ContractFor(string language) => language == "javascript" ? Contract :
+        Value["contracts"]?[language] is JsonObject contract ? contract.CloneObject() : throw new ServiceFault(503, "이 언어의 작성 규약이 준비되지 않았습니다.");
 }
 
 public static partial class MapRules

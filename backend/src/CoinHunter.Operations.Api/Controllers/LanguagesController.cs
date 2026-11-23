@@ -11,16 +11,17 @@ public sealed class LanguagesController(AlgorithmLanguages languages, ExecutionC
     [HttpGet("/api/languages")]
     public async Task<IActionResult> Get()
     {
-        bool ready = false;
-        if (languages.CSharpEnabled)
+        bool ready = false, javascriptReady = false;
+        if (languages.CSharpEnabled || languages.JavaScriptEnabled)
             try
             {
                 using var deadline = CancellationTokenSource.CreateLinkedTokenSource(HttpContext.RequestAborted);
                 deadline.CancelAfter(TimeSpan.FromSeconds(2));
                 var status = await execution.Call(HttpMethod.Get, "/internal/v1/languages", token: deadline.Token);
                 ready = status["languages"]!.AsArray().Any(item => item!.Text("id") == "csharp" && item.Bool("enabled"));
+                javascriptReady = status["languages"]!.AsArray().Any(item => item!.Text("id") == "javascript" && item.Bool("enabled"));
             }
-            catch (Exception error) when (error is ServiceFault or IOException or InvalidOperationException or System.Text.Json.JsonException || error is OperationCanceledException && !HttpContext.RequestAborted.IsCancellationRequested) { /* Fail closed without taking JavaScript offline. */ }
-        return Ok(languages.Describe(ready));
+            catch (Exception error) when (error is ServiceFault or IOException or InvalidOperationException or System.Text.Json.JsonException || error is OperationCanceledException && !HttpContext.RequestAborted.IsCancellationRequested) { /* Do not advertise a language without an execution capability. */ }
+        return Ok(languages.Describe(ready, javascriptReady));
     }
 }

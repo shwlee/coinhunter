@@ -23,18 +23,19 @@ internal sealed class BudgetRewriter(SemanticModel model) : CSharpSyntaxRewriter
     {
         var rewritten=(ArrayCreationExpressionSyntax)base.VisitArrayCreationExpression(node)!;
         var type=(IArrayTypeSymbol)model.GetTypeInfo(node).Type!;
-        if(rewritten.Initializer is not null)return WrapInitializer(node,rewritten,rewritten.Initializer.Expressions.Count,type.ElementType);
+        if(rewritten.Initializer is not null)return WrapInitializer(node,rewritten,ValueShapes.InitializerCount(rewritten.Initializer),type.ElementType);
         if(rewritten.Type.RankSpecifiers[0].Sizes[0] is OmittedArraySizeExpressionSyntax)return rewritten;
         var rank=rewritten.Type.RankSpecifiers[0];
-        return rewritten.WithType(rewritten.Type.WithRankSpecifiers(SyntaxFactory.SingletonList(rank.WithSizes(SyntaxFactory.SingletonSeparatedList(Checked(node,"ArrayLength",[SyntaxFactory.Argument(rank.Sizes[0]),SyntaxFactory.Argument(Number(ElementBytes(type.ElementType))).WithNameColon(SyntaxFactory.NameColon("__elementBytes"))]))))));
+        if(type.Rank > 1)
+            return Checked(node,"CreateArray"+type.Rank,rank.Sizes.Select(size=>SyntaxFactory.Argument(SyntaxFactory.CastExpression(SyntaxFactory.PredefinedType(SyntaxFactory.Token(SyntaxKind.LongKeyword)),SyntaxFactory.ParenthesizedExpression(size)))),[SyntaxFactory.ParseTypeName(type.ElementType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat))]);
+        return rewritten.WithType(rewritten.Type.WithRankSpecifiers(rewritten.Type.RankSpecifiers.Replace(rank,rank.WithSizes(SyntaxFactory.SingletonSeparatedList(Checked(node,"ArrayLength",[SyntaxFactory.Argument(rank.Sizes[0])],[SyntaxFactory.ParseTypeName(type.ElementType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat))]))))));
     }
     private static LiteralExpressionSyntax Number(int value)=>SyntaxFactory.LiteralExpression(SyntaxKind.NumericLiteralExpression,SyntaxFactory.Literal(value));
-    private static int ElementBytes(ITypeSymbol type)=>type.SpecialType switch{SpecialType.System_Boolean=>1,SpecialType.System_Char=>2,SpecialType.System_Int32=>4,_=>8};
-    private ExpressionSyntax WrapInitializer(SyntaxNode node,ExpressionSyntax array,int count,ITypeSymbol element)=>SyntaxFactory.ParenthesizedExpression(SyntaxFactory.ConditionalExpression(Checked(node,"AllowArrayAllocation",[SyntaxFactory.Argument(Number(count)),SyntaxFactory.Argument(Number(ElementBytes(element)))]),array,SyntaxFactory.LiteralExpression(SyntaxKind.NullLiteralExpression)));
+    private ExpressionSyntax WrapInitializer(SyntaxNode node,ExpressionSyntax array,int count,ITypeSymbol element)=>SyntaxFactory.ParenthesizedExpression(SyntaxFactory.ConditionalExpression(Checked(node,"AllowArrayAllocation",[SyntaxFactory.Argument(Number(count))],[SyntaxFactory.ParseTypeName(element.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat))]),array,SyntaxFactory.LiteralExpression(SyntaxKind.NullLiteralExpression)));
     public override SyntaxNode? VisitImplicitArrayCreationExpression(ImplicitArrayCreationExpressionSyntax node)
     {
         var rewritten=(ImplicitArrayCreationExpressionSyntax)base.VisitImplicitArrayCreationExpression(node)!;
-        return WrapInitializer(node,rewritten,rewritten.Initializer.Expressions.Count,((IArrayTypeSymbol)model.GetTypeInfo(node).Type!).ElementType);
+        return WrapInitializer(node,rewritten,ValueShapes.InitializerCount(rewritten.Initializer),((IArrayTypeSymbol)model.GetTypeInfo(node).Type!).ElementType);
     }
     public override SyntaxNode? VisitInitializerExpression(InitializerExpressionSyntax node)
     {
@@ -42,15 +43,16 @@ internal sealed class BudgetRewriter(SemanticModel model) : CSharpSyntaxRewriter
         if(!node.IsKind(SyntaxKind.ArrayInitializerExpression)||node.Parent is not EqualsValueClauseSyntax)return rewritten;
         var info=model.GetTypeInfo(node);var type=(IArrayTypeSymbol)(info.ConvertedType??info.Type)!;
         var array=SyntaxFactory.ArrayCreationExpression((ArrayTypeSyntax)SyntaxFactory.ParseTypeName(type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)),rewritten);
-        return WrapInitializer(node,array,rewritten.Expressions.Count,type.ElementType);
+        return WrapInitializer(node,array,ValueShapes.InitializerCount(rewritten),type.ElementType);
     }
     public override SyntaxNode? VisitObjectCreationExpression(ObjectCreationExpressionSyntax node)
     {
         var rewritten=(ObjectCreationExpressionSyntax)base.VisitObjectCreationExpression(node)!;
         var method=(IMethodSymbol)model.GetSymbolInfo(node).Symbol!;
         var type=method.ContainingType;
-        return type.ContainingNamespace.ToDisplayString()=="System.Collections.Generic"
-            ? Checked(node,"Create"+type.Name,rewritten.ArgumentList!.Arguments) : rewritten;
+        if(type.ContainingNamespace.ToDisplayString()!="System.Collections.Generic") return rewritten;
+        var types=CollectionTypes(type);
+        return Checked(node,"Create"+type.Name,rewritten.ArgumentList!.Arguments,types);
     }
     public override SyntaxNode? VisitInvocationExpression(InvocationExpressionSyntax node)
     {
@@ -62,8 +64,10 @@ internal sealed class BudgetRewriter(SemanticModel model) : CSharpSyntaxRewriter
         var key=type.Name+method.Name;
         if(key is not ("ListAdd" or "ListContains" or "ListIndexOf" or "ListRemove" or "ListRemoveAt" or "QueueEnqueue" or "QueueContains" or "HashSetAdd" or "DictionaryAdd" or "PriorityQueueEnqueue"))return rewritten;
         var member=(MemberAccessExpressionSyntax)rewritten.Expression;
-        return Checked(node,key,new[]{SyntaxFactory.Argument(member.Expression)}.Concat(rewritten.ArgumentList.Arguments));
+        return Checked(node,key,new[]{SyntaxFactory.Argument(member.Expression)}.Concat(rewritten.ArgumentList.Arguments),CollectionTypes(type));
     }
+    private static TypeSyntax[]? CollectionTypes(INamedTypeSymbol type) => type.Name == "HashSet" || type.TypeArguments.All(argument=>argument.SpecialType==SpecialType.System_Int32) ? null :
+        [SyntaxFactory.ParseTypeName(type.TypeArguments[type.Name=="Dictionary"?1:0].ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat))];
     public override SyntaxNode? VisitBinaryExpression(BinaryExpressionSyntax node)
     {
         var rewritten=(BinaryExpressionSyntax)base.VisitBinaryExpression(node)!;

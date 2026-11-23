@@ -16,7 +16,7 @@ GOOGLE_ALLOWED_EMAILS=
 PORT=3000
 ```
 
-`npm start`는 `.env`를 읽는다. 기존 셸 환경변수가 있으면 `.env`보다 우선한다. 설정 변경 후 서버를 재시작한다. Node 18 환경에서 npm 실행 문제가 있으면 `node scripts/build-editor.js` 후 `node scripts/start.js`로 실행할 수 있다. `node src/server.js`를 직접 실행하면 `.env`를 읽지 않는다.
+최초 실행과 소스 변경 후에는 `npm run build`로 산출물을 준비하고 `npm start`로 실행한다. 두 명령은 `.env`를 읽으며 기존 셸 환경변수가 있으면 `.env`보다 우선한다. 인증 설정만 변경했다면 서버를 재시작한다. Node 18 환경에서 npm 실행 문제가 있으면 `node scripts/build.js` 후 `node scripts/start.js`로 실행할 수 있다. 직접 실행하는 `node scripts/backend.js`는 `.env`를 자동으로 읽지 않는다. [빌드/실행 안내](build-and-run.md).
 
 Google 콘솔의 웹 클라이언트에 승인된 리디렉션 URI를 **동일한 문자열**로 등록한다. 브라우저는 `http://127.0.0.1:3000/signin`으로 접속한다. 다른 로컬 별칭인 `localhost`로 접속하면 로그인 시작에서 등록된 콜백 호스트로 먼저 이동한 뒤 인증 쿠키를 발급한다. 반대 방향도 지원하며 포트가 다른 주소나 임의의 호스트는 허용하지 않는다. 콜백 경로는 `/api/auth/google/callback`으로 고정한다. 로컬 HTTP는 개발 환경의 localhost·127.0.0.1에서만 허용한다.
 

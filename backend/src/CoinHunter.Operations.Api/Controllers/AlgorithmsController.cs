@@ -11,7 +11,12 @@ namespace CoinHunter.Operations.Api.Controllers;
 public sealed class AlgorithmsController(SessionService sessions, AccountService accounts, RequestInput input, GameContent content, StorageSettings storage, MatchService matches, AlgorithmValidationService validation, AlgorithmLanguages languages) : ControllerBase
 {
     [HttpGet("/api/algorithm-assistant/contract")]
-    public async Task<IActionResult> Contract() { await sessions.Require(HttpContext); return Ok(content.Contract); }
+    public async Task<IActionResult> Contract([FromQuery] string language = "javascript")
+    {
+        await sessions.Require(HttpContext);
+        languages.Require(language, true);
+        return Ok(content.ContractFor(language));
+    }
     [HttpGet("/api/algorithms")]
     public async Task<IActionResult> List() { var user = await sessions.Require(HttpContext); return Ok(new { algorithms = await accounts.Algorithms(user.Text("id")) }); }
     [HttpPost("/api/algorithms")]

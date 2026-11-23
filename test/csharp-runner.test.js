@@ -50,7 +50,7 @@ async function fixture(
       source,
       content: { artifactKey: artifactId, sha256: 'b'.repeat(64), byteLength: 50 },
       format: 'dotnet-assembly',
-      profileId: 'csharp-restricted-c1-v4',
+      profileId: 'csharp-restricted-c1-v5',
       toolchain: { name: 'roslyn', version: 'c'.repeat(64) },
       runtime: { name: 'dotnet-csharp-restricted', version: 'test' },
       adapterVersion: 'csharp-direct-pipe-v2',

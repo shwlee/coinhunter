@@ -15,6 +15,8 @@ let csharpEnabled = false,
   invalid = false,
   validationLanguage = null,
   storedLanguage = null;
+let heldCSharpContract = null,
+  csharpContractRequested = null;
 const mock = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, 'http://127.0.0.1');
@@ -32,7 +34,14 @@ const mock = http.createServer(async (req, res) => {
           { id: 'csharp', enabled: csharpEnabled, requiresLogin: true },
         ],
       });
-    if (url.pathname === '/api/algorithm-assistant/contract') return json(content.contract);
+    if (url.pathname === '/api/algorithm-assistant/contract') {
+      if (url.searchParams.get('language') === 'csharp') {
+        csharpContractRequested?.();
+        if (heldCSharpContract) await heldCSharpContract;
+        return json(content.contracts.csharp);
+      }
+      return json(content.contract);
+    }
     if (url.pathname === '/api/maps')
       return json({ maps: content.samples.map((item) => item.document) });
     if (url.pathname === '/api/history') return json({ history: [] });
@@ -122,7 +131,21 @@ try {
   await page.selectOption('#algorithm-language', 'csharp');
   await page.locator('.cm-content[aria-label="C# 알고리즘 코드"]').waitFor();
   assert.match(await page.locator('.cm-content').innerText(), /public int MoveNext/);
-  assert.equal(await page.locator('.ai-sidebar').isVisible(), false);
+  assert.equal(await page.locator('.ai-sidebar').isVisible(), true);
+  await page.locator('#retry-prompt-contract:enabled').waitFor();
+  await page.check('input[name=strategy-template][value=valuableCoin]');
+  await page.click('#generate-prompt');
+  const csharpPrompt = await page.locator('#prompt-preview-text').inputValue();
+  assert.match(csharpPrompt, /C# 알고리즘 작성 요청/);
+  assert.match(csharpPrompt, /public int MoveNext\(int\[\] map, int myPosition, int\[\] items\)/);
+  assert.match(csharpPrompt, /32MiB/);
+  assert.equal(csharpPrompt.includes('```javascript'), false);
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.selectOption('#prompt-purpose', 'modify');
+  assert.equal(await page.locator('#prompt-include-source').isEnabled(), false);
+  await page.selectOption('#prompt-purpose', 'generate');
   await page.locator('.cm-content').fill('public class Player {\n  broken declaration\n}');
   invalid = true;
   await page.click('#validate');
@@ -221,6 +244,35 @@ try {
   assert.match(await page.locator('.cm-content').innerText(), /ASYNC_EDIT/);
   assert.match(await page.locator('#load-error').textContent(), /문서가 변경/);
   await page.click('#cancel-load');
+  await page.selectOption('#algorithm-language', 'javascript');
+  await page.locator('#retry-prompt-contract:enabled').waitFor();
+  let releaseContract;
+  heldCSharpContract = new Promise((resolve) => {
+    releaseContract = resolve;
+  });
+  const contractRequested = new Promise((resolve) => {
+    csharpContractRequested = resolve;
+  });
+  await page.selectOption('#algorithm-language', 'csharp');
+  await contractRequested;
+  assert.equal(await page.locator('#generate-prompt').isDisabled(), true);
+  await page.selectOption('#algorithm-language', 'javascript');
+  await page.locator('#retry-prompt-contract:enabled').waitFor();
+  assert.equal(await page.locator('#prompt-preview-text').inputValue(), '');
+  assert.equal(await page.locator('#prompt-mode-new').isChecked(), true);
+  const lateResponse = page.waitForResponse((response) =>
+    response.url().includes('/api/algorithm-assistant/contract?language=csharp'),
+  );
+  releaseContract();
+  await lateResponse;
+  heldCSharpContract = null;
+  csharpContractRequested = null;
+  await page.fill('#prompt', '가까운 코인을 찾아 주세요.');
+  await page.click('#generate-prompt');
+  const javascriptPrompt = await page.locator('#prompt-preview-text').inputValue();
+  assert.match(javascriptPrompt, /JavaScript 알고리즘 작성 요청/);
+  assert.equal(javascriptPrompt.includes('```csharp'), false);
+  assert.match(await page.locator('#prompt-language-help').textContent(), /JavaScript/);
   assert.deepEqual(errors, []);
   await mkdir('artifacts/csharp-user-components', { recursive: true });
   await writeFile(
@@ -233,7 +285,9 @@ try {
         actualGameStarted: false,
         checks: [
           'disabled capability',
-          'C# editor mode',
+          'C# editor mode and visible prompt assistant',
+          'C# full prompt and language-specific empty source detection',
+          'C# language toolbar fits mobile width',
           'diagnostic source position',
           'language save/load',
           '.cs export',
@@ -242,6 +296,7 @@ try {
           'cancelled import preserves new document edits',
           'older import cannot overwrite latest file selection',
           'in-flight import preserves concurrent code edit',
+          'late C# contract cannot overwrite newer JavaScript document rules',
         ],
         errors,
       },
@@ -250,7 +305,7 @@ try {
     ),
   );
   console.log(
-    'C# editor component smoke: 10 scenarios passed; test doubles only, actual game and final acceptance not run.',
+    'C# editor component smoke: 13 scenarios passed; test doubles only, actual game and final acceptance not run.',
   );
 } finally {
   await browser?.close();

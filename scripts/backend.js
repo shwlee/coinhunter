@@ -4,13 +4,20 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
 import http from 'node:http';
-import { buildBackend, runDotnet, serviceAssembly, serviceEnvironment } from './backend-tools.js';
+import {
+  assertBackendBuilt,
+  buildBackend,
+  buildConfiguration,
+  runDotnet,
+  serviceAssembly,
+  serviceEnvironment,
+} from './backend-tools.js';
 import { createFrontendServer } from '../frontend/server/frontend-server.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const backend = resolve(root, 'backend');
-export async function startBackend({ frontend = false, build = true } = {}) {
-  if (build) await buildBackend();
+export async function startBackend({ frontend = false } = {}) {
+  await assertBackendBuilt({ frontend });
   const internalKey = process.env.COINHUNTER_INTERNAL_KEY || randomBytes(32).toString('base64url');
   const operationsUrl = process.env.COINHUNTER_OPERATIONS_URL || 'http://127.0.0.1:3101';
   const executionUrl = process.env.COINHUNTER_EXECUTION_URL || 'http://127.0.0.1:3102';
@@ -151,20 +158,25 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     if (command === 'build') await buildBackend();
     else if (command === 'start') await startBackend();
     else if (command === 'web') await startBackend({ frontend: true });
-    else if (command === 'test') {
+    else if (command === 'dev') {
+      await buildBackend();
+      await startBackend();
+    } else if (command === 'test') {
       await buildBackend();
       await runDotnet([
         'run',
         '--project',
         'tests/CoinHunter.Backend.Checks',
         '--no-build',
+        '--configuration',
+        buildConfiguration,
         '--no-launch-profile',
         '--',
         root,
       ]);
       const { verifyBackend } = await import('./backend-smoke.js');
       await verifyBackend();
-    } else throw new Error('Use: node scripts/backend.js build|start|test');
+    } else throw new Error('Use: node scripts/backend.js build|start|web|dev|test');
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;

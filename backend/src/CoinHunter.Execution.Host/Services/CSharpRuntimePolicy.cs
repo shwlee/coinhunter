@@ -28,7 +28,7 @@ public sealed record CSharpRuntimePolicy(CSharpWatchdogs Watchdogs, long Minimum
     }
     public object Readiness(bool candidateEnabled,object? hostStatistics=null,bool experimentalGcWindow=false,bool gcEntryCollection=false,bool publicEnabled=false)=>new
     {
-        language="csharp",publicEnabled,candidateEnabled,profile="csharp-restricted-c1-v4",algorithmBudgetMs=500,
+        language="csharp",publicEnabled,candidateEnabled,profile="csharp-restricted-c1-v5",algorithmBudgetMs=500,
         transport="node-direct-player-pipe-v2",watchdogs=Watchdogs,minimumFreeDiskBytes=MinimumFreeDiskBytes,artifactRetentionDays=ArtifactRetention.TotalDays,
         automaticRestartAfterTimeout=false,forcedStopIsInfrastructureFailure=true,
         experimentalGcWindowEnabled=candidateEnabled&&experimentalGcWindow,

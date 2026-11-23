@@ -1,6 +1,6 @@
 # C# 사용자 지원 연결
 
-후속 2026-11-21: `4c93ec3` 이후 [리뷰](csharp-user-support-adversarial-review-2026-11-21.md)의 높음 1건·중간 2건을 [모두 수정하고 집중 회귀](csharp-user-support-review-fixes-2026-11-21.md)를 완료했다. 수정과 리뷰 기록은 이번 후속 커밋에 포함한다. [수정분 재리뷰](csharp-user-support-fixes-rereview-2026-11-21.md)의 중간 R1(로그 복구 전 잠정 결과 반영) 수정과 최종 전체 인수/활성화가 남았다. 아래는 구현 당시 범위/확인 기록이다.
+후속 2026-11-21: `4c93ec3` 이후 [리뷰](csharp-user-support-adversarial-review-2026-11-21.md)의 높음 1건·중간 2건을 [모두 수정하고 집중 회귀](csharp-user-support-review-fixes-2026-11-21.md)를 완료했고 `5e3afd7`로 커밋했다. [언어별 프롬프트/지원 옵션](language-prompts.md)도 후속 구현했다. [수정분 재리뷰](csharp-user-support-fixes-rereview-2026-11-21.md)의 중간 R1(로그 복구 전 잠정 결과 반영) 수정과 최종 전체 인수/활성화가 남았다. 아래는 구현 당시 범위/확인 기록이며, 프롬프트의 JS 전용 표기는 후속 문서를 우선한다.
 
 실행기 후보를 사용자 기능에 연결한다. 기본 설정은 비활성이며 최종 통합 검증·적대적 리뷰·베타 활성화는 이번 구현 범위에서 제외한다. 단계별 빌드와 변경 경로의 집중 검사는 수행한다.
 

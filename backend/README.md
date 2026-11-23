@@ -50,19 +50,23 @@ Windows 로컬 검증: .NET SDK **10.0.401**, Node **18.20.2**. 외부 NuGet 패
 
 ```sh
 npm ci
+npm run build
 npm start
 ```
 
-`npm start`는 에디터를 빌드하고 루트의 무시된 `.env`를 읽은 뒤 C# 두 서비스와 정적 웹 중계를 실행한다. 기본 주소는 `http://127.0.0.1:3000`. Google 모드에서는 명시한 공개 주소가 없으면 `GOOGLE_REDIRECT_URI`의 origin을 사용한다. 내부 키가 없으면 임시 키를 생성해 두 C# 서비스에만 주입하며 출력·저장하지 않는다. 웹 중계·엔진·플레이어에는 전달하지 않는다.
+`npm run build`는 에디터·규약/샘플·.NET 솔루션을 빌드한다. `npm start`는 루트의 무시된 `.env`를 읽은 뒤 기존 빌드 결과로 C# 두 서비스와 정적 웹 중계를 실행한다. restore·빌드·데이터 재생성은 하지 않는다. 빌드 후 바로 실행하는 개발용 명령은 `npm run dev`다. 기본 주소는 `http://127.0.0.1:3000`. Google 모드에서는 명시한 공개 주소가 없으면 `GOOGLE_REDIRECT_URI`의 origin을 사용한다. 내부 키가 없으면 임시 키를 생성해 두 C# 서비스에만 주입하며 출력·저장하지 않는다. 웹 중계·엔진·플레이어에는 전달하지 않는다.
 
 ```sh
 node scripts/backend.js build
 node scripts/backend.js test
 node scripts/backend.js start
 node scripts/backend.js web
+node scripts/backend.js dev
 ```
 
-직접 실행한 `backend.js`는 루트 `.env`를 읽지 않는다. `start`는 BE 두 개만, `web`은 기존 화면까지 실행한다. 환경변수를 직접 주입하거나, 로컬 `.env`가 필요한 전체 실행은 `npm start`를 사용한다. Ctrl+C 또는 부모 stdin의 `shutdown`/EOF로 자체 생성한 서비스만 정상 종료한다. 실행 도구는 운영 서비스의 ready를 확인한 뒤 웹 포트를 연다.
+직접 실행한 `backend.js`는 루트 `.env`를 읽지 않는다. `start`는 기존 DLL로 BE 두 개만, `web`은 에디터 번들을 포함한 기존 산출물로 화면까지 실행한다. `dev`는 BE를 빌드한 뒤 BE 두 개만 실행한다. `test`는 검증을 위해 명시적으로 빌드한다. 환경변수를 직접 주입하거나, 로컬 `.env`가 필요한 전체 실행은 `npm start`/`npm run dev`를 사용한다. Ctrl+C 또는 부모 stdin의 `shutdown`/EOF로 자체 생성한 서비스만 정상 종료한다. 실행 도구는 운영 서비스의 ready를 확인한 뒤 웹 포트를 연다. 관리자/유지보수 명령도 기존 DLL을 사용하므로 먼저 빌드해야 한다.
+
+`COINHUNTER_BUILD_CONFIGURATION=Debug|Release`로 빌드/실행 구성을 선택한다. 기본은 Debug이며 빌드와 시작에 같은 값을 사용한다. 기존 `COINHUNTER_BUILD_ROOT`는 격리된 출력 루트를 선택한다. [전체 안내](../docs/build-and-run.md).
 
 기존 서버는 `npm run start:legacy`로 명시적으로 실행할 수 있다. **구·신 서버를 같은 데이터의 작성자로 실행하지 않는다.** 새 기본 저장 경로는 기존 `data/accounts`, `data/maps`와 다르다. 자동으로 이전하거나 기존 계정을 이메일로 합치지 않는다.
 

@@ -1,7 +1,12 @@
 import 'dotenv/config';
 if (process.argv[2] !== 'legacy') {
-  const { startBackend } = await import('./backend.js');
-  await startBackend({ frontend: true });
+  try {
+    const { startBackend } = await import('./backend.js');
+    await startBackend({ frontend: true });
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = 1;
+  }
 } else {
   const { createGameServer } = await import('../backend/node/src/server.js');
   const { server, close } = createGameServer();

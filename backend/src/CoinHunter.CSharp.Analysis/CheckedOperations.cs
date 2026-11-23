@@ -27,8 +27,8 @@ public static class CheckedOperations
     }
     private static void ArrayAllocation(long length,int elementBytes,int line,int column)
     {
-        if(elementBytes is <1 or >8)throw new ArgumentOutOfRangeException(nameof(elementBytes));
-        if(length>=0)BudgetGuard.BeforeAllocation(64+length*elementBytes,line,column);
+        if(elementBytes is <1 or >512)throw new ArgumentOutOfRangeException(nameof(elementBytes));
+        if(length>=0)BudgetGuard.BeforeAllocation(256+length*elementBytes,line,column);
     }
     public static bool AllowArrayAllocation(int length,int elementBytes,int __line,int __column)
     {
@@ -61,6 +61,63 @@ public static class CheckedOperations
     {Poll(__line,__column);if(length>MaxArrayElements)throw BudgetGuard.Limit("array-elements",__line,__column);ArrayAllocation(length,__elementBytes,__line,__column);return length;}
     public static ulong ArrayLength(ulong length,int __line,int __column,int __elementBytes=8)
     {Poll(__line,__column);if(length>MaxArrayElements)throw BudgetGuard.Limit("array-elements",__line,__column);ArrayAllocation((long)length,__elementBytes,__line,__column);return length;}
+    private static int ValueBytes<T>() => System.Runtime.CompilerServices.Unsafe.SizeOf<T>();
+    public static bool AllowArrayAllocation<T>(int length,int __line,int __column)=>AllowArrayAllocation(length,ValueBytes<T>(),__line,__column);
+    public static int ArrayLength<T>(int length,int __line,int __column)=>ArrayLength(length,__line,__column,ValueBytes<T>());
+    public static long ArrayLength<T>(long length,int __line,int __column)=>ArrayLength(length,__line,__column,ValueBytes<T>());
+    public static uint ArrayLength<T>(uint length,int __line,int __column)=>ArrayLength(length,__line,__column,ValueBytes<T>());
+    public static ulong ArrayLength<T>(ulong length,int __line,int __column)=>ArrayLength(length,__line,__column,ValueBytes<T>());
+    private static void Dimensions<T>(long a,long b,long c,long d,int rank,int line,int column)
+    {
+        Poll(line,column);
+        ReadOnlySpan<long> dimensions=stackalloc long[]{a,b,c,d};
+        bool empty=false;
+        for(int i=0;i<rank;i++)
+        {
+            var dimension=dimensions[i];
+            if(dimension<0)throw new ArgumentOutOfRangeException(nameof(dimension));
+            if(dimension>MaxArrayElements)throw BudgetGuard.Limit("array-elements",line,column);
+            empty|=dimension==0;
+        }
+        // CLR shape construction can overflow even when a later dimension is
+        // zero. Bound the nonzero dimension product before entering the CLR.
+        long total=1;
+        for(int i=0;i<rank;i++)
+        {if(dimensions[i]==0)continue;if(total>MaxArrayElements/dimensions[i])throw BudgetGuard.Limit("array-elements",line,column);total*=dimensions[i];}
+        ArrayAllocation(empty?0:total,ValueBytes<T>(),line,column);
+    }
+    public static T[,] CreateArray2<T>(long a,long b,int __line,int __column)
+    {Dimensions<T>(a,b,1,1,2,__line,__column);var result=new T[(int)a,(int)b];Poll(__line,__column);return result;}
+    public static T[,,] CreateArray3<T>(long a,long b,long c,int __line,int __column)
+    {Dimensions<T>(a,b,c,1,3,__line,__column);var result=new T[(int)a,(int)b,(int)c];Poll(__line,__column);return result;}
+    public static T[,,,] CreateArray4<T>(long a,long b,long c,long d,int __line,int __column)
+    {Dimensions<T>(a,b,c,d,4,__line,__column);var result=new T[(int)a,(int)b,(int)c,(int)d];Poll(__line,__column);return result;}
+    private static int Capacity<T>(int capacity,int line,int column)
+    {
+        Poll(line,column);
+        if(capacity>MaxCollectionCount)throw BudgetGuard.Limit("collection-capacity",line,column);
+        if(capacity>=0)BudgetGuard.BeforeAllocation(4096L+capacity*(128L+2L*ValueBytes<T>()),line,column);
+        return capacity;
+    }
+    private static void GrowthAllocation<T>(int count,int line,int column)=>BudgetGuard.BeforeAllocation(4096L+Math.Max(4L,count*2L)*(128L+2L*ValueBytes<T>()),line,column);
+    public static List<T> CreateList<T>(int __line,int __column)=>CreateList<T>(0,__line,__column);
+    public static List<T> CreateList<T>(int capacity,int __line,int __column)=>new(Capacity<T>(capacity,__line,__column));
+    public static Queue<T> CreateQueue<T>(int __line,int __column)=>CreateQueue<T>(0,__line,__column);
+    public static Queue<T> CreateQueue<T>(int capacity,int __line,int __column)=>new(Capacity<T>(capacity,__line,__column));
+    public static Dictionary<int,T> CreateDictionary<T>(int __line,int __column)=>CreateDictionary<T>(0,__line,__column);
+    public static Dictionary<int,T> CreateDictionary<T>(int capacity,int __line,int __column)=>new(Capacity<T>(capacity,__line,__column));
+    public static PriorityQueue<T,int> CreatePriorityQueue<T>(int __line,int __column)=>CreatePriorityQueue<T>(0,__line,__column);
+    public static PriorityQueue<T,int> CreatePriorityQueue<T>(int capacity,int __line,int __column)=>new(Capacity<T>(capacity,__line,__column));
+    public static void ListAdd<T>(List<T> __collection,T item,int __line,int __column)
+    {Grow(__collection.Count,__line,__column);if(__collection.Count==__collection.Capacity)GrowthAllocation<T>(__collection.Count,__line,__column);__collection.Add(item);Poll(__line,__column);}
+    public static void QueueEnqueue<T>(Queue<T> __collection,T item,int __line,int __column)
+    {Grow(__collection.Count,__line,__column);if(__collection.Count==__collection.EnsureCapacity(0))GrowthAllocation<T>(__collection.Count,__line,__column);__collection.Enqueue(item);Poll(__line,__column);}
+    public static void DictionaryAdd<T>(Dictionary<int,T> __collection,int key,T value,int __line,int __column)
+    {Grow(__collection.Count,__line,__column);if(__collection.Count==__collection.EnsureCapacity(0))GrowthAllocation<T>(__collection.Count,__line,__column);__collection.Add(key,value);Poll(__line,__column);}
+    public static void PriorityQueueEnqueue<T>(PriorityQueue<T,int> __collection,T element,int priority,int __line,int __column)
+    {Grow(__collection.Count,__line,__column);if(__collection.Count==__collection.EnsureCapacity(0))GrowthAllocation<T>(__collection.Count,__line,__column);__collection.Enqueue(element,priority);Poll(__line,__column);}
+    public static void ListRemoveAt<T>(List<T> __collection,int index,int __line,int __column)
+    {Poll(__line,__column);__collection.RemoveAt(index);Poll(__line,__column);}
     public static List<int> CreateList(int __line,int __column)=>CreateList(0,__line,__column);
     public static List<int> CreateList(int capacity,int __line,int __column)=>new(Capacity(capacity,__line,__column));
     public static Queue<int> CreateQueue(int __line,int __column)=>CreateQueue(0,__line,__column);

@@ -15,7 +15,7 @@ public static class ApiCatalog
         new("POST", "/api/auth/logout", "session", 3, "none", "{ok}"),
         new("GET", "/api/admin/users", "admin", 3, "none", "{users}"),
         new("PUT", "/api/admin/users/{id}", "admin", 3, "JSON: active,role,expectedActive,expectedRole", "user"),
-        new("GET", "/api/algorithm-assistant/contract", "user", 5, "none", "versioned authoring contract"),
+        new("GET", "/api/algorithm-assistant/contract", "user", 5, "language (default javascript); enabled language required", "language-specific versioned authoring rules, limits and starter"),
         new("GET", "/api/algorithms", "user", 5, "none", "{algorithms}"),
         new("POST", "/api/algorithms", "user", 5, "text/plain + query:name,language(default javascript); legacy JSON", "201 language/hash/revision metadata"),
         new("POST", "/api/algorithms/validate", "user", 5, "text/plain + query:language; legacy JSON:source,language", "200/400 diagnostic; current language policy required"),

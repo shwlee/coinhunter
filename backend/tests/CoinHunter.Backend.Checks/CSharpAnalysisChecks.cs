@@ -73,7 +73,7 @@ internal static class CSharpAnalysisChecks
         Check(Source("using(var x=new System.IO.MemoryStream()){}return 0;"), "AP001");
         Check(Source("var q=new System.Collections.Generic.List<int>();q.Sort();return 0;"), "AR002");
         Check(Source("var q=new System.Collections.Generic.List<int>();foreach(int x in q){}return 0;"), "AP001");
-        Check(Source("var q=new System.Collections.Generic.Queue<string>();return 0;"), "AR002");
+        Check(Source("var q=new System.Collections.Generic.Queue<string>();return 0;"), null);
         Check(Source("return Unknown;"), "AX001");
         Check(Source("return ;;; ㅂㅈㄷ"), "AX001");
         Check(Source("return 0;").Replace("MoveNext", "moveNext"), "AR013");

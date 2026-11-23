@@ -1,11 +1,13 @@
 import { spawn } from 'node:child_process';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, stat } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
-import { buildBackendContent } from './backend-content.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const backend = resolve(root, 'backend');
+export const buildConfiguration = process.env.COINHUNTER_BUILD_CONFIGURATION || 'Debug';
+if (!['Debug', 'Release'].includes(buildConfiguration))
+  throw new Error('COINHUNTER_BUILD_CONFIGURATION must be Debug or Release.');
 // Optional isolated build for testing while the normal development server holds its DLLs.
 const buildRoot = process.env.COINHUNTER_BUILD_ROOT
   ? resolve(root, process.env.COINHUNTER_BUILD_ROOT)
@@ -87,15 +89,62 @@ export function runDotnet(args, { quiet = false } = {}) {
 }
 
 export async function buildBackend() {
+  const { buildBackendContent } = await import('./backend-content.js');
   await buildBackendContent();
   const feed = resolve(root, 'artifacts/nuget-empty-feed');
   await mkdir(feed, { recursive: true });
   // Stage 1 needs only SDK/shared frameworks: restore without contacting external feeds.
   await runDotnet(['restore', 'CoinHunter.sln', '--source', feed, '--ignore-failed-sources']);
-  await runDotnet(['build', 'CoinHunter.sln', '--no-restore']);
+  await runDotnet([
+    'build',
+    'CoinHunter.sln',
+    '--no-restore',
+    '--configuration',
+    buildConfiguration,
+  ]);
 }
 
 export function serviceAssembly(name) {
-  if (buildRoot) return resolve(buildRoot, 'bin', name, 'debug', `${name}.dll`);
-  return resolve(backend, 'src', name, 'bin/Debug/net10.0', `${name}.dll`);
+  if (buildRoot)
+    return resolve(buildRoot, 'bin', name, buildConfiguration.toLowerCase(), `${name}.dll`);
+  const directory = name === 'CoinHunter.Backend.Checks' ? 'tests' : 'src';
+  return resolve(backend, directory, name, `bin/${buildConfiguration}/net10.0`, `${name}.dll`);
+}
+
+export async function assertBackendBuilt({
+  frontend = false,
+  services = ['CoinHunter.Execution.Host', 'CoinHunter.Operations.Api', 'CoinHunter.CSharp.Host'],
+} = {}) {
+  const files = services.flatMap((name) => {
+    const assembly =
+      name === 'CoinHunter.CSharp.Host' && process.env.Backend__CSharpValidation__HostAssembly
+        ? process.env.Backend__CSharpValidation__HostAssembly
+        : serviceAssembly(name);
+    return [
+      assembly,
+      assembly.replace(/\.dll$/, '.deps.json'),
+      assembly.replace(/\.dll$/, '.runtimeconfig.json'),
+    ];
+  });
+  files.push(
+    resolve(backend, 'contracts/generated/game-content.json'),
+    resolve(backend, 'contracts/generated/algorithm-preflight.json'),
+  );
+  if (frontend) files.push(resolve(root, 'frontend/public/generated/code-editor.js'));
+  const missing = (
+    await Promise.all(
+      files.map(async (file) => {
+        try {
+          return (await stat(file)).isFile() ? null : file;
+        } catch (error) {
+          if (['ENOENT', 'ENOTDIR'].includes(error.code)) return file;
+          throw error;
+        }
+      }),
+    )
+  ).filter(Boolean);
+  if (missing.length)
+    throw new Error(
+      `빌드 결과가 없습니다 (${buildConfiguration}). 먼저 ${frontend ? 'npm run build 또는 npm run dev' : 'npm run backend:build 또는 npm run backend:dev'}를 실행하세요.\n${missing.join('\n')}`,
+    );
 }
