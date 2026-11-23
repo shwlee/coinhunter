@@ -28,6 +28,9 @@ public sealed class CSharpHostSession : IAsyncDisposable
     private Task<CSharpHostClosure>? closing;
     private Guid? generation,instance;
     private long lastCall;
+    private long lastLogicalCall,lastStartedLogical,successfulCalls;
+    private CSharpParentCall? lastSettlement;
+    public CSharpSessionProgress Progress {get{lock(gate)return new(lastLogicalCall,pending is not null,lastLogicalCall>0&&lastStartedLogical==lastLogicalCall,lastSettlement,successfulCalls);}}
     private long? preparationCall;
     private bool nameVerified;
     public string? Name { get; private set; }
@@ -41,6 +44,7 @@ public sealed class CSharpHostSession : IAsyncDisposable
         public TaskCompletionSource Started { get; }=new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource<CSharpParentCall> Settled { get; }=new(TaskCreationOptions.RunContinuationsAsynchronously);
         public long? Call;
+        public long? LogicalCall;
         public long StartedTicks;
         public long ReceivedTicks;
     }
@@ -55,7 +59,9 @@ public sealed class CSharpHostSession : IAsyncDisposable
     internal CSharpHostSession(CSharpHostLaunch launch,ExecutionResources ledger,Action<CSharpHostSession> released)
     {
         launch.Watchdogs.Validate();launch.Resources.Validate();
-        if(!CSharpProfiles.Known(launch.CompilationProfile)||launch.CompilationProfile!=CSharpProfiles.Restricted&&(launch.ExperimentalGcWindow||launch.GameChannel is not null))throw new ArgumentException("Candidate profile is private inspection only.");
+        if(!CSharpProfiles.Known(launch.CompilationProfile)||launch.CompilationProfile!=CSharpProfiles.Restricted&&(launch.ExperimentalGcWindow||launch.GameChannel is not null&&!launch.ResetCandidate)||launch.ResetCandidate&&(launch.CompilationProfile!=CSharpProfiles.Foundations||launch.ExperimentalGcWindow||launch.GameChannel is null))throw new ArgumentException("Candidate game requires the private reset controller.");
+        lastLogicalCall=(launch.GameChannel?.FirstCallId??1)-1;
+        if(lastLogicalCall<0)throw new ArgumentException("Invalid logical call origin.");
         if(!Path.IsPathFullyQualified(launch.HostAssembly)||!File.Exists(launch.HostAssembly)||!Path.IsPathFullyQualified(launch.SourcePath)||!File.Exists(launch.SourcePath)||
             launch.SourceHash.Length!=64||!launch.SourceHash.All(Uri.IsHexDigit)||launch.PlayerNumber is <0 or >3||launch.Columns<=0||launch.Rows<=0)
             throw new ArgumentException("Trusted host/source paths, SHA-256 and initialization values required.");
@@ -195,7 +201,10 @@ public sealed class CSharpHostSession : IAsyncDisposable
             if(kind=="execution-queued")
             {
                 if(launch.GameChannel is null||!ready.Task.IsCompletedSuccessfully||state!="ready"||pending is not null||request is null||request.Length!=32||!Guid.TryParseExact(request,"N",out _))throw new IOException("Invalid direct dispatch.");
-                var queued=new Pending(request);pending=queued;state="computing";
+                var logical=data?["logicalCallId"]?.GetValue<long>()??throw new IOException("Missing logical call binding.");
+                if(logical!=lastLogicalCall+1)throw new IOException("Logical call sequence mismatch.");
+                lastLogicalCall=logical;
+                var queued=new Pending(request){LogicalCall=logical};pending=queued;state="computing";
                 _=SuperviseDirect(queued);
                 return;
             }
@@ -258,6 +267,7 @@ public sealed class CSharpHostSession : IAsyncDisposable
                 if(pending.Call is not null||Guid.Parse(data!["InstanceId"]!.GetValue<string>())!=instance||data["budgetMs"]!.GetValue<double>()!=500)throw new IOException("Invalid start.");
                 var id=data["call"]!.GetValue<long>();if(id<=lastCall)throw new IOException("Call sequence mismatch.");
                 pending.Call=id;pending.StartedTicks=data["StartedTicks"]!.GetValue<long>();pending.ReceivedTicks=Stopwatch.GetTimestamp();
+                if(pending.LogicalCall is { } logical)lastStartedLogical=logical;
                 if(pending.StartedTicks<=0||pending.StartedTicks>ticks)throw new IOException("Start clock mismatch.");
                 pending.Started.TrySetResult();return;
             }
@@ -285,7 +295,8 @@ public sealed class CSharpHostSession : IAsyncDisposable
             var observation=data["Resources"]?.Deserialize<CSharpCallResources>();
             if(observation is null||observation.ManagedAllocatedBytes<0||observation.ProcessAllocatedBytes<0||observation.PeakCallDepth<0||observation.PeakCallDepth>observation.MaximumCallDepth)throw new IOException("Invalid call resource observation.");
             if(launch.CompilationProfile==CSharpProfiles.Foundations&&(observation.SoftWarningBytes!=CSharpCallResourcePolicy.Foundations.SoftWarningBytes||observation.HardAllocationBytes!=CSharpCallResourcePolicy.Foundations.HardAllocationBytes||observation.MaximumCallDepth!=CSharpCallResourcePolicy.Foundations.MaximumCallDepth||observation.AllocationWarning!=(observation.ManagedAllocatedBytes>=observation.SoftWarningBytes)))throw new IOException("Candidate resource policy mismatch.");
-            var result=new CSharpParentCall(gen,identityId,call,process.Id,status,direction,expired,true,500,elapsed,(string?)data["LimitCode"],(int?)data["Line"],(int?)data["Column"]){ExperimentalMemory=memory,Resources=observation,Runtime=ReadRuntime(data)};
+            var result=new CSharpParentCall(gen,identityId,call,process.Id,status,direction,expired,true,500,elapsed,(string?)data["LimitCode"],(int?)data["Line"],(int?)data["Column"]){ExperimentalMemory=memory,Resources=observation,Runtime=ReadRuntime(data),LogicalCallId=pending.LogicalCall};
+            lastSettlement=result;if(status=="ok")successfulCalls++;
             var completed=pending;pending=null;lastCall=call;if(closing is null)state=status is "exception" or "operation-limit"?"failed":"ready";
             completed.Settled.TrySetResult(result);
             // In direct mode the host first writes the typed failure to Node,

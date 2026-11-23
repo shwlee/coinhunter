@@ -2,7 +2,7 @@
  * Engine-facing runner contract v1. This module supplies types only; it neither
  * registers languages nor replaces the existing PlayerProcess implementation.
  * @typedef {'javascript'|'csharp'|'cpp'|'python'} AlgorithmLanguage
- * @typedef {'created'|'initializing'|'ready'|'computing'|'closing'|'closed'|'failed'} RunnerState
+ * @typedef {'created'|'initializing'|'ready'|'computing'|'resetting'|'disabled'|'closing'|'closed'|'failed'} RunnerState
  * @typedef {{sourceKey:string, sha256:string, byteLength:number}} SourceReference
  * @typedef {{artifactKey:string, sha256:string, byteLength:number}} ArtifactContent
  * @typedef {{name:string, version:string}} VersionIdentity

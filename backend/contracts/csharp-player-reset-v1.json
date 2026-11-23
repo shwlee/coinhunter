@@ -1,0 +1,76 @@
+{
+  "version": 1,
+  "scope": "private-development-candidate-only",
+  "profile": "csharp-policy-foundations-v1",
+  "adapterVersion": "csharp-reset-pipe-v3",
+  "publicEnabled": false,
+  "activation": "Trusted internal game admission and Backend:CSharpResetCandidate:Enabled are both required. Public beta continues to use its existing profile and adapter.",
+  "owner": "One CSharpResetPlayer per player/run pins an immutable artifact for the entire game. Per-generation host leases are released only after confirmed process-group drain.",
+  "transport": {
+    "turn": "Dedicated authenticated direct Node-to-CSharpHost pipe; one hop for ordinary calls",
+    "lifecycle": "Separate authenticated Node-to-execution-owner pipe for initialize, failure, reset and close",
+    "failureAuthority": "Observed typed host settlement or independently observed host termination; the Node client cannot authorize its own reset",
+    "frameBytes": 65536,
+    "frameScope": "Lifecycle channel; existing direct-turn limits remain unchanged"
+  },
+  "identity": {
+    "fixed": [
+      "gameId",
+      "playerId",
+      "runId",
+      "artifactId",
+      "sourceHash",
+      "artifactHash",
+      "initializationDimensions"
+    ],
+    "rotated": ["epoch", "hostId", "instanceId", "turnEndpoint", "turnToken"],
+    "logicalCalls": "Strictly increasing across generations; a new host receives FirstCallId after the settled/closed old call. Old results and replayed reset tickets are rejected.",
+    "resetReceipt": [
+      "ticket",
+      "epoch",
+      "afterCallId",
+      "previousHostId",
+      "previousInstanceId",
+      "info",
+      "turnEndpoint",
+      "turnToken",
+      "resets",
+      "preparationMs"
+    ]
+  },
+  "settlement": {
+    "okOrInvalidDirection": "Immediate current-turn action, same instance",
+    "settledTimeout": "Exactly one current-turn penalty, same instance, no rollback of member changes",
+    "fatalUserFailure": "Exactly one exception penalty after confirmed settlement/drain; close old host, reuse pinned DLL, construct and Initialize a new instance",
+    "watchdogOrTransport": "Infrastructure-unavailable event, never a fabricated user algorithm result or penalty",
+    "cleanupUnconfirmed": "No replacement, no release claim; retain resource/artifact ownership and fail the game",
+    "integrityViolation": "Disable the player after confirmed cleanup; do not retry an untrusted generation",
+    "reinitializationFailure": "Disable this player with phase/status/runtime diagnostic; no repeated preparation loop",
+    "preparationInfrastructureFailure": "Disable this player with reset-infrastructure-unavailable, separate from user reinitialization errors",
+    "allPlayersDisabled": "End the game after pending settlements/actions drain with all-players-disabled"
+  },
+  "engine": {
+    "ownedState": ["map", "position", "score", "items", "effects", "actions"],
+    "resumeInput": "Latest engine map, myPosition and item positions; original player number and dimensions are used for Initialize",
+    "concurrency": "Only the affected player pauses during reset. No common 500ms round or barrier. Calculations that finish early start their actions immediately.",
+    "stopPriority": "Game stop, account stop and shutdown cancel pending preparation; no late readiness may restart gameplay"
+  },
+  "developmentDefaults": {
+    "MaxResets": 3,
+    "MaxConsecutiveFailures": 2,
+    "MaxWindowResets": 3,
+    "WindowMs": 60000,
+    "PreparationMs": 15000,
+    "GameMemoryMiB": 2304,
+    "EngineMemoryMiB": 512,
+    "MemberMemoryMiB": 768,
+    "operationalApproval": false,
+    "admission": "Check aggregate engine and member memory/process budgets before admission; JS child processes are included in the engine scope"
+  },
+  "remaining": [
+    "public-feature-admission-and-warning-policy",
+    "full-user-reset-ui-and-prompts",
+    "R1-result-log-finalization",
+    "production-and-Linux-acceptance"
+  ]
+}

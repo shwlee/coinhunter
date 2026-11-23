@@ -7,7 +7,7 @@ import { RunnerFault, TIMING_BOUNDARIES } from './contracts/validation.js';
 
 // This private candidate adapter never starts a compiler or sends a turn over HTTP.
 // A separate pipe per player avoids a shared request/response queue across players.
-class PipeChannel {
+export class PipeChannel {
   constructor(descriptor, context) {
     this.descriptor = descriptor;
     this.context = context;
@@ -56,6 +56,7 @@ class PipeChannel {
           clearTimeout(pending.timer);
           if (!value.ok) {
             const fault = new RunnerFault('host-exited', 'move');
+            fault.hostFailure = value.error;
             fault.userStatus = value.error.status;
             if (
               typeof value.error.code === 'string' &&
@@ -140,7 +141,15 @@ class PipeChannel {
               method === 'initialize' ? 'initialize' : method === 'close' ? 'close' : 'move',
             ),
           ),
-        method === 'initialize' ? 20000 : method === 'close' ? 15000 : 10000,
+        this.descriptor.reset && ['initialize', 'failure', 'reset'].includes(method)
+          ? 40000
+          : method === 'initialize'
+            ? 20000
+            : method === 'close'
+              ? this.descriptor.reset
+                ? 20000
+                : 15000
+              : 10000,
       );
       this.pending.set(id, { resolve, reject, timer, method, encodingMs });
       this.socket.write(Buffer.concat([header, bytes]), (error) => {

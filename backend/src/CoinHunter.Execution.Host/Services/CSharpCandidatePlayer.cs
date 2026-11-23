@@ -10,7 +10,7 @@ using CoinHunter.Infrastructure.Execution;
 namespace CoinHunter.Execution.Host.Services;
 
 // One game/player/run-bound lifecycle channel. Turns go directly to the host.
-internal sealed class CSharpCandidatePlayer
+internal sealed class CSharpCandidatePlayer:ICSharpGamePlayer
 {
     private sealed record Command(int Version, Guid Id, string Method, Guid GameId, int PlayerId, Guid RunId, Guid ArtifactId, string Token, JsonElement Input);
     private readonly ExecutionRequest game;
@@ -26,7 +26,7 @@ internal sealed class CSharpCandidatePlayer
     private readonly SemaphoreSlim writes = new(1);
     private readonly Task serving;
     private CSharpHostSession? session;
-    internal CSharpHostReady? RuntimeIdentity => session?.Identity;
+    public CSharpHostReady? RuntimeIdentity => session?.Identity;
     private int busy;
     private bool released;
     private bool cleanupUnknown;

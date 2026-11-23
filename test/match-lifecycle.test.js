@@ -170,6 +170,97 @@ const effects = (f, type, remaining = 3) => {
   f.match.state.players[0].effect = { type, remaining, id: ++f.match.state.effectSequence };
 };
 
+test('approved infrastructure recovery may be ready before the rejected call reaches the engine', async () => {
+  const f = fixture(2);
+  try {
+    await f.match.start();
+    const runner = f.runners[0];
+    const fault = new RunnerFault('unavailable', 'move');
+    fault.playerRecovery = {
+      state: 'resetting',
+      reason: 'process-exited',
+      classification: 'infrastructure',
+      callStarted: false,
+    };
+    runner.state = 'ready';
+    runner.info = { ...runner.info, instanceId: randomUUID(), hostId: randomUUID() };
+    runner.pending.reject(fault);
+    await flush();
+    assert.equal(f.match.phase, 'running');
+    assert.equal(f.match.state.players[0].action, null);
+    assert.equal(f.events.filter((e) => e.type === 'algorithm-result').length, 0);
+    assert.equal(f.events.filter((e) => e.type === 'algorithm-unavailable').length, 1);
+    f.clock.tick(20);
+    assert.equal(runner.requests.length, 2);
+    assert.equal(runner.requests[1].callId, 2);
+    assert.equal(f.runners[1].requests.length, 1);
+  } finally {
+    await f.match.stop('test-finished');
+  }
+});
+
+test('a failed call retains its dispatch identity if replacement is ready before consumption', async () => {
+  const f = fixture();
+  try {
+    await f.match.start();
+    const runner = f.runners[0];
+    const old = runner.info.instanceId;
+    runner.complete(-1, 'exception');
+    runner.info = { ...runner.info, instanceId: randomUUID(), hostId: randomUUID() };
+    runner.state = 'ready';
+    await flush();
+    assert.equal(f.match.phase, 'running');
+    const results = f.events.filter((e) => e.type === 'algorithm-result');
+    assert.equal(results.length, 1);
+    assert.equal(results[0].payload.result.instanceId, old);
+    assert.equal(f.match.state.players[0].action.type, 'penalty');
+  } finally {
+    await f.match.stop('test-finished');
+  }
+});
+
+test('one resetting player preserves world state while the opponent acts and resumes with the latest board', async () => {
+  const f = fixture(2);
+  try {
+    await f.match.start();
+    const player = f.match.state.players[0];
+    player.score = 75;
+    effects(f, 2, 2);
+    const effect = structuredClone(player.effect);
+    const fault = new RunnerFault('unavailable', 'move');
+    fault.playerRecovery = {
+      state: 'resetting',
+      reason: 'process-exited',
+      classification: 'infrastructure',
+      callStarted: true,
+    };
+    f.runners[0].state = 'resetting';
+    f.runners[0].pending.reject(fault);
+    f.runners[1].complete(0);
+    await flush();
+    const position = player.position;
+    f.clock.tick(320);
+    assert.equal(f.runners[0].requests.length, 1);
+    assert.equal(f.runners[1].requests.length, 2);
+    assert.equal(player.score, 75);
+    assert.equal(player.position, position);
+    assert.deepEqual(player.effect, effect);
+    assert.equal(player.action, null);
+    f.match.state.tiles[14] = 0;
+    f.match.state.items = [8, -1, -1, -1];
+    f.runners[0].info = { ...f.runners[0].info, instanceId: randomUUID(), hostId: randomUUID() };
+    f.runners[0].state = 'ready';
+    f.clock.tick(340);
+    const request = f.runners[0].requests[1];
+    assert.equal(request.myPosition, position);
+    assert.equal(request.map[14], 0);
+    assert.deepEqual(request.items, [8, -1, -1, -1]);
+    assert.equal(request.callId, 2);
+  } finally {
+    await f.match.stop('test-finished');
+  }
+});
+
 test('preparation is a barrier only before start; concurrent start/stop have one settlement and cannot restart', async () => {
   const gate = deferred();
   const f = fixture(2, { runnerOptions: [{}, { initializeGate: gate }] });

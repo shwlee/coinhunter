@@ -39,7 +39,8 @@ internal sealed class DirectGameChannel : IDisposable
         try
         {
             await pipe.WaitForConnectionAsync(stopping.Token);
-            long last=0;var ids=new HashSet<Guid>();var recentIds=new Queue<Guid>();
+            if(binding.FirstCallId<1)throw new InvalidDataException("Invalid logical call origin.");
+            long last=binding.FirstCallId-1;var ids=new HashSet<Guid>();var recentIds=new Queue<Guid>();
             while(!stopping.IsCancellationRequested)
             {
                 var bytes=await Read();if(bytes is null)break;
@@ -56,12 +57,12 @@ internal sealed class DirectGameChannel : IDisposable
                 if(map.Length!=columns*rows||position<0||position>=map.Length||items.Length!=4||items.Any(i=>i< -1||i>=map.Length))throw new InvalidDataException("Invalid direct snapshot.");
                 var completion=new TaskCompletionSource<CandidateCall>();
                 var id=command.Id.ToString("N");lock(gate){pending=completion;pendingId=id;}
-                dispatch(new(id,map,position,items));
+                dispatch(new(id,map,position,items){LogicalCallId=call});
                 var inputMs=Stopwatch.GetElapsedTime(before).TotalMilliseconds;
                 var result=await completion.Task.WaitAsync(stopping.Token);last=call;
                 lock(gate){pending=null;pendingId=null;}
                 object response=result.Status is "exception" or "operation-limit" or "cancelled"
-                    ? new{version=1,id=command.Id,ok=false,error=(object)new{status=result.Status,code=result.LimitCode??result.ErrorType,line=result.Line,column=result.Column,lastGuardLine=result.LastGuardLine,lastGuardColumn=result.LastGuardColumn}}
+                    ? new{version=1,id=command.Id,ok=false,error=(object)new{status=result.Status,code=result.LimitCode??result.ErrorType,line=result.Line,column=result.Column,lastGuardLine=result.LastGuardLine,lastGuardColumn=result.LastGuardColumn,hostId=generation,instanceId=result.InstanceId,logicalCallId=call}}
                     : new{version=1,id=command.Id,ok=true,result=(object)new{status=result.Status,direction=result.Value is int direction?direction:-1,instanceId=result.InstanceId,hostId=generation,executionMs=result.ElapsedMs,executionSettled=result.ExecutionSettled,inputPreparationMs=inputMs+result.InputPreparationMs,logs=result.Logs,droppedLogs=result.DroppedLogs,experimentalMemory=result.ExperimentalMemory}};
                 var output=JsonSerializer.SerializeToUtf8Bytes(response,Protocol.JsonOptions);if(output.Length>262144)throw new IOException("Direct response limit.");
                 var header=new byte[4];BinaryPrimitives.WriteInt32LittleEndian(header,output.Length);

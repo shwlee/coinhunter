@@ -65,7 +65,7 @@ internal static class CSharpInvocationChecks
         foreach(var size in new[]{(6,6),(20,16),(40,30)})
         {
             var game=new ExecutionRequest{ContractVersion=1,RequestId=Guid.NewGuid(),MatchId=Guid.NewGuid(),Scope=new(){Kind="user",SubjectId=owner},Map=new(){Id="benchmark",Revision=1,Columns=size.Item1,Rows=size.Item2,Tiles=new int[size.Item1*size.Item2],Settings=JsonSerializer.SerializeToElement(content.Defaults)},Options=new(){Mode="practice",BlackMatter=false,DestroyWalls=false},Participants=[]};
-            using var group=resources.Reserve(limits.Game);var players=new List<CSharpCandidatePlayer>();
+            using var group=resources.Reserve(limits.Game);var players=new List<ICSharpGamePlayer>();
             try
             {
                 var descriptors=new JsonArray();

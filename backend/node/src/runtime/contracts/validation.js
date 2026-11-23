@@ -8,6 +8,8 @@ export const RUNNER_STATES = Object.freeze([
   'initializing',
   'ready',
   'computing',
+  'resetting',
+  'disabled',
   'closing',
   'closed',
   'failed',
@@ -347,7 +349,10 @@ export function assertMoveResult(value, info, callId) {
     fail('logs');
   integer(value.droppedLogs, 'droppedLogs');
   assertCallTimings(value.timings);
-  if (value.status !== 'timeout' && value.timings.executionMs > RUNNER_TURN_LIMIT_MS)
+  if (
+    ['ok', 'invalid-result'].includes(value.status) &&
+    value.timings.executionMs > RUNNER_TURN_LIMIT_MS
+  )
     fail('executionMs');
   if (value.status === 'timeout' && value.timings.executionMs < RUNNER_TURN_LIMIT_MS)
     fail('executionMs');

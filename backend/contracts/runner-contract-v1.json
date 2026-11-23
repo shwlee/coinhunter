@@ -3,7 +3,17 @@
   "scope": "engine-algorithm-runner",
   "candidateLanguages": ["javascript", "csharp", "cpp", "python"],
   "registration": "candidate vocabulary only; availability is resolved by the runtime registry",
-  "states": ["created", "initializing", "ready", "computing", "closing", "closed", "failed"],
+  "states": [
+    "created",
+    "initializing",
+    "ready",
+    "computing",
+    "resetting",
+    "disabled",
+    "closing",
+    "closed",
+    "failed"
+  ],
   "moveStatuses": ["ok", "timeout", "exception", "invalid-result"],
   "directions": { "left": 0, "up": 1, "right": 2, "down": 3, "stay": -1 },
   "limits": { "turnMs": 500, "debugLines": 30, "debugLineCharacters": 1024 },
@@ -27,6 +37,7 @@
       "engineApplyDelayMs"
     ],
     "unmeasured": null,
+    "lateFatalException": "exception remains a failure when actual elapsed time exceeds 500ms; only ok/invalid-result require elapsed<=500ms",
     "existingJavascriptBoundary": "quickjs-call-v2"
   },
   "infrastructureFaultCodes": [

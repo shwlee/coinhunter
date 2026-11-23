@@ -1,0 +1,105 @@
+{
+  "date": "2026-11-23",
+  "stage": 5,
+  "baselineCommit": "061917c",
+  "status": "private player reset implemented; local focused and regression checks passed; stage 5 uncommitted",
+  "profile": "csharp-policy-foundations-v1",
+  "adapterVersion": "csharp-reset-pipe-v3",
+  "publicProfile": "csharp-restricted-c1-v5",
+  "publicCSharpEnabledByThisChange": false,
+  "environment": {
+    "platform": "win32",
+    "architecture": "x64",
+    "node": "v18.20.2",
+    "buildRoot": "artifacts/csharp-reset-build",
+    "configuration": "Debug",
+    "buildWarnings": 0,
+    "buildErrors": 0
+  },
+  "verification": {
+    "actualNodeEngineAndCSharpHost": {
+      "passed": 28,
+      "checks": [
+        "readiness separates private reset availability from public capability",
+        "reset admission includes JavaScript child processes in the engine scope",
+        "aggregate C# member budgets reject an underfunded game before execution",
+        "reset configuration cannot activate public C# beta",
+        "private reset actor selected without experimental GC mixing",
+        "repeated failures disable only the affected player",
+        "reset preserves engine-owned position",
+        "bounded total reset count stops a repeated fourth-call failure",
+        "each reset creates a distinct persistent instance",
+        "each failed logical call settles once and call IDs survive reset",
+        "reset reuses pinned DLL without recompiling or rereading original source",
+        "game journal never contains channel credentials or source code",
+        "reset game closes every host generation",
+        "settled timeout preserves same host and instance",
+        "normal timeout does not consume reset allowance",
+        "externally killed host recovers without fabricated user exception penalty",
+        "game stop during reset drains new hosts and rejects late readiness",
+        "rolling window bounds reset bursts independently of total limit",
+        "consecutive failures disable an algorithm before reset storm",
+        "hard allocation failure is recovered with a fresh process",
+        "all disabled players end the game with a durable reason",
+        "actual host watchdog reset driver: ",
+        "game-lifetime artifact lease releases after watchdog closure",
+        "actual host reinitialization reset driver: ",
+        "game-lifetime artifact lease releases after reinitialization closure",
+        "actual host preparation reset driver: ",
+        "game-lifetime artifact lease releases after preparation closure",
+        "all generations and root resource reservations drain"
+      ]
+    },
+    "nodeFullRegression": {
+      "passed": 326,
+      "failed": 0
+    },
+    "nodeResetAndMatchFocused": {
+      "passed": 38,
+      "includedInFullRegression": true
+    },
+    "policyFoundation": {
+      "guards": 65,
+      "preparation": 24,
+      "osResources": 7,
+      "total": 96
+    },
+    "existingCSharpGames": {
+      "passed": 39
+    },
+    "existingGcGameSmoke": {
+      "passed": 36
+    },
+    "hostManager": {
+      "passed": 42
+    },
+    "directChannel": {
+      "passed": 10022,
+      "note": "Includes 10000 sequential direct calls plus boundary/watchdog checks"
+    },
+    "formatCheck": "passed for modified JS/JSON",
+    "gitDiffCheck": "passed"
+  },
+  "resourceSettlement": {
+    "activeHosts": 0,
+    "reservedMemoryBytes": 0,
+    "reservedProcesses": 0
+  },
+  "safetyBoundaries": {
+    "normalTimeout": "same persistent host/object; partial member changes retained",
+    "fatalUserFailure": "single current-turn failure; confirmed drain before pinned-DLL reinitialization",
+    "infrastructureFailure": "no fabricated user algorithm result or penalty",
+    "cleanupUnknown": "new Node-adapter pipe fixtures plus existing actual OS/manager retained-reservation checks; no unconfirmed release or automatic replacement",
+    "lateAndForgedGeneration": "rejected; dispatch identity preserved across fast approved replacement",
+    "shutdown": "cancels reset and prevents late readiness",
+    "resourceAdmission": "aggregate engine/member budgets and JS child processes checked before execution"
+  },
+  "limitations": [
+    "private candidate only; finite 36-sample preflight still required",
+    "public feature and warning admission remain stage 6",
+    "full reset UI/prompts remain stage 7",
+    "existing R1 result/log finalization remains unresolved",
+    "production budget/load, native/GC interruption boundaries and Linux isolation require later acceptance",
+    "actual OS drain failure is tested at the shared manager boundary; new reset controller cleanup refusal is covered with authenticated pipe fixtures"
+  ]
+}

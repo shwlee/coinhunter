@@ -101,7 +101,18 @@ export class Match extends EventEmitter {
           },
         };
         this.contexts.push(context);
-        this.runners.push(this.runnerFactory(context));
+        const runner = this.runnerFactory(context);
+        this.runners.push(runner);
+        runner.on?.('transition', (transition) => {
+          if (this.stopping) return;
+          this.record('runner-lifecycle', { player: index, ...transition });
+          if (this.state) {
+            this.state.players[index].executionState = transition.state;
+            this.state.players[index].executionReason = transition.reason ?? null;
+          }
+          if (transition.state === 'failed') this.stopDetached('runner-cleanup-unconfirmed');
+          else if (this.state) this.publish();
+        });
       }
       if (this.stopping) throw new RunnerFault('cancelled', 'initialize');
       const initialized = await Promise.allSettled(
@@ -199,6 +210,14 @@ export class Match extends EventEmitter {
       this.stopDetached(this.state.reason);
       return;
     }
+    if (
+      this.runners.every((r) => r.state === 'disabled') &&
+      this.state.players.every((p) => !p.action && !p.thinking) &&
+      this.turns.size === 0
+    ) {
+      this.stopDetached('all-players-disabled');
+      return;
+    }
     for (const player of this.state.players) {
       if (this.stopping) break;
       if (!player.action && !player.thinking) this.requestTurn(player.id);
@@ -215,6 +234,7 @@ export class Match extends EventEmitter {
       !player ||
       player.action ||
       player.thinking ||
+      ['resetting', 'disabled', 'closed', 'closing'].includes(this.runners[id]?.state) ||
       this.turns.has(id)
     )
       return Promise.resolve(false);
@@ -267,6 +287,7 @@ export class Match extends EventEmitter {
     const context = this.contexts[id];
     const callId = ++this.callIds[id];
     let result;
+    const dispatchInfo = this.runners[id].info;
     try {
       const request = {
         contractVersion: 1,
@@ -298,8 +319,20 @@ export class Match extends EventEmitter {
           : null,
       });
       result = await response;
-      assertMoveResult(result, this.runners[id].info, callId);
+      assertMoveResult(result, dispatchInfo, callId);
     } catch (error) {
+      if (
+        !this.stopping &&
+        error instanceof RunnerFault &&
+        error.playerRecovery &&
+        ['resetting', 'disabled', 'ready'].includes(this.runners[id].state)
+      ) {
+        player.thinking = false;
+        player.lastStatus = error.playerRecovery.state;
+        this.record('algorithm-unavailable', { player: id, turn, callId, ...error.playerRecovery });
+        this.publish();
+        return;
+      }
       this.record(this.stopping ? 'late-failure' : 'runtime-failure', {
         player: id,
         turn,

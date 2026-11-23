@@ -117,7 +117,7 @@ void DispatchDirect(HostCommand command)
     lock(stateGate)
     {
         if(!ready||busy||stopping)throw new IOException("Host not ready for direct call.");
-        Send(Event("execution-queued",command.Id));busy=true;commands.Add(command);
+        Send(Event("execution-queued",command.Id,new{logicalCallId=command.LogicalCallId}));busy=true;commands.Add(command);
     }
 }
 var directServing=directChannel?.Serve(columns,rows,DispatchDirect,Stop);
@@ -192,7 +192,7 @@ await deadlineMonitor;
 output.Writer.TryComplete(); await writer;
 // Closing private pipe/stdin readers does not wait on a blocked worker. No claim
 // that a stop acknowledgement settled it: only the worker can publish closed.
-record HostCommand(string? Id, int[]? Map, int Position, int[]? Items);
+record HostCommand(string? Id, int[]? Map, int Position, int[]? Items){public long LogicalCallId {get;init;}}
 static class Frames
 {
     public static async IAsyncEnumerable<string> Read(TextReader reader, int max)
