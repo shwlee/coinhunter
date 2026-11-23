@@ -71,6 +71,15 @@ class PipeChannel {
                   Number.isSafeInteger(value.error.column) && value.error.column > 0
                     ? value.error.column
                     : null,
+                lastGuardLine:
+                  Number.isSafeInteger(value.error.lastGuardLine) && value.error.lastGuardLine > 0
+                    ? value.error.lastGuardLine
+                    : null,
+                lastGuardColumn:
+                  Number.isSafeInteger(value.error.lastGuardColumn) &&
+                  value.error.lastGuardColumn > 0
+                    ? value.error.lastGuardColumn
+                    : null,
               };
             pending.reject(fault);
             continue;

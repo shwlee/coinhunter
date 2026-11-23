@@ -9,8 +9,12 @@ using CoinHunter.CSharp.Analysis;
 using CoinHunter.Contracts;
 
 if(args.Length>0&&args[0]=="--prepare"){await PreparationMode.Run(args.Skip(1).ToArray());return;}
+var compilationProfile=CSharpProfiles.Restricted;
+if(args.Length>=2&&args[0]=="--profile"){compilationProfile=args[1];args=args.Skip(2).ToArray();}
+if(!CSharpProfiles.Known(compilationProfile))throw new ArgumentException("Unknown host profile.");
 bool experimentalGc=args.Length>0&&args[0]=="--gc-window-probe";
 if(experimentalGc)args=args.Skip(1).ToArray();
+if(experimentalGc&&compilationProfile!=CSharpProfiles.Restricted)throw new ArgumentException("Candidate call policy and GC window cannot be combined.");
 bool experimentalGcEntryCollection=experimentalGc&&args.Length>0&&args[0]=="--gc-entry-collection";
 if(experimentalGcEntryCollection)args=args.Skip(1).ToArray();
 bool direct=args.Length>0&&args[0]=="--game-channel";
@@ -51,8 +55,8 @@ var worker = new Thread(() =>
     {
         if(probeStall==-5)Thread.Sleep(Timeout.Infinite); // Preparation watchdog probe.
         using var candidate = prepared
-            ? CSharpCandidate.LoadPrepared(JsonSerializer.Deserialize<CSharpArtifactManifest>(File.ReadAllText(sourcePath))!,File.ReadAllBytes(Path.Combine(Path.GetDirectoryName(sourcePath)!,"artifact.dll")))
-            : CSharpCandidate.Prepare(File.ReadAllText(sourcePath));
+            ? CSharpCandidate.LoadPrepared(JsonSerializer.Deserialize<CSharpArtifactManifest>(File.ReadAllText(sourcePath))!,File.ReadAllBytes(Path.Combine(Path.GetDirectoryName(sourcePath)!,"artifact.dll")),compilationProfile)
+            : CSharpCandidate.Prepare(File.ReadAllText(sourcePath),profile:compilationProfile);
         candidate.CallStarted = (call, scope) =>
         {
             lock (stateGate) { active = scope; activeCall = call; if (stopping) scope.RequestStop(); }
@@ -87,7 +91,7 @@ var worker = new Thread(() =>
         Publish(name);
         if (name.Status != "ok") throw new InvalidOperationException("Name failed.");
         lock (stateGate) { ready = true; busy = false; }
-        Send(Event("ready", data: new { candidate.InstanceId, pid = Environment.ProcessId, frequency = Stopwatch.Frequency, candidate.Analysis.SourceHash, candidate.Analysis.Profile, guardVersion=CSharpCandidate.GuardVersion,experimentalGc,experimentalGcEntryCollection }));
+        Send(Event("ready", data: new { candidate.InstanceId, pid = Environment.ProcessId, frequency = Stopwatch.Frequency, candidate.Analysis.SourceHash, candidate.Analysis.Profile, guardVersion=candidate.RuntimeGuardVersion,experimentalGc,experimentalGcEntryCollection }));
         foreach (var command in commands.GetConsumingEnumerable())
         {
             lock (stateGate) { if (stopping) { busy = false; break; } activeRequest = command.Id; }

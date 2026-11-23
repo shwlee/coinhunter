@@ -8,8 +8,9 @@ using CoinHunter.Infrastructure.Resources;
 namespace CoinHunter.Infrastructure.Execution;
 
 public sealed record CSharpPreparationLimits(ResourceProfile Resources,TimeSpan Timeout,long MaxDllBytes,long MaxManifestBytes,long MaxCacheBytes)
-{ public long MinimumFreeDiskBytes { get; init; }=256L*1024*1024; }
-public sealed record CSharpPreparationResult(string Status,bool CacheHit,string? Key,CSharpPrepareDiagnostic[] Diagnostics);
+{ public long MinimumFreeDiskBytes { get; init; }=256L*1024*1024; internal string CompilationProfile { get; init; }=CSharpProfiles.Restricted; }
+public sealed record CSharpPreparationResult(string Status,bool CacheHit,string? Key,CSharpPrepareDiagnostic[] Diagnostics)
+{public CSharpInspectionReport? Inspection { get; init; }}
 public sealed record CSharpWorkRecovery(int Removed,int Retained);
 public sealed record CSharpCacheMaintenance(int Examined,int Removed,int Retained,long RemovedBytes,bool DryRun);
 public sealed class CSharpArtifactLease : IDisposable
@@ -51,6 +52,7 @@ public sealed class CSharpPreparationStore : IAsyncDisposable
     public CSharpPreparationStore(string root,string hostAssembly,ExecutionResources resources,CSharpPreparationLimits limits)
     {
         limits.Resources.Validate();
+        if(!CSharpProfiles.Known(limits.CompilationProfile))throw new ArgumentException("Unknown preparation profile.");
         if(limits.MinimumFreeDiskBytes<64L*1024*1024)throw new ArgumentException("Explicit free disk reserve required.");
         if(limits.Timeout<=TimeSpan.Zero||limits.Timeout>TimeSpan.FromMinutes(5)||limits.MaxDllBytes<=0||limits.MaxDllBytes>128L*1024*1024||limits.MaxManifestBytes<=0||limits.MaxManifestBytes>8L*1024*1024||limits.MaxCacheBytes<limits.MaxDllBytes+limits.MaxManifestBytes)throw new ArgumentException("Explicit bounded preparation limits required.");
         this.root=Path.GetFullPath(root);host=Path.GetFullPath(hostAssembly);this.resources=resources;this.limits=limits;
@@ -95,19 +97,19 @@ public sealed class CSharpPreparationStore : IAsyncDisposable
             }
             await using(var file=File.OpenRead(snapshot))
                 if(Convert.ToHexString(await SHA256.HashDataAsync(file,deadline.Token)).ToLowerInvariant()!=expectedHash)return new("source-changed",false,null,[]);
-            if(Directory.Exists(target)){await Validate(target,owner,key,toolchain,deadline.Token);Directory.SetLastWriteTimeUtc(target,DateTime.UtcNow);return new("prepared",true,key,[]);}
+            if(Directory.Exists(target)){var cached=await Validate(target,owner,key,toolchain,deadline.Token);Directory.SetLastWriteTimeUtc(target,DateTime.UtcNow);return new("prepared",true,key,[]){Inspection=cached.Inspection};}
             var outputPath=Path.Combine(work,"output");
             CSharpPrepareResponse response;
             try{response=await RunCompiler(["compile",snapshot,outputPath,owner.ToString(),expectedHash,limits.MaxDllBytes.ToString(),limits.MaxManifestBytes.ToString()],deadline.Token);}
             catch(CSharpHostFailure e)when(!e.CleanupConfirmed){safeToRemove=false;cleanupUnconfirmed=true;throw;}
             if(response.Toolchain.Key!=toolchain.Key)throw new IOException("Preparation toolchain changed; restart required.");
-            if(response.Status!="compiled")return new(response.Status,false,null,response.Diagnostics);
+            if(response.Status!="compiled")return new(response.Status,false,null,response.Diagnostics){Inspection=response.Inspection};
             await Validate(outputPath,owner,key,toolchain,deadline.Token);
             long used=Directory.Exists(Path.Combine(root,"objects"))?Directory.EnumerateFiles(Path.Combine(root,"objects"),"*",SearchOption.AllDirectories).Sum(p=>new FileInfo(p).Length):0;
             var bytes=Directory.EnumerateFiles(outputPath).Sum(p=>new FileInfo(p).Length);
             if(bytes>limits.MaxCacheBytes-used)return new("cache-full",false,null,[]);
             deadline.Token.ThrowIfCancellationRequested();Directory.CreateDirectory(Path.GetDirectoryName(target)!);Directory.Move(outputPath,target);
-            return new("prepared",false,key,[]);
+            return new("prepared",false,key,[]){Inspection=response.Inspection};
         }
         catch(CSharpHostFailure e)when(!e.CleanupConfirmed){cleanupUnconfirmed=true;throw;}
         finally
@@ -181,15 +183,16 @@ public sealed class CSharpPreparationStore : IAsyncDisposable
         var manifestPath=Path.Combine(directory,"manifest.json");var dllPath=Path.Combine(directory,"artifact.dll");
         if(!File.Exists(manifestPath)||!File.Exists(dllPath)||new FileInfo(manifestPath).Length>limits.MaxManifestBytes||new FileInfo(dllPath).Length>limits.MaxDllBytes)throw new InvalidDataException("Incomplete/oversized artifact.");
         await using var metadata=File.OpenRead(manifestPath);var manifest=await JsonSerializer.DeserializeAsync<CSharpArtifactManifest>(metadata,cancellationToken:token)??throw new InvalidDataException("Missing artifact manifest.");
-        if(manifest.Schema!=1||manifest.Owner!=owner||manifest.Key!=key||!CSharpArtifactKeys.Valid(manifest.SourceHash)||manifest.Toolchain is null||manifest.Toolchain.References is null||manifest.GuardSites is null||manifest.Toolchain.Key!=current.Key||CSharpArtifactKeys.Toolchain(manifest.Toolchain)!=current.Key||manifest.Key!=CSharpArtifactKeys.Build(manifest.SourceHash,current.Key)||!CSharpArtifactKeys.Valid(manifest.DllHash)||manifest.DllBytes!=new FileInfo(dllPath).Length||manifest.GuardSites.Any(s=>s.Line<1||s.Column<1))throw new InvalidDataException("Artifact identity mismatch.");
+        if(manifest.Schema!=2||manifest.Owner!=owner||manifest.Key!=key||!CSharpArtifactKeys.Valid(manifest.SourceHash)||manifest.Toolchain is null||manifest.Toolchain.References is null||manifest.GuardSites is null||manifest.Toolchain.Profile!=limits.CompilationProfile||manifest.Toolchain.Key!=current.Key||CSharpArtifactKeys.Toolchain(manifest.Toolchain)!=current.Key||manifest.Key!=CSharpArtifactKeys.Build(manifest.SourceHash,current.Key)||!CSharpArtifactKeys.Valid(manifest.DllHash)||manifest.DllBytes!=new FileInfo(dllPath).Length||manifest.GuardSites.Any(s=>s.Line<1||s.Column<1))throw new InvalidDataException("Artifact identity mismatch.");
         await using var dll=File.OpenRead(dllPath);if(Convert.ToHexString(await SHA256.HashDataAsync(dll,token)).ToLowerInvariant()!=manifest.DllHash)throw new InvalidDataException("Artifact content mismatch.");
+        dll.Position=0;CSharpArtifactIntegrity.Validate(manifest,dll);
         return manifest;
     }
     private async Task<CSharpPrepareResponse> RunCompiler(string[] args,CancellationToken token)
     {
         using var timeout=CancellationTokenSource.CreateLinkedTokenSource(token,stopping.Token);timeout.CancelAfter(limits.Timeout);
         var group=resources.Reserve(limits.Resources);using var process=new Process{StartInfo=new ProcessStartInfo("dotnet"){UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true}};
-        process.StartInfo.ArgumentList.Add(host);process.StartInfo.ArgumentList.Add("--prepare");foreach(var arg in args)process.StartInfo.ArgumentList.Add(arg);
+        process.StartInfo.ArgumentList.Add(host);process.StartInfo.ArgumentList.Add("--prepare");process.StartInfo.ArgumentList.Add("--profile");process.StartInfo.ArgumentList.Add(limits.CompilationProfile);foreach(var arg in args)process.StartInfo.ArgumentList.Add(arg);
         CSharpHostSession.RestrictEnvironment(process.StartInfo);
         bool started=false,assigned=false,cleaned=false;
         try
@@ -208,7 +211,7 @@ public sealed class CSharpPreparationStore : IAsyncDisposable
             await process.WaitForExitAsync(timeout.Token);await errors;
             if(process.ExitCode!=0)throw new IOException("Preparation host failed.");
             var response=JsonSerializer.Deserialize<CSharpPrepareResponse>(text)??throw new InvalidDataException("Missing compiler response.");
-            if(response.Toolchain is null||response.Toolchain.References is null||!CSharpArtifactKeys.Valid(response.Toolchain.Key)||CSharpArtifactKeys.Toolchain(response.Toolchain)!=response.Toolchain.Key)throw new InvalidDataException("Invalid toolchain descriptor.");
+            if(response.Toolchain is null||response.Toolchain.Profile!=limits.CompilationProfile||response.Toolchain.References is null||!CSharpArtifactKeys.Valid(response.Toolchain.Key)||CSharpArtifactKeys.Toolchain(response.Toolchain)!=response.Toolchain.Key)throw new InvalidDataException("Invalid toolchain descriptor.");
             return response;
         }
         finally

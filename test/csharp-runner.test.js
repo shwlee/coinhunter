@@ -184,6 +184,47 @@ test('C# candidate preserves default JS registry and binds source/artifact/run b
   }
 });
 
+test('C# diagnostics preserve unknown exception location and separate last guard', async () => {
+  const f = await fixture((command, _result, socket) => {
+    if (command.method !== 'move') return;
+    const bytes = Buffer.from(
+      JSON.stringify({
+        version: 1,
+        id: command.id,
+        ok: false,
+        error: {
+          status: 'exception',
+          code: 'IndexOutOfRangeException',
+          line: null,
+          column: null,
+          lastGuardLine: 7,
+          lastGuardColumn: 3,
+        },
+      }),
+    );
+    const header = Buffer.alloc(4);
+    header.writeUInt32LE(bytes.length);
+    socket.write(Buffer.concat([header, bytes]));
+    return false;
+  });
+  try {
+    await f.initialize();
+    await assert.rejects(f.move(1), (error) => {
+      assert.deepEqual(error.diagnostic, {
+        code: 'IndexOutOfRangeException',
+        line: null,
+        column: null,
+        lastGuardLine: 7,
+        lastGuardColumn: 3,
+      });
+      return true;
+    });
+    await f.runner.close();
+  } finally {
+    await f.cleanup();
+  }
+});
+
 test('C# pipe fragments, settled timeout and next call preserve instance and timing boundary', async () => {
   const f = await fixture((command, result) =>
     command.method === 'move' && command.input.callId === 1

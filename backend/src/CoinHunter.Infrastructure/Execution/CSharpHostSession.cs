@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using CoinHunter.Infrastructure.Resources;
+using CoinHunter.Contracts;
 
 namespace CoinHunter.Infrastructure.Execution;
 
@@ -54,6 +55,7 @@ public sealed class CSharpHostSession : IAsyncDisposable
     internal CSharpHostSession(CSharpHostLaunch launch,ExecutionResources ledger,Action<CSharpHostSession> released)
     {
         launch.Watchdogs.Validate();launch.Resources.Validate();
+        if(!CSharpProfiles.Known(launch.CompilationProfile)||launch.CompilationProfile!=CSharpProfiles.Restricted&&(launch.ExperimentalGcWindow||launch.GameChannel is not null))throw new ArgumentException("Candidate profile is private inspection only.");
         if(!Path.IsPathFullyQualified(launch.HostAssembly)||!File.Exists(launch.HostAssembly)||!Path.IsPathFullyQualified(launch.SourcePath)||!File.Exists(launch.SourcePath)||
             launch.SourceHash.Length!=64||!launch.SourceHash.All(Uri.IsHexDigit)||launch.PlayerNumber is <0 or >3||launch.Columns<=0||launch.Rows<=0)
             throw new ArgumentException("Trusted host/source paths, SHA-256 and initialization values required.");
@@ -72,6 +74,7 @@ public sealed class CSharpHostSession : IAsyncDisposable
         var info=new ProcessStartInfo("dotnet"){UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true};
         RestrictEnvironment(info);
         info.ArgumentList.Add(launch.HostAssembly);
+        info.ArgumentList.Add("--profile");info.ArgumentList.Add(launch.CompilationProfile);
         if(launch.ExperimentalGcWindow)info.ArgumentList.Add("--gc-window-probe");
         if(launch.ExperimentalGcEntryCollection)info.ArgumentList.Add("--gc-entry-collection");
         if(launch.GameChannel is not null)info.ArgumentList.Add("--game-channel");
@@ -204,7 +207,7 @@ public sealed class CSharpHostSession : IAsyncDisposable
                     ((bool?)data["experimentalGc"]??false)!=launch.ExperimentalGcWindow||
                     ((bool?)data["experimentalGcEntryCollection"]??false)!=launch.ExperimentalGcEntryCollection||
                     !string.Equals((string?)data["SourceHash"],launch.SourceHash,StringComparison.OrdinalIgnoreCase)||
-                    (string?)data["Profile"]!="csharp-restricted-c1-v5"||(string?)data["guardVersion"]!="c2-poll-bounded-v5")throw new IOException("Readiness identity/profile mismatch.");
+                    (string?)data["Profile"]!=launch.CompilationProfile||(string?)data["guardVersion"]!=CSharpProfiles.Guard(launch.CompilationProfile))throw new IOException("Readiness identity/profile mismatch.");
                 ready.TrySetResult(new(gen,identity,process.Id,data["frequency"]!.GetValue<long>(),(string)data["SourceHash"]!, (string)data["Profile"]!, (string)data["guardVersion"]!));return;
             }
             if(kind is "host-failed" or "rejected")
@@ -279,7 +282,10 @@ public sealed class CSharpHostSession : IAsyncDisposable
                 if(memory is null||memory.Status!="completed"||!memory.RegionIntact||memory.RequestedReservationBytes!=256L*1024*1024||memory.WorkerAllocationLimitBytes!=32L*1024*1024||memory.WorkerAllocatedBytes<0||memory.ProcessAllocationLimitBytes!=64L*1024*1024||memory.ProcessAllocatedBytes<0||!double.IsFinite(memory.EntryMs)||memory.EntryMs<0||!double.IsFinite(memory.ExitMs)||memory.ExitMs<0||memory.CollectionDeltas is not [0,0,0])throw new IOException("Invalid experimental memory window.");
             }
             else if(memory is not null)throw new IOException("Unexpected memory policy.");
-            var result=new CSharpParentCall(gen,identityId,call,process.Id,status,direction,expired,true,500,elapsed,(string?)data["LimitCode"],(int?)data["Line"],(int?)data["Column"]){ExperimentalMemory=memory};
+            var observation=data["Resources"]?.Deserialize<CSharpCallResources>();
+            if(observation is null||observation.ManagedAllocatedBytes<0||observation.ProcessAllocatedBytes<0||observation.PeakCallDepth<0||observation.PeakCallDepth>observation.MaximumCallDepth)throw new IOException("Invalid call resource observation.");
+            if(launch.CompilationProfile==CSharpProfiles.Foundations&&(observation.SoftWarningBytes!=CSharpCallResourcePolicy.Foundations.SoftWarningBytes||observation.HardAllocationBytes!=CSharpCallResourcePolicy.Foundations.HardAllocationBytes||observation.MaximumCallDepth!=CSharpCallResourcePolicy.Foundations.MaximumCallDepth||observation.AllocationWarning!=(observation.ManagedAllocatedBytes>=observation.SoftWarningBytes)))throw new IOException("Candidate resource policy mismatch.");
+            var result=new CSharpParentCall(gen,identityId,call,process.Id,status,direction,expired,true,500,elapsed,(string?)data["LimitCode"],(int?)data["Line"],(int?)data["Column"]){ExperimentalMemory=memory,Resources=observation};
             var completed=pending;pending=null;lastCall=call;if(closing is null)state=status is "exception" or "operation-limit"?"failed":"ready";
             completed.Settled.TrySetResult(result);
             // In direct mode the host first writes the typed failure to Node,

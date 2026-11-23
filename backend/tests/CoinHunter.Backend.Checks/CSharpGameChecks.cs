@@ -118,7 +118,7 @@ internal static class CSharpGameChecks
             Assert(partial.Length >= 5 && partial[3].Text("status") == "invalid-result" && partial[3].Int("direction") == -1 && partial[4].Text("status") == "ok", "Invalid direction did not consume only its own turn and preserve reuse.");
             Assert((await File.ReadAllLinesAsync(partialPath)).Select(line => JsonNode.Parse(line)!).Any(e => e.Text("type") == "runtime-failure" && e["payload"]!.Int("callId") == 6 && e["payload"]!.Text("status") == "exception"), "Fatal algorithm judgement missing from full turn journal.");
             var failure=(await File.ReadAllLinesAsync(partialPath)).Select(line=>JsonNode.Parse(line)!).Single(e=>e.Text("type")=="runtime-failure")["payload"]!;
-            Assert(failure["diagnostic"]!.Text("code")=="IndexOutOfRangeException"&&failure["diagnostic"]!.Int("line")>0,"C# runtime diagnostic lost original guard location/type.");
+            Assert(failure["diagnostic"]!.Text("code")=="IndexOutOfRangeException"&&failure["diagnostic"]!["line"] is null&&failure["diagnostic"]!.Int("lastGuardLine")>0,"C# runtime diagnostic must distinguish unknown exception location from the last original guard.");
             var fairCSharp=await exchange.Put(new MemoryStream(Encoding.UTF8.GetBytes(CSharpInvocationChecks.CSharp)));
             var fairJs=await exchange.Put(new MemoryStream(Encoding.UTF8.GetBytes(CSharpInvocationChecks.JavaScript)));
             foreach(var roles in new[]{new[]{"csharp","javascript","javascript","csharp"},new[]{"javascript","csharp","csharp","javascript"}})

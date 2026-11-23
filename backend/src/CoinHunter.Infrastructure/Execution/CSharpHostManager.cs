@@ -25,6 +25,7 @@ public sealed record CSharpHostLaunch(string HostAssembly, string SourcePath, st
 {
     internal int ProbeStall { get; init; }
     internal bool PreparedArtifact { get; init; }
+    internal string CompilationProfile { get; init; }=CSharpProfiles.Restricted;
     internal bool ExperimentalGcWindow { get; init; }
     internal bool ExperimentalGcEntryCollection { get; init; }
     internal CSharpGcPlayerAdmission? ExperimentalGcAdmission { get; init; }
@@ -32,11 +33,11 @@ public sealed record CSharpHostLaunch(string HostAssembly, string SourcePath, st
     public CSharpGameChannel? GameChannel { get; init; }
 }
 public sealed record CSharpPreparedLaunch(string HostAssembly, Guid Owner, string Key, int PlayerNumber, int Columns, int Rows, ResourceProfile Resources, CSharpWatchdogs Watchdogs)
-{ public IExecutionResourceGroup? ParentResources { get; init; } public CSharpGameChannel? GameChannel { get; init; } internal bool ExperimentalGcWindow { get; init; } internal bool ExperimentalGcEntryCollection { get; init; } internal CSharpGcPlayerAdmission? ExperimentalGcAdmission { get; init; } }
+{ public IExecutionResourceGroup? ParentResources { get; init; } public CSharpGameChannel? GameChannel { get; init; } internal string CompilationProfile { get; init; }=CSharpProfiles.Restricted; internal bool ExperimentalGcWindow { get; init; } internal bool ExperimentalGcEntryCollection { get; init; } internal CSharpGcPlayerAdmission? ExperimentalGcAdmission { get; init; } }
 public sealed record CSharpHostReady(Guid Generation, Guid InstanceId, int ProcessId, long Frequency, string SourceHash, string Profile, string GuardVersion);
 public sealed record CSharpParentCall(Guid Generation, Guid InstanceId, long CallId, int ProcessId, string Status,
     int? Direction, bool DeadlineReached, bool ExecutionSettled, double BudgetMs, double ElapsedMs, string? LimitCode, int? Line = null, int? Column = null)
-{ public CSharpCallMemoryObservation? ExperimentalMemory { get; init; } }
+{ public CSharpCallMemoryObservation? ExperimentalMemory { get; init; } public CSharpCallResources? Resources { get; init; } }
 public sealed record CSharpHostClosure(string Reason, bool Forced, bool CleanupConfirmed);
 public sealed record CSharpPreparationFault(string Phase, string Status, double ElapsedMs, double BudgetMs, string? Code, int? Line, int? Column);
 public sealed class CSharpHostFailure(string reason, bool cleanupConfirmed, CSharpPreparationFault? fault = null) : IOException(reason)
@@ -78,7 +79,8 @@ public sealed class CSharpHostManager(ExecutionResources resources) : IHostedSer
     public async Task<CSharpHostSession> CreatePreparedAsync(CSharpPreparationStore store, CSharpPreparedLaunch launch, CancellationToken token = default)
     {
         var lease = await store.AcquireAsync(launch.Owner, launch.Key, token);
-        return await CreateOwnedAsync(new CSharpHostLaunch(launch.HostAssembly, lease.ManifestPath, lease.Manifest.SourceHash, launch.PlayerNumber, launch.Columns, launch.Rows, launch.Resources, launch.Watchdogs) { PreparedArtifact = true, ParentResources = launch.ParentResources, GameChannel = launch.GameChannel, ExperimentalGcWindow = launch.ExperimentalGcWindow, ExperimentalGcEntryCollection=launch.ExperimentalGcEntryCollection, ExperimentalGcAdmission = launch.ExperimentalGcAdmission }, lease, token);
+        if(lease.Manifest.Toolchain.Profile!=launch.CompilationProfile){lease.Dispose();throw new InvalidDataException("Prepared launch profile mismatch.");}
+        return await CreateOwnedAsync(new CSharpHostLaunch(launch.HostAssembly, lease.ManifestPath, lease.Manifest.SourceHash, launch.PlayerNumber, launch.Columns, launch.Rows, launch.Resources, launch.Watchdogs) { PreparedArtifact = true, CompilationProfile=launch.CompilationProfile, ParentResources = launch.ParentResources, GameChannel = launch.GameChannel, ExperimentalGcWindow = launch.ExperimentalGcWindow, ExperimentalGcEntryCollection=launch.ExperimentalGcEntryCollection, ExperimentalGcAdmission = launch.ExperimentalGcAdmission }, lease, token);
     }
     private async Task<CSharpHostSession> CreateOwnedAsync(CSharpHostLaunch launch, CSharpArtifactLease? lease, CancellationToken token)
     {

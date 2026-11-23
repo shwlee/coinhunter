@@ -8,6 +8,7 @@ public sealed record CSharpPreflightReport(Guid Owner,string Key,string SourceHa
 {
     // Passing finite fixtures is not the C5 language activation gate.
     public bool ExecutionAllowed=>false;
+    public CSharpInspectionReport? Inspection { get; init; }
 }
 public sealed class CSharpArtifactPreflight(CSharpPreparationStore store,CSharpHostManager manager)
 {
@@ -31,7 +32,8 @@ public sealed class CSharpArtifactPreflight(CSharpPreparationStore store,CSharpH
             }
             if(diagnostic is not null)break;
         }
-        return new(launch.Owner,launch.Key,manifest.SourceHash,manifest.Toolchain.Key,Profile,fixtures.Version,CSharpArtifactKeys.Hash(bytes),status,calls,diagnostic);
+        return new(launch.Owner,launch.Key,manifest.SourceHash,manifest.Toolchain.Key,Profile,fixtures.Version,CSharpArtifactKeys.Hash(bytes),status,calls,diagnostic)
+        {Inspection=manifest.Inspection! with{SampleExecution=status,Admission=status=="passed"?(manifest.Toolchain.Profile==CSharpProfiles.Foundations?"requires-reset-support":"current-policy-required"):status=="unverified"?"environment-unverified":"blocked"}};
 
         async Task<CSharpPreflightDiagnostic?> CheckScenario(Fixture fixture,int player)
         {
@@ -107,5 +109,6 @@ public sealed class FileCSharpPreflightReportStore(string root) : ICSharpPreflig
         if(report.Owner!=owner||report.Key!=key||report.FixtureHash!=fixtureHash||!Valid(report))throw new InvalidDataException("Preflight report identity mismatch.");
         return report;
     }
-    private static bool Valid(CSharpPreflightReport report)=>report.Profile==CSharpArtifactPreflight.Profile&&report.FixtureVersion=="2.0.0"&&!report.ExecutionAllowed&&CSharpArtifactKeys.Valid(report.SourceHash)&&CSharpArtifactKeys.Valid(report.ToolchainKey)&&report.Key==CSharpArtifactKeys.Build(report.SourceHash,report.ToolchainKey)&&report.Status is "passed" or "failed" or "unverified"&&report.CheckedCalls is >=0 and <=36&&(report.Status=="passed"?report.CheckedCalls==36&&report.Diagnostic is null:report.Diagnostic is not null);
+    private static bool Valid(CSharpPreflightReport report)=>report.Profile==CSharpArtifactPreflight.Profile&&report.FixtureVersion=="2.0.0"&&!report.ExecutionAllowed&&CSharpArtifactKeys.Valid(report.SourceHash)&&CSharpArtifactKeys.Valid(report.ToolchainKey)&&report.Key==CSharpArtifactKeys.Build(report.SourceHash,report.ToolchainKey)&&report.Status is "passed" or "failed" or "unverified"&&report.CheckedCalls is >=0 and <=36&&(report.Status=="passed"?report.CheckedCalls==36&&report.Diagnostic is null:report.Diagnostic is not null)&&
+        (report.Inspection is null||report.Inspection.Valid&&report.Inspection.SampleExecution==report.Status&&!report.Inspection.ExecutionAllowed);
 }

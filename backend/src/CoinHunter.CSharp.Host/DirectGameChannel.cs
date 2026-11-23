@@ -61,7 +61,7 @@ internal sealed class DirectGameChannel : IDisposable
                 var result=await completion.Task.WaitAsync(stopping.Token);last=call;
                 lock(gate){pending=null;pendingId=null;}
                 object response=result.Status is "exception" or "operation-limit" or "cancelled"
-                    ? new{version=1,id=command.Id,ok=false,error=(object)new{status=result.Status,code=result.LimitCode??result.ErrorType,line=result.Line,column=result.Column}}
+                    ? new{version=1,id=command.Id,ok=false,error=(object)new{status=result.Status,code=result.LimitCode??result.ErrorType,line=result.Line,column=result.Column,lastGuardLine=result.LastGuardLine,lastGuardColumn=result.LastGuardColumn}}
                     : new{version=1,id=command.Id,ok=true,result=(object)new{status=result.Status,direction=result.Value is int direction?direction:-1,instanceId=result.InstanceId,hostId=generation,executionMs=result.ElapsedMs,executionSettled=result.ExecutionSettled,inputPreparationMs=inputMs+result.InputPreparationMs,logs=result.Logs,droppedLogs=result.DroppedLogs,experimentalMemory=result.ExperimentalMemory}};
                 var output=JsonSerializer.SerializeToUtf8Bytes(response,Protocol.JsonOptions);if(output.Length>262144)throw new IOException("Direct response limit.");
                 var header=new byte[4];BinaryPrimitives.WriteInt32LittleEndian(header,output.Length);

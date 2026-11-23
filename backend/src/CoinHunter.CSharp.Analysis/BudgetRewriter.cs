@@ -6,18 +6,38 @@ namespace CoinHunter.CSharp.Analysis;
 
 public sealed record GuardSite(string Kind, int Line, int Column);
 
-internal sealed class BudgetRewriter(SemanticModel model) : CSharpSyntaxRewriter
+internal sealed class BudgetRewriter(SemanticModel model, bool foundations = false) : CSharpSyntaxRewriter
 {
     public List<GuardSite> Sites { get; } = [];
+    private readonly List<(int Start,int Length)> origins=[];
+    private T Mark<T>(SyntaxNode original,T generated,string kind) where T:SyntaxNode
+    {
+        var position=original.GetLocation().GetLineSpan().StartLinePosition;int id=Sites.Count;
+        Sites.Add(new(kind,position.Line+1,position.Character+1));origins.Add((original.SpanStart,original.Span.Length));
+        return generated.WithAdditionalAnnotations(new SyntaxAnnotation("coinhunter-origin",id.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+    }
+    internal CoinHunter.Contracts.CSharpSourceMap SourceMap(string source,string sourceHash,SyntaxNode rewritten)
+    {
+        var ranges=new CoinHunter.Contracts.CSharpOriginRange[Sites.Count];
+        foreach(var node in rewritten.GetAnnotatedNodes("coinhunter-origin"))
+            foreach(var annotation in node.GetAnnotations("coinhunter-origin"))
+            {
+                int id=int.Parse(annotation.Data!,System.Globalization.CultureInfo.InvariantCulture);var site=Sites[id];var origin=origins[id];
+                if(ranges[id] is not null)throw new InvalidOperationException("Duplicate source origin.");
+                ranges[id]=new(id,site.Kind,origin.Start,origin.Length,site.Line,site.Column,node.SpanStart,node.Span.Length);
+            }
+        if(ranges.Any(range=>range is null))throw new InvalidOperationException("Missing source origin.");
+        var generated=rewritten.ToFullString();
+        return new(CoinHunter.Contracts.CSharpProfiles.MappingVersion,sourceHash,CoinHunter.Contracts.CSharpArtifactKeys.Hash(System.Text.Encoding.UTF8.GetBytes(generated)),source.Length,generated.Length,ranges);
+    }
     private ExpressionSyntax Checked(SyntaxNode node,string name,IEnumerable<ArgumentSyntax> args,IEnumerable<TypeSyntax>? types=null)
     {
         var p=node.GetLocation().GetLineSpan().StartLinePosition;
-        Sites.Add(new("checked-"+name,p.Line+1,p.Character+1));
         var method=name+(types is null?"":"<"+string.Join(",",types.Select(t=>t.ToString()))+">");
-        return SyntaxFactory.InvocationExpression(SyntaxFactory.ParseExpression("global::CoinHunter.CSharp.Analysis.CheckedOperations."+method),
+        return Mark(node,SyntaxFactory.InvocationExpression(SyntaxFactory.ParseExpression("global::CoinHunter.CSharp.Analysis.CheckedOperations."+method),
             SyntaxFactory.ArgumentList(SyntaxFactory.SeparatedList(args.Concat(new[]{
                 SyntaxFactory.Argument(SyntaxFactory.LiteralExpression(SyntaxKind.NumericLiteralExpression,SyntaxFactory.Literal(p.Line+1))).WithNameColon(SyntaxFactory.NameColon("__line")),
-                SyntaxFactory.Argument(SyntaxFactory.LiteralExpression(SyntaxKind.NumericLiteralExpression,SyntaxFactory.Literal(p.Character+1))).WithNameColon(SyntaxFactory.NameColon("__column"))}))));
+                SyntaxFactory.Argument(SyntaxFactory.LiteralExpression(SyntaxKind.NumericLiteralExpression,SyntaxFactory.Literal(p.Character+1))).WithNameColon(SyntaxFactory.NameColon("__column"))})))),"checked-"+name);
     }
     public override SyntaxNode? VisitArrayCreationExpression(ArrayCreationExpressionSyntax node)
     {
@@ -50,7 +70,15 @@ internal sealed class BudgetRewriter(SemanticModel model) : CSharpSyntaxRewriter
         var rewritten=(ObjectCreationExpressionSyntax)base.VisitObjectCreationExpression(node)!;
         var method=(IMethodSymbol)model.GetSymbolInfo(node).Symbol!;
         var type=method.ContainingType;
-        if(type.ContainingNamespace.ToDisplayString()!="System.Collections.Generic") return rewritten;
+        if(type.ContainingNamespace.ToDisplayString()!="System.Collections.Generic")
+        {
+            if(foundations&&type.TypeKind==TypeKind.Class&&type.DeclaringSyntaxReferences.Length>0)
+            {
+                long fields=type.GetMembers().OfType<IFieldSymbol>().Count(field=>!field.IsStatic);
+                return SyntaxFactory.ParenthesizedExpression(SyntaxFactory.ConditionalExpression(Checked(node,"AllowObjectAllocation",[SyntaxFactory.Argument(SyntaxFactory.LiteralExpression(SyntaxKind.NumericLiteralExpression,SyntaxFactory.Literal(64L+fields*512L)))]),rewritten,SyntaxFactory.LiteralExpression(SyntaxKind.NullLiteralExpression)));
+            }
+            return rewritten;
+        }
         var types=CollectionTypes(type);
         return Checked(node,"Create"+type.Name,rewritten.ArgumentList!.Arguments,types);
     }
@@ -78,22 +106,94 @@ internal sealed class BudgetRewriter(SemanticModel model) : CSharpSyntaxRewriter
     private BlockSyntax Guard(SyntaxNode original, StatementSyntax statement)
     {
         var p = original.GetLocation().GetLineSpan().StartLinePosition;
-        Sites.Add(new(original.Kind().ToString(), p.Line + 1, p.Character + 1));
         var check = SyntaxFactory.ParseStatement($"global::CoinHunter.CSharp.Analysis.BudgetGuard.Poll({p.Line + 1},{p.Character + 1});");
-        return statement is BlockSyntax block ? block.WithStatements(block.Statements.Insert(0, check)) : SyntaxFactory.Block(check, statement);
+        return Mark(original,statement is BlockSyntax block ? block.WithStatements(block.Statements.Insert(0, check)) : SyntaxFactory.Block(check, statement),original.Kind().ToString());
     }
+    private BlockSyntax Member(SyntaxNode original,BlockSyntax body)
+    {
+        var p=original.GetLocation().GetLineSpan().StartLinePosition;
+        var enter=SyntaxFactory.ParseStatement($"global::CoinHunter.CSharp.Analysis.BudgetGuard.EnterMember({p.Line+1},{p.Character+1});");
+        var exit=SyntaxFactory.ParseStatement("global::CoinHunter.CSharp.Analysis.BudgetGuard.ExitMember();");
+        return Mark(original,SyntaxFactory.Block(enter,SyntaxFactory.TryStatement(body,default,SyntaxFactory.FinallyClause(SyntaxFactory.Block(exit)))),original.Kind().ToString());
+    }
+    private static BlockSyntax Body(ExpressionSyntax expression,bool returnsVoid) => SyntaxFactory.Block(expression is ThrowExpressionSyntax thrown ? SyntaxFactory.ThrowStatement(thrown.Expression) : returnsVoid ? SyntaxFactory.ExpressionStatement(expression) : SyntaxFactory.ReturnStatement(expression));
     public override SyntaxNode? VisitMethodDeclaration(MethodDeclarationSyntax node)
     {
         var rewritten = (MethodDeclarationSyntax)base.VisitMethodDeclaration(node)!;
         var body = rewritten.Body;
         if (body is null)
         {
-            var expression = rewritten.ExpressionBody!.Expression;
-            StatementSyntax statement = rewritten.ReturnType is PredefinedTypeSyntax t && t.Keyword.IsKind(SyntaxKind.VoidKeyword)
-                ? SyntaxFactory.ExpressionStatement(expression) : SyntaxFactory.ReturnStatement(expression);
-            body = SyntaxFactory.Block(statement);
+            body = Body(rewritten.ExpressionBody!.Expression,model.GetDeclaredSymbol(node)!.ReturnsVoid);
         }
-        return rewritten.WithBody(Guard(node, body)).WithExpressionBody(null).WithSemicolonToken(default);
+        return rewritten.WithBody(foundations?Member(node,body):Guard(node, body)).WithExpressionBody(null).WithSemicolonToken(default);
+    }
+    public override SyntaxNode? VisitConstructorDeclaration(ConstructorDeclarationSyntax node)
+    {
+        var rewritten=(ConstructorDeclarationSyntax)base.VisitConstructorDeclaration(node)!;
+        if(!foundations)return rewritten;
+        return rewritten.WithBody(Member(node,rewritten.Body??Body(rewritten.ExpressionBody!.Expression,true))).WithExpressionBody(null).WithSemicolonToken(default);
+    }
+    public override SyntaxNode? VisitAccessorDeclaration(AccessorDeclarationSyntax node)
+    {
+        var rewritten=(AccessorDeclarationSyntax)base.VisitAccessorDeclaration(node)!;
+        if(!foundations||rewritten.Body is null&&rewritten.ExpressionBody is null)return rewritten;
+        var symbol=(IMethodSymbol)model.GetDeclaredSymbol(node)!;
+        return rewritten.WithBody(Member(node,rewritten.Body??Body(rewritten.ExpressionBody!.Expression,symbol.ReturnsVoid))).WithExpressionBody(null).WithSemicolonToken(default);
+    }
+    public override SyntaxNode? VisitPropertyDeclaration(PropertyDeclarationSyntax node)
+    {
+        var rewritten=(PropertyDeclarationSyntax)base.VisitPropertyDeclaration(node)!;
+        if(!foundations||rewritten.ExpressionBody is null)return rewritten;
+        var getter=SyntaxFactory.AccessorDeclaration(SyntaxKind.GetAccessorDeclaration).WithBody(Member(node,Body(rewritten.ExpressionBody.Expression,false)));
+        return rewritten.WithAccessorList(SyntaxFactory.AccessorList(SyntaxFactory.SingletonList(getter))).WithExpressionBody(null).WithSemicolonToken(default);
+    }
+    public override SyntaxNode? VisitLocalFunctionStatement(LocalFunctionStatementSyntax node)
+    {
+        var rewritten=(LocalFunctionStatementSyntax)base.VisitLocalFunctionStatement(node)!;
+        if(!foundations)return rewritten;
+        return rewritten.WithBody(Member(node,rewritten.Body??Body(rewritten.ExpressionBody!.Expression,model.GetDeclaredSymbol(node)!.ReturnsVoid))).WithExpressionBody(null).WithSemicolonToken(default);
+    }
+    private bool ReturnsVoid(AnonymousFunctionExpressionSyntax node)=>((IMethodSymbol?)model.GetSymbolInfo(node).Symbol??throw new InvalidOperationException("Callback symbol unavailable.")).ReturnsVoid;
+    public override SyntaxNode? VisitSimpleLambdaExpression(SimpleLambdaExpressionSyntax node)
+    {
+        var rewritten=(SimpleLambdaExpressionSyntax)base.VisitSimpleLambdaExpression(node)!;
+        return !foundations?rewritten:rewritten.WithBody(Member(node,rewritten.Body as BlockSyntax??Body((ExpressionSyntax)rewritten.Body,ReturnsVoid(node))));
+    }
+    public override SyntaxNode? VisitParenthesizedLambdaExpression(ParenthesizedLambdaExpressionSyntax node)
+    {
+        var rewritten=(ParenthesizedLambdaExpressionSyntax)base.VisitParenthesizedLambdaExpression(node)!;
+        return !foundations?rewritten:rewritten.WithBody(Member(node,rewritten.Body as BlockSyntax??Body((ExpressionSyntax)rewritten.Body,ReturnsVoid(node))));
+    }
+    public override SyntaxNode? VisitAnonymousMethodExpression(AnonymousMethodExpressionSyntax node)
+    {
+        var rewritten=(AnonymousMethodExpressionSyntax)base.VisitAnonymousMethodExpression(node)!;
+        return !foundations?rewritten:rewritten.WithBlock(Member(node,rewritten.Block));
+    }
+    public override SyntaxNode? VisitGotoStatement(GotoStatementSyntax node)
+    {
+        var rewritten=(GotoStatementSyntax)base.VisitGotoStatement(node)!;
+        return !foundations?rewritten:Guard(node,rewritten);
+    }
+    public override SyntaxNode? VisitCatchClause(CatchClauseSyntax node)
+    {
+        var rewritten=(CatchClauseSyntax)base.VisitCatchClause(node)!;
+        if(!foundations)return rewritten;
+        var identifier=rewritten.Declaration?.Identifier.ValueText;
+        if(string.IsNullOrEmpty(identifier))identifier="__ch_error_"+node.SpanStart;
+        var declaration=rewritten.Declaration??SyntaxFactory.CatchDeclaration(SyntaxFactory.ParseTypeName("global::System.Exception"));
+        declaration=declaration.WithIdentifier(SyntaxFactory.Identifier(identifier));
+        ExpressionSyntax filter=SyntaxFactory.ParseExpression($"global::CoinHunter.CSharp.Analysis.BudgetGuard.ShouldHandleUserException({identifier})");
+        if(rewritten.Filter is not null)filter=SyntaxFactory.BinaryExpression(SyntaxKind.LogicalAndExpression,filter,SyntaxFactory.ParenthesizedExpression(rewritten.Filter.FilterExpression));
+        return rewritten.WithDeclaration(declaration).WithFilter(SyntaxFactory.CatchFilterClause(filter)).WithBlock(Guard(node,rewritten.Block));
+    }
+    public override SyntaxNode? VisitFinallyClause(FinallyClauseSyntax node)
+    {
+        var rewritten=(FinallyClauseSyntax)base.VisitFinallyClause(node)!;
+        if(!foundations)return rewritten;
+        var p=node.GetLocation().GetLineSpan().StartLinePosition;
+        var check=SyntaxFactory.ParseStatement($"global::CoinHunter.CSharp.Analysis.BudgetGuard.CheckFinally({p.Line+1},{p.Character+1});");
+        var exit=SyntaxFactory.ParseStatement("global::CoinHunter.CSharp.Analysis.BudgetGuard.ExitFinally();");
+        return rewritten.WithBlock(Mark(node,SyntaxFactory.Block(check,SyntaxFactory.TryStatement(rewritten.Block,default,SyntaxFactory.FinallyClause(SyntaxFactory.Block(exit)))),node.Kind().ToString()));
     }
     public override SyntaxNode? VisitWhileStatement(WhileStatementSyntax node)
     {

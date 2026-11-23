@@ -9,6 +9,8 @@ internal sealed class OperationLimitException(string code) : Exception(code)
 // they do not promise that allocation/GC can be preempted at an exact deadline.
 public static class CheckedOperations
 {
+    public static bool AllowObjectAllocation(long bytes,int __line,int __column)
+    {BudgetGuard.BeforeAllocation(bytes,__line,__column);return true;}
     public const int MaxCollectionCount = 65536;
     public const int MaxArrayElements = 1048576;
     public const int MaxStringCharacters = 65536;
