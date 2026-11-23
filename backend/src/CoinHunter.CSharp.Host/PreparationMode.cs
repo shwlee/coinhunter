@@ -19,7 +19,7 @@ internal static class PreparationMode
         var analysis=PlayerAnalyzer.Analyze(source,profile:profile);
         CSharpPrepareResponse response;
         if(analysis.SourceHash!=hash)response=new("source-changed",toolchain,[]);
-        else if(!analysis.StaticPassed)response=new("failed",toolchain,analysis.Diagnostics.Take(20).Select(d=>new CSharpPrepareDiagnostic(d.Code,d.Message[..Math.Min(256,d.Message.Length)],d.Line,d.Column)).ToArray());
+        else if(!analysis.StaticPassed)response=new("failed",toolchain,analysis.Inspection.Diagnostics.Select(d=>new CSharpPrepareDiagnostic(d.Code,d.Message,d.Line,d.Column)).ToArray());
         else
         {
             var image=CandidateCompiler.Compile(source,profile:profile);

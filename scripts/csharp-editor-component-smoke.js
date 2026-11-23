@@ -50,6 +50,52 @@ const mock = http.createServer(async (req, res) => {
     if (url.pathname === '/api/algorithms/validate') {
       validationLanguage = url.searchParams.get('language');
       req.resume();
+      if (invalid === 'runtime')
+        return json(
+          {
+            error: '배열 인덱스를 확인하세요.',
+            diagnostic: {
+              stage: 'moveNext',
+              detail: {
+                code: 'AX002',
+                phase: 'moveNext',
+                status: 'exception',
+                line: null,
+                column: null,
+                runtime: {
+                  errorType: 'IndexOutOfRangeException',
+                  message: '배열 인덱스를 확인하세요.',
+                  lastGuardLine: 2,
+                  lastGuardColumn: 3,
+                  logs: ['배열 확인'],
+                  droppedLogs: 22,
+                  truncatedLogs: 8,
+                  reuseAllowed: false,
+                },
+              },
+            },
+          },
+          400,
+        );
+      if (invalid === 'many')
+        return json(
+          {
+            error: '컴파일 검사 실패',
+            diagnostic: {
+              stage: 'compile',
+              totalDiagnostics: 500,
+              omittedDiagnostics: 480,
+              truncatedMessages: 1,
+              details: Array.from({ length: 20 }, (_, i) => ({
+                code: 'AR002',
+                message: '승인되지 않은 속성',
+                line: i + 1,
+                column: 1,
+              })),
+            },
+          },
+          400,
+        );
       return invalid
         ? json(
             {
@@ -156,6 +202,31 @@ try {
     await page.locator('#validation-report').inputValue(),
     /AX001.*Invalid member declaration/,
   );
+  invalid = 'runtime';
+  await page.locator('.cm-content').fill(sample);
+  await page.click('#validate');
+  await page.waitForFunction(() =>
+    document.getElementById('validation-report').value.includes('IndexOutOfRangeException'),
+  );
+  const runtimeReport = await page.locator('#validation-report').inputValue();
+  for (const text of [
+    '배열 인덱스',
+    '마지막 실행 확인: 2줄 3열',
+    '재사용 불가',
+    'Debug.Print',
+    '배열 확인',
+    '22개',
+    '8개',
+  ])
+    assert.ok(runtimeReport.includes(text), text);
+  assert.equal(await page.locator('#code-error').isVisible(), false);
+  invalid = 'many';
+  await page.click('#validate');
+  await page.waitForFunction(() =>
+    document.getElementById('validation-report').value.includes('480개 생략'),
+  );
+  assert.match(await page.locator('#validation-report').inputValue(), /500개 중 20개 표시/);
+  assert.equal(await page.locator('#code').inputValue(), sample);
   invalid = false;
   await page.locator('.cm-content').fill(sample);
   await page.click('#save');
@@ -289,6 +360,8 @@ try {
           'C# full prompt and language-specific empty source detection',
           'C# language toolbar fits mobile width',
           'diagnostic source position',
+          'runtime exception and bounded Debug.Print feedback without false source marker',
+          'large diagnostic omission feedback preserves editor source',
           'language save/load',
           '.cs export',
           'iframe language handoff',
@@ -305,7 +378,7 @@ try {
     ),
   );
   console.log(
-    'C# editor component smoke: 13 scenarios passed; test doubles only, actual game and final acceptance not run.',
+    'C# editor component smoke: 15 scenarios passed; test doubles only, actual game and final acceptance not run.',
   );
 } finally {
   await browser?.close();

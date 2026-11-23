@@ -63,6 +63,8 @@ test('C# prompts carry concrete signatures, game values, allowed APIs and enforc
     '재귀',
     'goto',
     'Debug.Print',
+    '__ch_',
+    'CoinHunter',
     'Array.Fill',
     'TryGetValue',
     '금지',
@@ -74,6 +76,10 @@ test('C# prompts carry concrete signatures, game values, allowed APIs and enforc
   assert.equal(text.includes('module.exports = class Player'), false);
   assert.equal(text.includes('debug.print('), false);
   assert.ok(!cs.promptContext.starterSource.includes('static'));
+  for (const rules of [cs.promptContext.fullRules, cs.promptContext.continuationRules]) {
+    assert.ok(rules.includes('__ch_'));
+    assert.ok(rules.includes('System·CoinHunter·Debug'));
+  }
   assert.equal(cs.limits.callAllocationBytes, 32 * 1024 * 1024);
   assert.equal(cs.limits.profile, 'csharp-restricted-c1-v5');
   assert.equal(cs.limits.dataShapes.tupleMaxElements, 7);

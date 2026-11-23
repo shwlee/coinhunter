@@ -91,7 +91,7 @@ internal static class CSharpPreflightChecks
             using var duration=new CancellationTokenSource(TimeSpan.FromSeconds(45));
             var report=await checker.CheckAsync(launch,fixture,duration.Token);observations.Add(report);
             await reports.WriteAsync(report);var loaded=await reports.ReadAsync(owner,report.Key,report.FixtureHash);
-            Assert(loaded==report&&!report.ExecutionAllowed,"Report metadata lost or authorized language.");
+            Assert(loaded is not null&&JsonSerializer.Serialize(loaded)==JsonSerializer.Serialize(report)&&!report.ExecutionAllowed,"Report metadata lost or authorized language.");
             Assert(File.Exists(path),"Validation removed original algorithm.");return report;
         }
         try

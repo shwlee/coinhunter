@@ -97,6 +97,14 @@ internal static class CSharpAccountValidationChecks
             await Queue(slow.Item, slow.Source.SourceKey); var timeout = await Wait(slow.Item);
             Assert(timeout["validation"]?.Text("state") == "failed" && timeout["validation"]?["diagnostic"]?.Text("code") == "AR012", "Runtime timeout lost at account boundary.");
             Assert(timeout["validation"]?["artifact"] is JsonObject && !timeout["validation"]!.Bool("executionAllowed"), "Failed prepared code should retain an artifact reference, never permission.");
+            var broken=await Save(Code("Debug.Print(\"배열 확인\");return map[map.Length];"),"runtime diagnostic");
+            await Queue(broken.Item,broken.Source.SourceKey);var diagnostic=(await Wait(broken.Item))["validation"]!["diagnostic"]!;
+            Assert(diagnostic["detail"]?["runtime"]?.Text("errorType")=="IndexOutOfRangeException"&&diagnostic["detail"]?["runtime"]?["logs"]?.AsArray().Any(v=>v?.GetValue<string>()=="배열 확인")==true,"Actual runtime exception and debug output lost at account/API boundary.");
+            Assert(diagnostic["detail"]?["line"] is null&&diagnostic["detail"]?["runtime"]?.Int("lastGuardLine")>0,"Unknown exception location confused with last guard at account boundary.");
+            var many=await Save(Code(string.Concat(Enumerable.Range(0,500).Select(i=>$"int x{i}=System.Environment.TickCount;"))+"return 3;"),"many diagnostics");
+            await Queue(many.Item,many.Source.SourceKey);var manyState=(await Wait(many.Item))["validation"]!;
+            Assert(manyState.Text("state")=="failed"&&manyState["diagnostic"]?.Text("stage")=="compile"&&manyState["diagnostic"]?.Int("omittedDiagnostics")>0,"Many diagnostics became unverified infrastructure failure at account boundary.");
+            Assert(await File.ReadAllTextAsync(sources.PathFor(many.Source.SourceKey))==Code(string.Concat(Enumerable.Range(0,500).Select(i=>$"int x{i}=System.Environment.TickCount;"))+"return 3;"),"Large invalid original was modified.");
 
             // Same bytes in another language must not inherit this language's report.
             var same = await accounts.Save(owner, null, "same bytes, JS", 0, good.Source.SourceKey, good.Source.Sha256, "javascript");

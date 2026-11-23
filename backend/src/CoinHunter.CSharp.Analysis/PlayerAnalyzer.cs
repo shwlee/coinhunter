@@ -17,15 +17,15 @@ public sealed record AnalysisResult(string SourceHash, string Profile, bool Stat
     public bool CompilationChecked { get; init; }
     public bool PolicyChecked { get; init; }
     public string PolicyVersion => "authoring-policy-v1";
-    public string AnalyzerVersion => "c1-7";
+    public string AnalyzerVersion => "c1-8";
     public string RuntimeVersion => Environment.Version.ToString();
     public string RoslynVersion => typeof(CSharpCompilation).Assembly.GetName().Version!.ToString();
-    public CSharpInspectionReport Inspection => new(CSharpProfiles.InspectionVersion, Profile,
+    public CSharpInspectionReport Inspection => new CSharpInspectionReport(CSharpProfiles.InspectionVersion, Profile,
         Diagnostics.Any(d => d.Code == "AX001") ? "failed" : CompilationChecked ? "passed" : "not-run",
         Diagnostics.Any(d => d.Category == "essential" && d.Severity == "error") ? "failed" : !PolicyChecked ? "not-run" : "passed",
         StaticPassed ? "supported" : PolicyChecked ? "unsupported" : "not-run", "not-run",
         !StaticPassed ? "blocked" : Profile == CSharpProfiles.Foundations ? "requires-reset-support" : "current-policy-required",
-        Diagnostics.Select(d => new CSharpInspectionDiagnostic(d.Code, d.Severity, d.Category, d.Message, d.Line, d.Column)).ToArray());
+        Diagnostics.Select(d => new CSharpInspectionDiagnostic(d.Code, d.Severity, d.Category, d.Message, d.Line, d.Column)).ToArray()).Bounded();
 }
 
 // Candidate profile only. No user assembly is emitted, loaded or executed here.
@@ -141,8 +141,8 @@ public static class PlayerAnalyzer
         var playerSyntax = classes.FirstOrDefault(declaration => declaration.Identifier.ValueText == "Player" && declaration.Parent == root);
         if (playerSyntax is null || classes.Count(declaration => declaration.Identifier.ValueText == "Player" && declaration.Parent == root) != 1 || !foundations && classes.Length != 1 || classes.Any(declaration => declaration.TypeParameterList is not null || declaration.BaseList is not null || declaration.ParameterList is not null))
             Add("AR013", "전역 Player 클래스 하나가 필요하며 상속/제네릭 클래스는 지원하지 않습니다.", root.GetLocation());
-        foreach (var declaration in classes)
-            if (declaration.Identifier.ValueText is "CoinHunter" or "System") Add("AR007", "호스트 예약 영역과 동일한 타입 이름을 선언할 수 없습니다.", declaration.GetLocation());
+        foreach (var declaration in root.DescendantNodes().OfType<BaseTypeDeclarationSyntax>())
+            if (declaration.Identifier.ValueText is "CoinHunter" or "System") Add("AR007", "타입 이름 "+declaration.Identifier.ValueText+"은 실행기 예약 이름입니다. 다른 타입 이름을 사용하세요.", declaration.Identifier.GetLocation());
         if (diagnostics.Count != 0) return Result();
         var compilation = CSharpCompilation.Create("Candidate", [tree,PlayerDebugSdk.Tree], References.Value, new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, allowUnsafe: false));
         foreach (var error in compilation.GetDiagnostics(cancellationToken).Where(d => d.Severity == DiagnosticSeverity.Error)) Add("AX001", error.GetMessage(), error.Location);

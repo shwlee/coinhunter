@@ -37,9 +37,10 @@ public sealed record CSharpPreparedLaunch(string HostAssembly, Guid Owner, strin
 public sealed record CSharpHostReady(Guid Generation, Guid InstanceId, int ProcessId, long Frequency, string SourceHash, string Profile, string GuardVersion);
 public sealed record CSharpParentCall(Guid Generation, Guid InstanceId, long CallId, int ProcessId, string Status,
     int? Direction, bool DeadlineReached, bool ExecutionSettled, double BudgetMs, double ElapsedMs, string? LimitCode, int? Line = null, int? Column = null)
-{ public CSharpCallMemoryObservation? ExperimentalMemory { get; init; } public CSharpCallResources? Resources { get; init; } }
+{ public CSharpCallMemoryObservation? ExperimentalMemory { get; init; } public CSharpCallResources? Resources { get; init; } public CSharpCallDiagnostic? Runtime { get; init; } }
 public sealed record CSharpHostClosure(string Reason, bool Forced, bool CleanupConfirmed);
-public sealed record CSharpPreparationFault(string Phase, string Status, double ElapsedMs, double BudgetMs, string? Code, int? Line, int? Column);
+public sealed record CSharpPreparationFault(string Phase, string Status, double ElapsedMs, double BudgetMs, string? Code, int? Line, int? Column)
+{public CSharpCallDiagnostic? Runtime { get; init; }}
 public sealed class CSharpHostFailure(string reason, bool cleanupConfirmed, CSharpPreparationFault? fault = null) : IOException(reason)
 {
     public string Reason { get; } = reason;

@@ -159,6 +159,7 @@ internal sealed class BudgetScope(TimeSpan budget)
 
 internal sealed record BudgetOutcome(BudgetScope Scope, object? Value, Exception? Error)
 {
+    public Exception? InvocationError { get; init; }
     public string Status => Scope.Expired ? "timeout" : Scope.StopRequested ? "cancelled" : Error is OperationLimitException ? "operation-limit" : Error is InvalidPlayerNameException ? "invalid-result" : Error is null ? "ok" : "exception";
 }
 internal static class BudgetInvocation
@@ -171,7 +172,8 @@ internal static class BudgetInvocation
         catch (TargetInvocationException e) { error = e.InnerException ?? e; }
         catch (Exception e) { error = e; }
         finally { scope.Complete(); BudgetGuard.End(scope); }
+        var invocationError=error;
         error=scope.AbortError??error;
-        return new(scope, scope.Expired || scope.StopRequested || error is not null ? null : value, error);
+        return new(scope, scope.Expired || scope.StopRequested || error is not null ? null : value, error){InvocationError=invocationError};
     }
 }

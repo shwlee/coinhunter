@@ -18,6 +18,7 @@ public sealed record CandidateCall(Guid InstanceId, long CallId, int ProcessId, 
     public bool CleanupInterrupted { get; init; }
     public int? LastGuardLine { get; init; }
     public int? LastGuardColumn { get; init; }
+    public string? ErrorMessage { get; init; }
 }
 
 // Experimental C2 host only. Caller must place analysis/compilation/loading in
@@ -77,6 +78,10 @@ public sealed class CSharpCandidate : IDisposable
                 CallStarted?.Invoke(callId + 1, scope);
             });
             var scope = outcome.Scope; var error = outcome.Error;
+            // A failed CLR type initializer stays poisoned for this assembly.
+            // Keep that terminal condition even when its inner guard timed out.
+            for(var original=outcome.InvocationError;original is not null;original=original.InnerException)
+                if(original is TypeInitializationException){error=original;break;}
             if(error is CSharpGcWindowFailure memoryFailure){faulted=true;throw memoryFailure;}
             // A late normal return becomes timeout. Fatal errors below remain
             // terminal and cannot advertise a reusable timeout instance.
@@ -94,10 +99,28 @@ public sealed class CSharpCandidate : IDisposable
                 budget.TotalMilliseconds, scope.ElapsedMs, scope.Expired, true,
                 error is null or BudgetExpiredException or BudgetStoppedException or OperationLimitException?scope.Line:null,
                 error is null or BudgetExpiredException or BudgetStoppedException or OperationLimitException?scope.Column:null,
-                error?.GetType().Name, scope.CleanupInterrupted?"interrupted-finally":(error as OperationLimitException)?.Code, error is InvalidPlayerNameException ? "AR013" : null)
-                { Logs=scope.Logs.ToArray(),DroppedLogs=scope.DroppedLogs,Resources=scope.Resources,ReuseAllowed=!faulted&&!scope.StopRequested,CleanupInterrupted=scope.CleanupInterrupted,LastGuardLine=scope.Line,LastGuardColumn=scope.Column };
+                error?.GetType().Name, scope.CleanupInterrupted?"interrupted-finally":error is TypeInitializationException?"type-initialization-failed":(error as OperationLimitException)?.Code, error is InvalidPlayerNameException ? "AR013" : null)
+                { Logs=scope.Logs.ToArray(),DroppedLogs=scope.DroppedLogs,Resources=scope.Resources,ReuseAllowed=!faulted&&!scope.StopRequested,CleanupInterrupted=scope.CleanupInterrupted,LastGuardLine=scope.Line,LastGuardColumn=scope.Column,ErrorMessage=FailureMessage(error,status,scope.CleanupInterrupted) };
         }
     }
+    private static string? FailureMessage(Exception? error,string status,bool interruptedFinally)=>interruptedFinally?
+        "정리 코드(finally)가 중단되어 실행기를 재사용할 수 없습니다. finally의 작업량을 줄이세요.":error switch
+    {
+        TypeInitializationException=>"정적 필드 또는 정적 생성자 초기화에 실패했습니다. 초기화 작업과 반복 범위를 확인하세요. 이 실행기는 재사용할 수 없습니다.",
+        IndexOutOfRangeException=>"배열 인덱스가 범위를 벗어났습니다. 배열 길이와 위치 계산을 확인하세요.",
+        ArgumentOutOfRangeException=>"인자 또는 컬렉션 인덱스가 범위를 벗어났습니다. 크기와 인덱스를 확인하세요.",
+        DivideByZeroException=>"0으로 나누는 연산이 발생했습니다. 나눗셈 전 분모를 확인하세요.",
+        NullReferenceException=>"초기화되지 않은 객체에 접근했습니다. 필드와 지역 변수의 초기화를 확인하세요.",
+        InvalidOperationException=>"알고리즘 실행 상태가 올바르지 않습니다. 빈 컬렉션 접근과 호출 순서를 확인하세요.",
+        OutOfMemoryException=>"실행 메모리가 부족합니다. 배열·컬렉션 크기와 누적 보관량을 줄이세요.",
+        OperationLimitException limit=>"실행 자원 한도를 넘었습니다 ("+limit.Code+"). 자료구조 크기·할당량·호출 깊이를 확인하세요.",
+        InvalidPlayerNameException=>"GetName은 문자열을 반환해야 합니다.",
+        BudgetExpiredException=>"호출 시간 제한을 초과했습니다. 반복·탐색 범위를 줄이세요.",
+        BudgetStoppedException=>"실행 중지 요청으로 호출을 종료했습니다.",
+        null when status=="timeout"=>"호출 시간 제한을 초과했습니다. 반복·탐색 범위를 줄이세요.",
+        null=>null,
+        _=>"알고리즘 호출에서 예외가 발생했습니다. 예외 종류와 Debug.Print 출력을 확인하세요."
+    };
     public CandidateCall Construct() => Call(() =>
     {
         if (constructed) throw new InvalidOperationException("Already constructed.");
@@ -122,7 +145,7 @@ public sealed class CSharpCandidate : IDisposable
         if(name.Length<=40)return name;
         var length=char.IsHighSurrogate(name[39])&&char.IsLowSurrogate(name[40])?39:40;
         return name[..length];
-    }, TimeSpan.FromMilliseconds(500));
+    }, TimeSpan.FromMilliseconds(500), preparation:true);
     public CandidateCall MoveNext(int[] map, int position, int[] items, TimeSpan? budget = null)
     {
         // Owned input snapshots prepared outside the timed reflection/user call.
@@ -135,7 +158,7 @@ public sealed class CSharpCandidate : IDisposable
             return moveNext!(mapCopy, position, itemCopy);
         }, budget ?? TimeSpan.FromMilliseconds(500)) with { InputPreparationMs=inputMs };
         return result.Status == "ok" && result.Value is not (int and >= -1 and <= 3)
-            ? result with { Status = "invalid-result", Value = null } : result;
+            ? result with { Status = "invalid-result", Value = null,ErrorMessage="MoveNext는 -1, 0, 1, 2, 3 중 하나를 반환해야 합니다." } : result;
     }
     public void Dispose()
     {

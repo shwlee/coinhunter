@@ -80,7 +80,7 @@ public sealed class CSharpValidationService(StorageSettings settings, GameConten
                     ["fixtureVersion"] = "2.0.0",
                     ["fixtureHash"] = content.PreflightHash,
                     ["error"] = codeFailure ? "C# 작성 규약 또는 컴파일 검사에 실패했습니다." : "C# 준비를 완료하지 못했습니다. 다시 검사하세요.",
-                    ["diagnostic"] = new JsonObject { ["stage"] = codeFailure ? "compile" : "environment", ["code"] = prepared.Status, ["details"] = JsonSerializer.SerializeToNode(prepared.Diagnostics, Protocol.JsonOptions) }
+                    ["diagnostic"] = new JsonObject { ["stage"] = codeFailure ? "compile" : "environment", ["code"] = prepared.Status, ["details"] = JsonSerializer.SerializeToNode(prepared.Diagnostics, Protocol.JsonOptions),["omittedDiagnostics"]=prepared.Inspection?.OmittedDiagnostics??0,["totalDiagnostics"]=prepared.Inspection?.TotalDiagnostics??prepared.Diagnostics.Length,["truncatedMessages"]=prepared.Inspection?.TruncatedMessages??0 }
                 };
             }
             var watchdogs = runtime.Watchdogs;
@@ -103,7 +103,7 @@ public sealed class CSharpValidationService(StorageSettings settings, GameConten
             };
             if (result.Status != "passed")
             {
-                response["error"] = result.Status == "unverified" ? "검사 환경 문제로 C# 검사를 완료하지 못했습니다." : "C# 실행 검사에 실패했습니다.";
+                response["error"] = result.Status == "unverified" ? "검사 환경 문제로 C# 검사를 완료하지 못했습니다." : result.Diagnostic?.Runtime?.Message??"C# 실행 검사에 실패했습니다.";
                 response["diagnostic"] = new JsonObject { ["stage"] = result.Status == "unverified" ? "environment" : result.Diagnostic!.Phase, ["code"] = result.Diagnostic?.Code, ["detail"] = JsonSerializer.SerializeToNode(result.Diagnostic, Protocol.JsonOptions) };
             }
             return response;

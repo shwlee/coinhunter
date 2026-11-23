@@ -72,7 +72,7 @@ internal static class CSharpPolicyFoundationChecks
         Assert(syntax.Compilation=="failed"&&!syntax.CanPrepare,"syntax failure distinct from untested samples");
         var unsupported=PlayerAnalyzer.Analyze(Source("return 3;","public object value;"),profile:Profile).Inspection;
         Assert(!unsupported.CanPrepare&&unsupported.Diagnostics.Any(d=>d.Category=="unsupported"),"unsupported remains blocked");
-        foreach(var banned in new[]{Source("System.Threading.Thread.Sleep(1);return 3;"),Source("return System.Environment.ProcessorCount;"),Source("return 3;","~Player(){}"),Source("return 3;","int __ch_state;"),Source("return 3;",helpers:"class System {}"),Source("return 3;",helpers:"class CoinHunter {}")})
+        foreach(var banned in new[]{Source("System.Threading.Thread.Sleep(1);return 3;"),Source("return System.Environment.ProcessorCount;"),Source("return 3;","~Player(){}"),Source("return 3;","int __ch_state;"),Source("return 3;",helpers:"class System {}"),Source("return 3;",helpers:"class CoinHunter {}"),Source("return 3;",helpers:"public struct System {public int X;}"),Source("return 3;",helpers:"public struct CoinHunter {public int X;}")})
         {var result=PlayerAnalyzer.Analyze(banned,profile:Profile);Assert(!result.StaticPassed&&result.Diagnostics.Any(d=>d.Category=="essential"),"essential restriction "+checks.Count);}
         foreach(var bypass in new[]{Source("Action f=GC.Collect;f();return 3;"),"using System.Collections.Generic;"+Source("var l=new List<int>();Action<int> add=l.Add;add(1);return 3;")})
             Assert(!PlayerAnalyzer.Analyze(bypass,profile:Profile).StaticPassed,"unguarded external method-group reference denied "+checks.Count);
@@ -84,6 +84,8 @@ internal static class CSharpPolicyFoundationChecks
         Execute("goto finite branch", "int n=0;again:n++;if(n<3)goto again;return n;");
         Execute("normal catch filter and finally", "int n=0;try{throw new InvalidOperationException();}catch(Exception e) when(e.Message.Length>0){n=2;}finally{n++;}return n;");
         Execute("throw expression helper", "try{return Bad();}catch(Exception){return 3;}","int Bad()=>throw new InvalidOperationException();");
+        foreach(var identifier in new[]{"@event","@class","@return","@변수"})
+            Execute("escaped catch identifier "+identifier,"try{throw new Exception();}catch(Exception "+identifier+") when("+identifier+".Message.Length>0){return 3;}");
         Execute("automatic property and instance initializer", "return Value;","public int Value {get;set;}=Build();int BuildValue;static int Build(){return 3;}");
         using(var candidate=CSharpCandidate.Prepare(Source("return 3;","public Player(){while(true){}}"),profile:Profile))
         {var call=candidate.Construct();Assert(call.Status=="timeout"&&!call.ReuseAllowed,"failed constructor is preparation failure, never reusable");}
@@ -113,6 +115,12 @@ internal static class CSharpPolicyFoundationChecks
         {var call=Move(candidate);Assert(call.Status=="operation-limit"&&call.LimitCode=="call-depth"&&!call.ReuseAllowed&&call.Resources?.PeakCallDepth==128,"recursion bounded before stack exhaustion");}
         using(var candidate=Ready(Source("turn++;if(position==0)while(true){}return turn%4;","int turn;")))
         {var first=Move(candidate);var next=Move(candidate,1);Assert(first.Status=="timeout"&&first.ReuseAllowed&&next.Status=="ok"&&(int?)next.Value==2&&first.InstanceId==next.InstanceId,"settled timeout retains mutable instance state");}
+        foreach(var helper in new[]{"class Helper {static Helper(){while(true){}} public static int Value=>3;}","class Helper {public static int Value=Build();static int Build(){while(true){}}}"})
+        {
+            using var candidate=Ready(Source("return Helper.Value;",helpers:helper));var call=Move(candidate);
+            Assert(call.Status=="exception"&&call.DeadlineReached&&call.ErrorType=="TypeInitializationException"&&call.LimitCode=="type-initialization-failed"&&!call.ReuseAllowed&&call.ErrorMessage?.Contains("초기화")==true,"poisoned static initialization is terminal on first call "+checks.Count);
+            try{Move(candidate);throw new Exception("Poisoned initializer was reused.");}catch(InvalidOperationException){checks.Add("poisoned initializer rejects second call");}
+        }
         using(var candidate=Ready(Source("var a=new int[20000];return 3;")))
         {candidate.ResourcePolicy=new(32768,1024*1024,32);var call=Move(candidate);Assert(call.Status=="ok"&&call.Resources is{AllocationWarning:true,ManagedAllocatedBytes:>=80000}&&call.ReuseAllowed,"soft allocation warning permits successful call");}
         using(var candidate=Ready(Source("try{var a=new int[20000];return 3;}catch(Exception){return 2;}")))
@@ -135,6 +143,12 @@ internal static class CSharpPolicyFoundationChecks
         try{using var wrong=CSharpCandidate.LoadPrepared(corrupted,image.Dll,Profile);throw new Exception("Map tamper accepted.");}catch(InvalidDataException){checks.Add("mapping tamper rejected against DLL metadata");}
         var forged=manifest with{Inspection=manifest.Inspection! with{Admission="granted"}};
         try{using var wrong=CSharpCandidate.LoadPrepared(forged,image.Dll,Profile);throw new Exception("Inspection tamper accepted.");}catch(InvalidDataException){checks.Add("inspection tamper rejected against DLL metadata");}
+        var many=Source(string.Concat(Enumerable.Range(0,500).Select(i=>$"int x{i}=System.Environment.TickCount;"))+"return 3;");
+        var manyAnalysis=PlayerAnalyzer.Analyze(many);var bounded=manyAnalysis.Inspection;
+        Assert(!bounded.CanPrepare&&bounded.Valid&&bounded.TotalDiagnostics==manyAnalysis.Diagnostics.Count&&bounded.Diagnostics.Length==20&&bounded.OmittedDiagnostics==bounded.TotalDiagnostics-20,"bounded report preserves complete error count and blocking state");
+        Assert(JsonSerializer.Serialize(bounded)==JsonSerializer.Serialize(bounded.Bounded()),"diagnostic bound is idempotent");
+        var longError=PlayerAnalyzer.Analyze(Source("return "+new string('가',600)+";")).Inspection;
+        Assert(longError.TruncatedMessages>0&&longError.Diagnostics.All(d=>d.Message.Length<=160)&&longError.Valid&&!longError.CanPrepare,"long Unicode diagnostics remain bounded and marked truncated");
         Console.WriteLine(JsonSerializer.Serialize(new{version="policy-foundations-v1",profile=Profile,executionAllowed=false,checks}));
     }
     private static async Task Prepared(string root,ExecutionResources resources)
@@ -183,6 +197,28 @@ internal static class CSharpPolicyFoundationChecks
             {
                 try{await blocked.MoveNextAsync(new int[9],0,[-1,-1,-1,-1]);throw new Exception("Noncooperative worker returned.");}
                 catch(CSharpHostFailure e){Assert(e.Reason=="execution-unsettled"&&e.CleanupConfirmed,"independent watchdog kills a noncooperative worker and confirms drain");}
+            }
+            var many=Source(string.Concat(Enumerable.Range(0,500).Select(i=>$"int x{i}=System.Environment.TickCount;"))+"return 3;");
+            var manyPath=Path.Combine(directory,"many-errors.cs");await File.WriteAllTextAsync(manyPath,many);
+            var rejected=await store.PrepareAsync(owner,manyPath,CSharpArtifactKeys.Hash(Encoding.UTF8.GetBytes(many)));
+            Assert(rejected.Status=="failed"&&rejected.Diagnostics.Length==20&&rejected.Inspection is{OmittedDiagnostics:>0,CanPrepare:false,Valid:true},"500-error source returns bounded compiler diagnostics instead of infrastructure failure");
+            Assert(JsonSerializer.SerializeToUtf8Bytes(rejected).Length<65536&&(await File.ReadAllTextAsync(manyPath))==many,"diagnostic transport limit does not limit or modify original source");
+            var logsPath=Path.Combine(directory,"logs.cs");var logsCode=Source("for(int i=0;i<30;i++)Debug.Print(\""+new string('가',1024)+"\");return map[map.Length];");await File.WriteAllTextAsync(logsPath,logsCode);
+            var logsBuild=await store.PrepareAsync(owner,logsPath,CSharpArtifactKeys.Hash(Encoding.UTF8.GetBytes(logsCode)));
+            var failureReport=await new CSharpArtifactPreflight(store,manager).CheckAsync(launch with{Key=logsBuild.Key!},fixturePath);
+            Assert(failureReport.Status=="failed"&&failureReport.Diagnostic is{Line:null,Column:null,Phase:"moveNext",Runtime.ErrorType:"IndexOutOfRangeException",Runtime.LastGuardLine:>=1,Runtime.ReuseAllowed:false},"preflight preserves actual exception type and separate last guard location");
+            var runtime=failureReport.Diagnostic!.Runtime!;
+            Assert(runtime.Message?.Contains("인덱스")==true&&runtime.Valid&&runtime.Logs.Length==8&&runtime.Logs[0].Length==256&&runtime.DroppedLogs==22&&runtime.TruncatedLogs==8,"bounded Unicode Debug.Print output retains omission and truncation counts");
+            var reports=new FileCSharpPreflightReportStore(Path.Combine(directory,"reports"));await reports.WriteAsync(failureReport);
+            var reloaded=await reports.ReadAsync(owner,logsBuild.Key!,failureReport.FixtureHash);
+            Assert(reloaded?.Diagnostic?.Runtime?.ErrorType=="IndexOutOfRangeException"&&JsonSerializer.SerializeToUtf8Bytes(reloaded).Length<65536,"runtime diagnostic round-trips through metadata store within size limit");
+            foreach(var body in new[]{"Debug.Print(\"초기화 확인\");var a=new int[1];a[1]=0;","while(true){}"})
+            {
+                var initialization=Source("return 3;").Replace("public void Initialize(int n,int c,int r){}","public void Initialize(int n,int c,int r){"+body+"}");
+                var path=Path.Combine(directory,"initialize-"+Guid.NewGuid().ToString("N")+".cs");await File.WriteAllTextAsync(path,initialization);
+                var prepared=await store.PrepareAsync(owner,path,CSharpArtifactKeys.Hash(Encoding.UTF8.GetBytes(initialization)));
+                var observed=await new CSharpArtifactPreflight(store,manager).CheckAsync(launch with{Key=prepared.Key!},fixturePath);
+                Assert(observed.Status=="failed"&&observed.Diagnostic is{Phase:"initialize",Runtime.ReuseAllowed:false}&&observed.Diagnostic.Runtime.Message is not null,"initialization failure retains actionable preparation diagnostic "+checks.Count);
             }
             await CleanupFailure(root,resources,failedLaunch with{SourcePath=fastPath,SourceHash=CSharpArtifactKeys.Hash(Encoding.UTF8.GetBytes(fastCode))},checks);
         }

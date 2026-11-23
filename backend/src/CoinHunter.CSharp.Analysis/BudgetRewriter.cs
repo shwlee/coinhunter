@@ -178,11 +178,12 @@ internal sealed class BudgetRewriter(SemanticModel model, bool foundations = fal
     {
         var rewritten=(CatchClauseSyntax)base.VisitCatchClause(node)!;
         if(!foundations)return rewritten;
-        var identifier=rewritten.Declaration?.Identifier.ValueText;
-        if(string.IsNullOrEmpty(identifier))identifier="__ch_error_"+node.SpanStart;
+        var identifier=rewritten.Declaration?.Identifier??default;
+        if(identifier.IsKind(SyntaxKind.None))identifier=SyntaxFactory.Identifier("__ch_error_"+node.SpanStart);
+        if(string.IsNullOrEmpty(identifier.ValueText))identifier=SyntaxFactory.Identifier("__ch_error_"+node.SpanStart);
         var declaration=rewritten.Declaration??SyntaxFactory.CatchDeclaration(SyntaxFactory.ParseTypeName("global::System.Exception"));
-        declaration=declaration.WithIdentifier(SyntaxFactory.Identifier(identifier));
-        ExpressionSyntax filter=SyntaxFactory.ParseExpression($"global::CoinHunter.CSharp.Analysis.BudgetGuard.ShouldHandleUserException({identifier})");
+        declaration=declaration.WithIdentifier(identifier);
+        ExpressionSyntax filter=SyntaxFactory.InvocationExpression(SyntaxFactory.ParseExpression("global::CoinHunter.CSharp.Analysis.BudgetGuard.ShouldHandleUserException"),SyntaxFactory.ArgumentList(SyntaxFactory.SingletonSeparatedList(SyntaxFactory.Argument(SyntaxFactory.IdentifierName(identifier)))));
         if(rewritten.Filter is not null)filter=SyntaxFactory.BinaryExpression(SyntaxKind.LogicalAndExpression,filter,SyntaxFactory.ParenthesizedExpression(rewritten.Filter.FilterExpression));
         return rewritten.WithDeclaration(declaration).WithFilter(SyntaxFactory.CatchFilterClause(filter)).WithBlock(Guard(node,rewritten.Block));
     }

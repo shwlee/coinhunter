@@ -1,0 +1,155 @@
+{
+  "date": "2026-11-23",
+  "baselineCommit": "3d6d9d3",
+  "status": "five review findings fixed; focused and regression verification passed; uncommitted",
+  "principle": "All authors, including AI-assisted and direct editing, can understand failure causes and correct their source throughout authoring, validation, storage, testing and execution.",
+  "analyzer": "c1-8",
+  "publicProfile": "csharp-restricted-c1-v5",
+  "candidateProfile": "csharp-policy-foundations-v1",
+  "publicCSharpEnabled": false,
+  "playerAutomaticResetImplemented": false,
+  "environment": {
+    "os": "Microsoft Windows 10.0.26200",
+    "node": "v18.20.2",
+    "buildRoot": "artifacts/csharp-policy-fixes-build",
+    "configuration": "Debug",
+    "buildWarnings": 0,
+    "buildErrors": 0
+  },
+  "findings": [
+    {
+      "id": "H1",
+      "status": "fixed",
+      "change": "Preserve invocation failure apart from guard interruption; poisoned CLR type initialization is terminal from its first failed call."
+    },
+    {
+      "id": "M1",
+      "status": "fixed",
+      "change": "Preserve exception type, safe host-owned guidance, separate last-guard coordinates, bounded debug logs and reuse disposition through preflight, metadata, account/API and editor."
+    },
+    {
+      "id": "M2",
+      "status": "fixed",
+      "change": "Bound every compiler diagnostic list and message; preserve total/omitted/truncated counts without source truncation or enlarged wire limits."
+    },
+    {
+      "id": "M3",
+      "status": "fixed",
+      "change": "Preserve escaped catch identifier tokens using syntax nodes."
+    },
+    {
+      "id": "M4",
+      "status": "fixed",
+      "change": "Apply reserved type-name checks to classes and structs at the original identifier; document names for both AI prompts and manual authors."
+    }
+  ],
+  "limits": {
+    "diagnostics": 20,
+    "diagnosticMessageUtf16": 160,
+    "runtimeLogs": 8,
+    "runtimeLogMessageUtf16": 256,
+    "compilerResponseCharacters": 65536,
+    "storedPreflightBytes": 65536,
+    "sourceFileSizeLimit": null
+  },
+  "checks": {
+    "foundationGuards": 65,
+    "foundationPreparation": 24,
+    "osResourceLimits": 7,
+    "foundationTotal": 96,
+    "analysis": 66,
+    "dataShapes": 68,
+    "budget": 293,
+    "preparation": 37,
+    "preflightRecovery": 53,
+    "accountValidation": 48,
+    "parentManager": 42,
+    "actualNodeGames": 39,
+    "gcActualGameSmoke": 36,
+    "nodeLanguageAndRunner": 16,
+    "browserEditorScenarios": 15
+  },
+  "caseEvidence": {
+    "guardCases": [
+      "essential restriction 4",
+      "essential restriction 5",
+      "essential restriction 6",
+      "essential restriction 7",
+      "essential restriction 8",
+      "essential restriction 9",
+      "essential restriction 10",
+      "essential restriction 11",
+      "escaped catch identifier @event",
+      "escaped catch identifier @class",
+      "escaped catch identifier @return",
+      "escaped catch identifier @변수",
+      "poisoned static initialization is terminal on first call 45",
+      "poisoned initializer rejects second call",
+      "poisoned static initialization is terminal on first call 47",
+      "poisoned initializer rejects second call",
+      "diagnostic bound is idempotent",
+      "long Unicode diagnostics remain bounded and marked truncated"
+    ],
+    "preparationCases": [
+      "OS-limited compiler creates internal candidate artifact only",
+      "candidate cache reuses derived build",
+      "preparation leaves user source bytes intact",
+      "public launch cannot consume candidate cache",
+      "process IPC preserves settled timeout state and resource policy",
+      "running artifact remains leased",
+      "process exit and resource group drain confirmed",
+      "all process reservations reclaimed after confirmed close",
+      "derived artifact reclaimable after closure",
+      "artifact eviction leaves original source intact",
+      "hard allocation failure does not block another player process",
+      "terminal memory failure drains process group before release",
+      "36 successful sample calls never activate candidate gameplay",
+      "independent watchdog kills a noncooperative worker and confirms drain",
+      "500-error source returns bounded compiler diagnostics instead of infrastructure failure",
+      "diagnostic transport limit does not limit or modify original source",
+      "preflight preserves actual exception type and separate last guard location",
+      "bounded Unicode Debug.Print output retains omission and truncation counts",
+      "runtime diagnostic round-trips through metadata store within size limit",
+      "initialization failure retains actionable preparation diagnostic 19",
+      "initialization failure retains actionable preparation diagnostic 20",
+      "unconfirmed drain preserves manager ownership and resource reservation",
+      "unconfirmed cleanup blocks further admission",
+      "explicit test operator drain releases held reservation"
+    ],
+    "browserCases": [
+      "disabled capability",
+      "C# editor mode and visible prompt assistant",
+      "C# full prompt and language-specific empty source detection",
+      "C# language toolbar fits mobile width",
+      "diagnostic source position",
+      "runtime exception and bounded Debug.Print feedback without false source marker",
+      "large diagnostic omission feedback preserves editor source",
+      "language save/load",
+      ".cs export",
+      "iframe language handoff",
+      "JS editor restoration",
+      "cancelled import preserves new document edits",
+      "older import cannot overwrite latest file selection",
+      "in-flight import preserves concurrent code edit",
+      "late C# contract cannot overwrite newer JavaScript document rules"
+    ]
+  },
+  "remaining": [
+    "Stage 5 player-generation reset and stages 6-8 activation work remain pending.",
+    "Existing R1 provisional result issue remains separate.",
+    "Linux/deployment isolation and production acceptance are not claimed."
+  ],
+  "rawEvidenceSha256": {
+    "artifacts/csharp-policy-foundations-guards.json": "fce17b39a14b645ec533d5ab3f9f3526c8d132e2b69db1b36f2bcff512744239",
+    "artifacts/csharp-policy-foundations-preparation.json": "8a15de8b0a4f65433a562661ac88b8f32410c6c29c400e9033b56b82128ffcd1",
+    "artifacts/csharp-policy-foundations-resources.json": "ee6c1376222d6cb6664b01d0f75fec95f68b58252b9b757beba532ebf0cea82a",
+    "artifacts/csharp-c2-report.json": "5e9f2f6d7ec3fe59aeb2541148b63edae73ab6531c68ec17093ed25863871751",
+    "artifacts/csharp-c4-report.json": "3e836a2686ac66069d010f7499e02a0efbd7c665577eba8cc7ddb706ea2ee342",
+    "artifacts/csharp-c4b-report.json": "425894a2bf2c6ffa89c1c705f9da35089a5b4f3f804bb5c6b1db89ffca00a3bb",
+    "artifacts/csharp-c4c-report.json": "9e75a3532b177f3183d58e786ad74e77b1512ad1b26cdc24bddaac900c0410b5",
+    "artifacts/csharp-c4d-report.json": "9c8003509d3b52a547cf78537dd25a10f92ca6854c1742a4b529c4e934b832e1",
+    "artifacts/csharp-parent-report.json": "596eb75e7c7c115ead329f844956523afc89d921b53f9985a341a41e03c1c771",
+    "artifacts/csharp-gc-game-smoke-report.json": "57eecc3ad56038b7393a84183ae5b4cf1149f3a1df2143500621a210ea66de23",
+    "artifacts/csharp-user-components/editor.json": "994d6c3b6a734a769e005005e305a8ffab7784f64b8513dffee181728e9bde1f"
+  }
+}

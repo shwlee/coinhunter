@@ -1,10 +1,18 @@
 {
   "profile": "csharp-policy-foundations-v1",
   "guardVersion": "c2-policy-foundations-v1",
-  "analyzerVersion": "c1-7",
+  "analyzerVersion": "c1-8",
   "inspectionVersion": "csharp-inspection-v1",
   "mappingVersion": "csharp-origin-map-v1",
   "artifactSchema": 2,
+  "diagnosticLimits": {
+    "maxDiagnostics": 20,
+    "maxDiagnosticMessageCharacters": 160,
+    "maxRuntimeLogs": 8,
+    "maxRuntimeLogCharacters": 256,
+    "omissionAndTruncationCounts": true,
+    "sourceFileSizeLimit": null
+  },
   "visibility": "internal-inspection-only",
   "executionAllowed": false,
   "admission": "requires-reset-support",

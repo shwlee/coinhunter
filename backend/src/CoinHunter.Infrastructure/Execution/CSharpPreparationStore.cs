@@ -212,6 +212,7 @@ public sealed class CSharpPreparationStore : IAsyncDisposable
             if(process.ExitCode!=0)throw new IOException("Preparation host failed.");
             var response=JsonSerializer.Deserialize<CSharpPrepareResponse>(text)??throw new InvalidDataException("Missing compiler response.");
             if(response.Toolchain is null||response.Toolchain.Profile!=limits.CompilationProfile||response.Toolchain.References is null||!CSharpArtifactKeys.Valid(response.Toolchain.Key)||CSharpArtifactKeys.Toolchain(response.Toolchain)!=response.Toolchain.Key)throw new InvalidDataException("Invalid toolchain descriptor.");
+            if(response.Diagnostics is null||response.Diagnostics.Length>CSharpDiagnostics.MaxDiagnostics||response.Diagnostics.Any(d=>d is null||d.Message is null||d.Message.Length>CSharpDiagnostics.MaxDiagnosticMessage)||response.Inspection is not null&&!response.Inspection.Valid)throw new InvalidDataException("Invalid bounded compiler diagnostics.");
             return response;
         }
         finally
@@ -219,7 +220,9 @@ public sealed class CSharpPreparationStore : IAsyncDisposable
             try
             {
                 if(started&&!assigned&&!process.HasExited){process.Kill(true);await process.WaitForExitAsync().WaitAsync(limits.Timeout);}
-                using var cleanup=new CancellationTokenSource(TimeSpan.FromSeconds(10));await group.TerminateAndDrain(cleanup.Token);group.Dispose();cleaned=true;
+                using var cleanup=new CancellationTokenSource(TimeSpan.FromSeconds(10));await group.TerminateAndDrain(cleanup.Token);
+                if(started)await process.WaitForExitAsync(cleanup.Token);
+                group.Dispose();cleaned=true;
             }
             finally{if(!cleaned){cleanupUnconfirmed=true;throw new CSharpHostFailure("preparation-cleanup-unconfirmed",false);}}
         }

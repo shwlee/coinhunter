@@ -3,7 +3,8 @@ using CoinHunter.Contracts;
 
 namespace CoinHunter.Infrastructure.Execution;
 
-public sealed record CSharpPreflightDiagnostic(string Code,string Phase,string Status,string Scenario,int Player,int? Turn,long? CallId,double? ElapsedMs,double? LimitMs,int? Line,int? Column);
+public sealed record CSharpPreflightDiagnostic(string Code,string Phase,string Status,string Scenario,int Player,int? Turn,long? CallId,double? ElapsedMs,double? LimitMs,int? Line,int? Column)
+{public CSharpCallDiagnostic? Runtime { get; init; }}
 public sealed record CSharpPreflightReport(Guid Owner,string Key,string SourceHash,string ToolchainKey,string Profile,string FixtureVersion,string FixtureHash,string Status,int CheckedCalls,CSharpPreflightDiagnostic? Diagnostic)
 {
     // Passing finite fixtures is not the C5 language activation gate.
@@ -50,7 +51,7 @@ public sealed class CSharpArtifactPreflight(CSharpPreparationStore store,CSharpH
                     var result=await session.MoveNextAsync(tiles,position,items,token);
                     if(result.Status!="ok")
                     {
-                        failure=FromStatus("moveNext",result.Status,result.CallId,result.ElapsedMs,result.BudgetMs,result.Line,result.Column);break;
+                        failure=FromStatus("moveNext",result.Status,result.CallId,result.ElapsedMs,result.BudgetMs,result.Line,result.Column,result.Runtime);break;
                     }
                     calls++;int direction=result.Direction!.Value;
                     if(direction!=-1)
@@ -61,7 +62,7 @@ public sealed class CSharpArtifactPreflight(CSharpPreparationStore store,CSharpH
                 }
             }
             catch(CSharpHostFailure e)when(e.CleanupConfirmed&&e.Fault is {Status:"timeout" or "exception" or "invalid-result" or "operation-limit"})
-            {var f=e.Fault!;failure=FromStatus(f.Phase,f.Status,null,f.ElapsedMs,f.BudgetMs,f.Line,f.Column);}
+            {var f=e.Fault!;failure=FromStatus(f.Phase,f.Status,null,f.ElapsedMs,f.BudgetMs,f.Line,f.Column,f.Runtime);}
             catch(OperationCanceledException){failure=new("AX004","infrastructure","cancelled",fixture.Scenario,player,turn,null,null,null,null,null);}
             catch(Exception e)when(e is IOException or InvalidOperationException or UnauthorizedAccessException or Storage.ServiceFault)
             {failure=new("AX004","infrastructure",e is CSharpHostFailure hostFailure?hostFailure.Reason:"host-unavailable",fixture.Scenario,player,turn,null,null,null,null,null);}
@@ -74,10 +75,10 @@ public sealed class CSharpArtifactPreflight(CSharpPreparationStore store,CSharpH
                 }
             }
             return failure;
-            CSharpPreflightDiagnostic FromStatus(string phase,string callStatus,long? id,double elapsed,double budget,int? line,int? column)
+            CSharpPreflightDiagnostic FromStatus(string phase,string callStatus,long? id,double elapsed,double budget,int? line,int? column,CSharpCallDiagnostic? runtime)
             {
                 var code=callStatus switch{"timeout"=>"AR012","invalid-result"=>"AR013","operation-limit"=>"AX003","exception"=>"AX002",_=>"AX004"};
-                return new(code,phase,callStatus,fixture.Scenario,player,turn,id,elapsed,budget,line,column);
+                return new(code,phase,callStatus,fixture.Scenario,player,turn,id,elapsed,budget,line,column){Runtime=runtime};
             }
         }
     }
@@ -110,5 +111,6 @@ public sealed class FileCSharpPreflightReportStore(string root) : ICSharpPreflig
         return report;
     }
     private static bool Valid(CSharpPreflightReport report)=>report.Profile==CSharpArtifactPreflight.Profile&&report.FixtureVersion=="2.0.0"&&!report.ExecutionAllowed&&CSharpArtifactKeys.Valid(report.SourceHash)&&CSharpArtifactKeys.Valid(report.ToolchainKey)&&report.Key==CSharpArtifactKeys.Build(report.SourceHash,report.ToolchainKey)&&report.Status is "passed" or "failed" or "unverified"&&report.CheckedCalls is >=0 and <=36&&(report.Status=="passed"?report.CheckedCalls==36&&report.Diagnostic is null:report.Diagnostic is not null)&&
-        (report.Inspection is null||report.Inspection.Valid&&report.Inspection.SampleExecution==report.Status&&!report.Inspection.ExecutionAllowed);
+        (report.Inspection is null||report.Inspection.Valid&&report.Inspection.SampleExecution==report.Status&&!report.Inspection.ExecutionAllowed)&&
+        (report.Diagnostic?.Runtime is null||report.Diagnostic.Runtime.Valid);
 }

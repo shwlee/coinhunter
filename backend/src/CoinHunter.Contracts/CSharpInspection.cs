@@ -17,18 +17,27 @@ public static class CSharpProfiles
     };
 }
 
-public sealed record CSharpInspectionDiagnostic(string Code, string Severity, string Category, string Message, int? Line, int? Column);
+public sealed record CSharpInspectionDiagnostic(string Code, string Severity, string Category, string Message, int? Line, int? Column)
+{public bool MessageTruncated { get; init; }}
 // Admission is deliberately not public execution permission. Until stage 5/6,
 // candidate reports must not open a gameplay capability, even if samples pass.
 public sealed record CSharpInspectionReport(string Version, string Profile, string Compilation, string EssentialRules,
     string Instrumentation, string SampleExecution, string Admission, CSharpInspectionDiagnostic[] Diagnostics)
 {
+    public int OmittedDiagnostics { get; init; }
+    public int TotalDiagnostics=>checked((Diagnostics?.Length??0)+OmittedDiagnostics);
+    public int TruncatedMessages=>Diagnostics?.Count(d=>d.MessageTruncated)??0;
+    public CSharpInspectionReport Bounded()=>this with
+    {
+        OmittedDiagnostics=checked(OmittedDiagnostics+Math.Max(0,Diagnostics.Length-CSharpDiagnostics.MaxDiagnostics)),
+        Diagnostics=Diagnostics.Take(CSharpDiagnostics.MaxDiagnostics).Select(d=>d with{Message=CSharpDiagnostics.Clip(d.Message,CSharpDiagnostics.MaxDiagnosticMessage),MessageTruncated=d.MessageTruncated||d.Message.Length>CSharpDiagnostics.MaxDiagnosticMessage}).ToArray()
+    };
     public bool Valid => Version==CSharpProfiles.InspectionVersion && CSharpProfiles.Known(Profile) &&
         Compilation is "passed" or "failed" or "not-run" && EssentialRules is "passed" or "failed" or "not-run" &&
         Instrumentation is "supported" or "unsupported" or "not-run" && SampleExecution is "passed" or "failed" or "unverified" or "not-run" &&
         Admission is "blocked" or "environment-unverified" or "current-policy-required" or "requires-reset-support" &&
         (Admission!="requires-reset-support"||Profile==CSharpProfiles.Foundations) && (Admission!="current-policy-required"||Profile==CSharpProfiles.Restricted) &&
-        Diagnostics is not null && Diagnostics.All(d=>d is not null && d.Severity is "error" or "warning" && d.Category is "syntax" or "essential" or "unsupported" or "performance" or "candidate" && d.Line is null or >=1 && d.Column is null or >=1);
+        OmittedDiagnostics>=0 && Diagnostics is not null && OmittedDiagnostics<=int.MaxValue-Diagnostics.Length && Diagnostics.Length<=CSharpDiagnostics.MaxDiagnostics && Diagnostics.All(d=>d is not null && d.Message is not null && d.Message.Length<=CSharpDiagnostics.MaxDiagnosticMessage && d.Severity is "error" or "warning" && d.Category is "syntax" or "essential" or "unsupported" or "performance" or "candidate" && d.Line is null or >=1 && d.Column is null or >=1);
     public bool CanPrepare => Valid && Compilation == "passed" && EssentialRules=="passed" && Instrumentation == "supported" && !Diagnostics.Any(d => d.Severity == "error");
     public bool ExecutionAllowed => false;
 }

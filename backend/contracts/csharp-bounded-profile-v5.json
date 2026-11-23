@@ -1,6 +1,6 @@
 {
   "profile": "csharp-restricted-c1-v5",
-  "analyzerVersion": "c1-7",
+  "analyzerVersion": "c1-8",
   "artifactSchema": 2,
   "guardVersion": "c2-poll-bounded-v5",
   "adapterVersion": "csharp-direct-pipe-v2",

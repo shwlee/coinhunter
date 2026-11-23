@@ -158,14 +158,33 @@ function validationDetails(error) {
   const diagnostic = error.diagnostic;
   const position = diagnosticPosition(diagnostic, $('code').value);
   const detail = typeof diagnostic?.detail === 'object' ? diagnostic.detail : null;
+  const runtime = detail?.runtime;
+  const stageLabel =
+    diagnostic?.stageLabel ||
+    {
+      compile: '컴파일·작성 규약',
+      environment: '검사 환경',
+      construct: '플레이어 생성',
+      initialize: '초기화',
+      getName: '이름 조회',
+      moveNext: '이동 알고리즘',
+    }[diagnostic?.stage] ||
+    '검사 요청';
   const lines = [
-    `검사 단계: ${diagnostic?.stageLabel || '검사 요청'}`,
-    `오류: ${detail?.message || (typeof diagnostic?.detail === 'string' ? diagnostic.detail : error.message)}`,
+    `검사 단계: ${stageLabel}`,
+    `오류: ${runtime?.message || detail?.message || (typeof diagnostic?.detail === 'string' ? diagnostic.detail : error.message)}`,
   ];
   for (const entry of diagnostic?.details || [])
     lines.push(
       `${entry.code || ''} · ${entry.line || '?'}줄 ${entry.column || '?'}열 · ${entry.message}`,
     );
+  if (diagnostic?.omittedDiagnostics)
+    lines.push(
+      `진단 ${diagnostic.totalDiagnostics}개 중 ${diagnostic.details.length}개 표시 · ${diagnostic.omittedDiagnostics}개 생략. 표시된 오류를 수정한 후 다시 검사하세요.`,
+    );
+  if (diagnostic?.truncatedMessages)
+    lines.push(`긴 진단 메시지 ${diagnostic.truncatedMessages}개를 축약했습니다.`);
+  if (runtime?.errorType) lines.push(`예외 종류: ${runtime.errorType}`);
   if (detail?.code) lines.push(`진단 코드: ${detail.code}`);
   if (detail?.phase) lines.push(`실행 단계: ${detail.phase} · 판정: ${detail.status}`);
   if (detail?.scenario)
@@ -176,6 +195,9 @@ function validationDetails(error) {
     lines.push(`실행 시간: ${detail.elapsedMs.toFixed(2)}ms / 제한 ${detail.limitMs}ms`);
   if (diagnostic?.hint) lines.push('', `수정 안내: ${diagnostic.hint}`);
   if (position) lines.push('', `위치: ${position.line}줄 ${position.column}열`);
+  if (runtime?.lastGuardLine && runtime?.lastGuardColumn)
+    lines.push(`마지막 실행 확인: ${runtime.lastGuardLine}줄 ${runtime.lastGuardColumn}열`);
+  if (runtime?.reuseAllowed === false) lines.push('실행기 상태: 재사용 불가');
   if (diagnostic?.context) {
     const { columns, rows, player, call } = diagnostic.context;
     lines.push(
@@ -183,10 +205,17 @@ function validationDetails(error) {
       `검사 조건: ${columns}×${rows} 맵 · 플레이어 ${player}${call ? ` · ${call}회 호출` : ''}`,
     );
   }
-  if (diagnostic?.logs?.length)
-    lines.push('', '실패한 호출의 debug.print 출력:', ...diagnostic.logs);
-  if (diagnostic?.droppedLogs)
-    lines.push(`출력 한도로 ${diagnostic.droppedLogs}개 메시지를 생략했습니다.`);
+  const logs = runtime?.logs || diagnostic?.logs;
+  if (logs?.length)
+    lines.push(
+      '',
+      `실패한 호출의 ${documentLanguage === 'csharp' ? 'Debug.Print' : 'debug.print'} 출력:`,
+      ...logs,
+    );
+  const droppedLogs = runtime?.droppedLogs ?? diagnostic?.droppedLogs;
+  if (droppedLogs) lines.push(`출력 한도로 ${droppedLogs}개 메시지를 생략했습니다.`);
+  if (runtime?.truncatedLogs)
+    lines.push(`긴 출력 메시지 ${runtime.truncatedLogs}개를 축약했습니다.`);
   $('validation-report').value = lines.join('\n');
   $('validation-details').hidden = false;
   $('validation-details').open = true;

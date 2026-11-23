@@ -238,7 +238,7 @@ public sealed class CSharpHostSession : IAsyncDisposable
                     if(preparationCall!=id||Guid.Parse(data["InstanceId"]!.GetValue<string>())!=instance||data["ProcessId"]!.GetValue<int>()!=process.Id||!data["ExecutionSettled"]!.GetValue<bool>())throw new IOException("Invalid preparation settlement.");
                     lastCall=id;preparationCall=null;
                     if((string?)data["Status"]!="ok")
-                        preparationFault=new(id==1?"construct":id==2?"initialize":"getName",(string)data["Status"]!,data["ElapsedMs"]!.GetValue<double>(),data["BudgetMs"]!.GetValue<double>(),(string?)data["DiagnosticCode"],(int?)data["Line"],(int?)data["Column"]);
+                        preparationFault=new(id==1?"construct":id==2?"initialize":"getName",(string)data["Status"]!,data["ElapsedMs"]!.GetValue<double>(),data["BudgetMs"]!.GetValue<double>(),(string?)data["DiagnosticCode"],(int?)data["Line"],(int?)data["Column"]){Runtime=ReadRuntime(data)};
                     if(id==3)
                     {
                         if((string?)data["Status"]=="ok")
@@ -285,7 +285,7 @@ public sealed class CSharpHostSession : IAsyncDisposable
             var observation=data["Resources"]?.Deserialize<CSharpCallResources>();
             if(observation is null||observation.ManagedAllocatedBytes<0||observation.ProcessAllocatedBytes<0||observation.PeakCallDepth<0||observation.PeakCallDepth>observation.MaximumCallDepth)throw new IOException("Invalid call resource observation.");
             if(launch.CompilationProfile==CSharpProfiles.Foundations&&(observation.SoftWarningBytes!=CSharpCallResourcePolicy.Foundations.SoftWarningBytes||observation.HardAllocationBytes!=CSharpCallResourcePolicy.Foundations.HardAllocationBytes||observation.MaximumCallDepth!=CSharpCallResourcePolicy.Foundations.MaximumCallDepth||observation.AllocationWarning!=(observation.ManagedAllocatedBytes>=observation.SoftWarningBytes)))throw new IOException("Candidate resource policy mismatch.");
-            var result=new CSharpParentCall(gen,identityId,call,process.Id,status,direction,expired,true,500,elapsed,(string?)data["LimitCode"],(int?)data["Line"],(int?)data["Column"]){ExperimentalMemory=memory,Resources=observation};
+            var result=new CSharpParentCall(gen,identityId,call,process.Id,status,direction,expired,true,500,elapsed,(string?)data["LimitCode"],(int?)data["Line"],(int?)data["Column"]){ExperimentalMemory=memory,Resources=observation,Runtime=ReadRuntime(data)};
             var completed=pending;pending=null;lastCall=call;if(closing is null)state=status is "exception" or "operation-limit"?"failed":"ready";
             completed.Settled.TrySetResult(result);
             // In direct mode the host first writes the typed failure to Node,
@@ -293,6 +293,15 @@ public sealed class CSharpHostSession : IAsyncDisposable
             // that response and erase the actual user diagnostic.
             if(launch.GameChannel is null && status is ("exception" or "operation-limit"))_=CloseAsync("candidate-failed",false);
         }
+    }
+    private static CSharpCallDiagnostic ReadRuntime(JsonNode data)
+    {
+        var logs=data["Logs"]?.Deserialize<string[]>()??throw new IOException("Missing runtime logs.");
+        int dropped=data["DroppedLogs"]!.GetValue<int>();
+        if(logs.Length>30||logs.Any(log=>log is null||log.Length>1024)||dropped<0)throw new IOException("Invalid runtime logs.");
+        var detail=CSharpCallDiagnostic.Create((string?)data["ErrorType"],(string?)data["ErrorMessage"],(int?)data["LastGuardLine"],(int?)data["LastGuardColumn"],logs,dropped,data["ReuseAllowed"]!.GetValue<bool>());
+        if(!detail.Valid)throw new IOException("Invalid runtime diagnostic.");
+        return detail;
     }
     private async Task SuperviseDirect(Pending call)
     {
