@@ -15,3 +15,4 @@ backend/**/bin/
 backend/**/obj/
 backend/.vs/
 backend/**/appsettings.Local.json
+/backend/appsettings.dev.json
