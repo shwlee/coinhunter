@@ -14,13 +14,12 @@ FE와 BE는 각각의 npm 패키지와 실행 진입점을 사용합니다. [폴
 npm start
 ```
 
-처음 설치하거나 소스 변경을 반영할 때는 각 패키지를 설치·빌드합니다.
+처음에는 각 패키지의 의존성을 설치한 뒤 루트에서 `npm run build`로 FE와 BE를 함께 빌드합니다. 소스 변경 후에는 빌드 명령만 다시 실행합니다.
 
 ```sh
 npm --prefix backend ci
-npm --prefix backend run build
 npm --prefix frontend ci
-npm --prefix frontend run build
+npm run build
 ```
 
 브라우저에서 <http://127.0.0.1:3000>을 열면 실제 플레이 영상이 있는 로그인 화면으로 이동합니다. 로컬 개발용 계정으로 로그인하면 홈 화면에서 **알고리즘 작성** 또는 **게임 플레이**를 선택할 수 있습니다. 게스트는 로그인 화면에서 게임으로 바로 진입할 수 있습니다. 게임 화면의 **샘플 알고리즘 내려받기**로 받은 파일이나 `backend/node/examples/nearest-coin.js`를 업로드해 플레이할 수 있습니다.

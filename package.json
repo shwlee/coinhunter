@@ -2,6 +2,7 @@
   "name": "coinhunter",
   "private": true,
   "scripts": {
+    "build": "node build.mjs",
     "start": "node start.mjs"
   }
 }

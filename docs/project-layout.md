@@ -2,7 +2,8 @@
 
 ```text
 coinhunter/
-  package.json, start.mjs       루트 npm start 실행 명령
+  package.json, build.mjs, start.mjs
+                              로컬 통합 빌드와 실행 명령
   frontend/
     package.json, package-lock.json
     public/                     화면, 브라우저 모듈, 에셋, 빌드된 에디터
@@ -41,7 +42,7 @@ npm --prefix frontend run build
 npm --prefix frontend start
 ```
 
-브라우저 주소는 `http://127.0.0.1:3000`이다. 저장소 루트의 `npm start`는 기존 빌드 산출물로 FE와 BE를 함께 띄운다. 각 패키지 디렉터리의 `npm start`는 해당 패키지만 실행한다. 통합 검사와 과거 Node 경로의 검증은 `integration/`에서 실행한다. [빌드와 실행](build-and-run.md)
+브라우저 주소는 `http://127.0.0.1:3000`이다. 저장소 루트에서는 `npm run build`로 두 패키지를 빌드하고 `npm start`로 함께 띄운다. 각 패키지 디렉터리의 명령은 해당 패키지에만 적용된다. 통합 검사와 과거 Node 경로의 검증은 `integration/`에서 실행한다. [빌드와 실행](build-and-run.md)
 
 ## 기존 데이터와 설정
 

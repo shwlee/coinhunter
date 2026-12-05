@@ -8,7 +8,7 @@ FE와 BE는 각각의 `package.json`과 `package-lock.json`으로 설치한다. 
 | `backend/` | 생성된 게임 규약과 검사 데이터, .NET 솔루션 DLL | .NET 운영 API 3101과 실행 관리 3102. 경기마다 Node 엔진을 실행 |
 | `integration/` | 통합 실행·검증 도구 | 기본 통합 명령에서 FE와 BE를 같이 실행하고 비교 시험 |
 
-두 패키지를 설치·빌드한 뒤 저장소 루트에서 `npm start`로 FE와 BE를 함께 띄운다. `Ctrl+C`로 세 서비스의 수신 포트를 정리한다. FE만 실행하려면 `npm start -- --fe`, BE만 실행하려면 `npm start -- --be`를 사용한다. 각 패키지 폴더의 `npm start`는 해당 패키지를 시작한다.
+두 패키지의 의존성을 설치한 뒤 저장소 루트에서 `npm run build`로 FE와 BE를 함께 빌드한다. `npm start`로 기존 산출물을 실행하고 `Ctrl+C`로 세 서비스의 수신 포트를 정리한다. FE만 실행하려면 `npm start -- --fe`, BE만 실행하려면 `npm start -- --be`를 사용한다. 개별 빌드와 실행은 각 패키지에서 `npm run build`와 `npm start`를 실행한다.
 
 ## 호스트와 포트
 
