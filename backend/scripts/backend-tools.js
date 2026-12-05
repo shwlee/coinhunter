@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { mkdir, stat } from 'node:fs/promises';
+import { stat } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
 
@@ -59,7 +59,8 @@ export function serviceEnvironment(overrides = {}, base = dotnetEnvironment) {
         (allowed.has(key.toLowerCase()) ||
           key.startsWith('Backend__') ||
           (Object.hasOwn(overrides, key) &&
-            (['AUTH_MODE', 'MOCK_COMPANY_DOMAIN'].includes(key) || key.startsWith('GOOGLE_')))),
+            (['AUTH_MODE', 'MOCK_COMPANY_DOMAIN', 'ConnectionStrings__Operations'].includes(key) ||
+              key.startsWith('GOOGLE_')))),
     ),
   );
 }
@@ -90,10 +91,7 @@ export function runDotnet(args, { quiet = false } = {}) {
 export async function buildBackend() {
   const { buildBackendContent } = await import('./backend-content.js');
   await buildBackendContent();
-  const feed = resolve(backend, 'artifacts/nuget-empty-feed');
-  await mkdir(feed, { recursive: true });
-  // Stage 1 needs only SDK/shared frameworks: restore without contacting external feeds.
-  await runDotnet(['restore', 'CoinHunter.sln', '--source', feed, '--ignore-failed-sources']);
+  await runDotnet(['restore', 'CoinHunter.sln']);
   await runDotnet([
     'build',
     'CoinHunter.sln',

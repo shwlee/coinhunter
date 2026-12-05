@@ -5,12 +5,26 @@ namespace CoinHunter.Operations.Api.Services;
 
 public static class Maintenance
 {
-    public static async Task Run(string[] args, StorageSettings settings)
+    public static async Task Run(string[] args, StorageSettings settings, IConfiguration configuration)
     {
-        if (args.Length == 0) throw new InvalidOperationException("Use maintenance bootstrap <email> [mock|google], grant <user-id>, inspect, reconcile [--apply]. Stop Operations first.");
-        if (args[0] == "migrate") { await LegacyMigration.Run(args, settings); return; }
-        using var store = new FileAccountStore(settings);
-        var sources = new FileSourceStore(Path.Combine(settings.DataRoot, "accounts/sources"));
+        if (args.Length == 0) throw new InvalidOperationException("Use maintenance initialize-postgres, bootstrap <email> [mock|google], grant <user-id>, inspect, reconcile [--apply]. Stop Operations first.");
+        if (args is ["initialize-postgres"])
+        {
+            await PostgreSqlAccountStore.Initialize(OperationsStorage.ConnectionString(configuration));
+            Console.WriteLine("Operations PostgreSQL schema initialized.");
+            return;
+        }
+        if (args[0] == "migrate")
+        {
+            if (OperationsStorage.UsesPostgreSql(configuration))
+                throw new ServiceFault(400, "기존 데이터 가져오기는 파일 저장소에서 실행하세요.");
+            await LegacyMigration.Run(args, settings);
+            return;
+        }
+        var store = OperationsStorage.Create(configuration, settings);
+        using var storeLease = (IDisposable)store;
+        if (store is PostgreSqlAccountStore database) await database.VerifySchema();
+        var sources = OperationsStorage.Sources(configuration, settings);
         if (args[0] == "bootstrap" && args.Length is 2 or 3)
         {
             var email = args[1].Trim().ToLowerInvariant(); var provider = args.Length == 3 ? args[2] : "google";
@@ -30,17 +44,17 @@ public static class Maintenance
                 }
                 user["role"] = "admin"; user["active"] = true;
                 return Task.FromResult(true);
-            });
+            }, "users", "identities");
             Console.WriteLine("Administrator bootstrap completed. Identity/email was not written to source configuration."); return;
         }
         if (args[0] == "grant" && args.Length == 2 && Guid.TryParseExact(args[1], "D", out var id))
         {
-            await store.Change(data => { var user = JsonData.Find(data, "users", id.ToString()); if (!user.Bool("active")) throw new ServiceFault(409, "이용 중지 계정입니다."); user["role"] = "admin"; return Task.FromResult(true); });
+            await store.Change(data => { var user = JsonData.Find(data, "users", id.ToString()); if (!user.Bool("active")) throw new ServiceFault(409, "이용 중지 계정입니다."); user["role"] = "admin"; return Task.FromResult(true); }, "users");
             Console.WriteLine("Administrator role granted."); return;
         }
         if (args[0] is "inspect" or "reconcile")
         {
-            var referenced = await store.Read(data => JsonData.Array(data, "algorithms").Concat(JsonData.Array(data, "history")).OfType<JsonObject>().Select(item => Guid.Parse(item.Text("sourceKey"))).ToHashSet());
+            var referenced = await store.Read(data => JsonData.Array(data, "algorithms").Concat(JsonData.Array(data, "history")).OfType<JsonObject>().Select(item => Guid.Parse(item.Text("sourceKey"))).ToHashSet(), "algorithms", "history");
             var missing = referenced.Where(key => !File.Exists(sources.PathFor(key))).ToArray();
             var orphans = Directory.Exists(sources.Root) ? Directory.EnumerateFiles(sources.Root, "*.js").Where(path => Guid.TryParseExact(Path.GetFileNameWithoutExtension(path), "D", out var key) && !referenced.Contains(key)).ToArray() : [];
             Console.WriteLine($"Referenced sources: {referenced.Count}; missing: {missing.Length}; unreferenced: {orphans.Length}.");

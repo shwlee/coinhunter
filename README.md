@@ -26,6 +26,8 @@ npm run build
 
 FE만 띄우려면 `npm start -- --fe`, BE만 띄우려면 `npm start -- --be`를 사용합니다. 호스트와 포트는 [실행 주소 설정](docs/build-and-run.md#호스트와-포트)에서 확인할 수 있습니다.
 
+PostgreSQL로 게임 운영 데이터를 저장하려면 [운영 DB 사용 설명서](docs/game-operations-database-guide.md)를 참고하세요.
+
 - [지원 언어·언어별 프롬프트 설정](docs/language-prompts.md): `backend/.env`의 `Backend__Languages__JavaScriptEnabled`와 `Backend__Languages__CSharpBetaEnabled`로 선택 가능한 언어를 관리합니다. 기본값은 JavaScript 활성/C# 비활성이며, C#은 Windows·로그인 베타입니다. 작업실 프롬프트는 선택 언어의 규약을 포함합니다.
 - C#의 생성자·속성·보조 클래스·동기 콜백·예외 처리와 실패 후 리셋을 시험하려면 운영/실행 서비스 모두 `Backend__Languages__CSharpBetaEnabled=true`, `Backend__Languages__CSharpPolicyEnabled=true`로 설정하고 다시 빌드·시작합니다. 새 정책은 경고가 있는 샘플 호출도 실행할 수 있지만 초기화/필수 규약/지원 미완료/격리 오류는 차단합니다. 기존 원문은 유지하고 실행 직전에 현재 정책으로 재검사합니다. 두 옵션의 기본값은 false이며 실제 사용자 `.env`는 자동 변경하지 않습니다.
 - 로컬 기본 수신 주소는 `127.0.0.1`입니다. 사내 분리 배포 시 FE 공개 주소와 운영 API 내부 주소·신뢰 프록시를 설정합니다.

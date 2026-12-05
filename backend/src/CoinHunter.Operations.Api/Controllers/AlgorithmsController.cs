@@ -47,7 +47,11 @@ public sealed class AlgorithmsController(SessionService sessions, AccountService
         {
             result = await accounts.Save(user.Text("id"), id?.ToString(), name, revision, source.SourceKey, source.Sha256, language);
         }
-        catch { await accounts.Sources.Delete(source.SourceKey); throw; }
+        catch (Exception error) when (error is not ServiceFault { Code: ServiceFault.StorageCommitUncertain })
+        {
+            await accounts.Sources.Delete(source.SourceKey);
+            throw;
+        }
         await validation.Queue(user.Text("id"), result, source.SourceKey);
         return StatusCode(id.HasValue ? 200 : 201, result);
     }

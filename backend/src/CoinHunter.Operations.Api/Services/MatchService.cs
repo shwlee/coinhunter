@@ -66,7 +66,7 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
             if (idempotencyKey is not null && (!Guid.TryParseExact(idempotencyKey, "D", out requestKey) || requestKey == Guid.Empty)) throw new ServiceFault(400, "Idempotency-Key는 UUID 형식이어야 합니다.");
             var fingerprintInput = input.CloneObject(); fingerprintInput.Remove("source");
             var fingerprint = Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(Canonical(fingerprintInput)!.ToJsonString() + string.Join(',', sources.Select(source => source.Sha256)) + (languages.Any(value => value != "javascript") ? "/languages:" + string.Join(',', languages) : ""))));
-            var existing = await store.Read(data => JsonData.Array(data, "matches").OfType<JsonObject>().SingleOrDefault(item => item.Text("owner") == owner && item.Text("requestKey") == requestKey.ToString())?.CloneObject());
+            var existing = await store.Read(data => JsonData.Array(data, "matches").OfType<JsonObject>().SingleOrDefault(item => item.Text("owner") == owner && item.Text("requestKey") == requestKey.ToString())?.CloneObject(), "matches");
             if (existing is not null)
             {
                 if (existing.Text("fingerprint") != fingerprint || existing.Bool("waitForStart") != waitForStart) throw new ServiceFault(409, "요청 ID의 내용이 이전과 다릅니다.");
@@ -78,7 +78,7 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
                 }
                 return existing.Text("id");
             }
-            var active = await store.Read(data => JsonData.Array(data, "matches").OfType<JsonObject>().Any(item => item.Text("owner") == owner && !item.Bool("completed")));
+            var active = await store.Read(data => JsonData.Array(data, "matches").OfType<JsonObject>().Any(item => item.Text("owner") == owner && !item.Bool("completed")), "matches");
             if (active) throw new ServiceFault(409, "진행 중인 게임을 먼저 종료하세요.");
             // Revalidate immutable snapshots at server admission, including history opponents.
             // Client-supplied flags, old stored statuses and a successful save are not execution permission.
@@ -102,7 +102,7 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
                 JsonData.Array(data, "matches").Add(new JsonObject { ["id"] = id.ToString(), ["owner"] = owner, ["scope"] = JsonSerializer.SerializeToNode(scope, Protocol.JsonOptions), ["requestKey"] = requestKey.ToString(), ["fingerprint"] = fingerprint, ["request"] = JsonSerializer.SerializeToNode(request, Protocol.JsonOptions), ["mapName"] = map.Text("name"), ["createdAt"] = DateTimeOffset.UtcNow.ToString("O"), ["completed"] = false, ["applied"] = false });
                 if (waitForStart) JsonData.Find(data, "matches", id.ToString())["waitForStart"] = true;
                 return Task.FromResult(true);
-            });
+            }, "users", "matches");
             committed = true;
             try
             {
@@ -117,10 +117,15 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
             {
                 // Only a confirmed pre-registration rejection can roll back. An
                 // unavailable service/lost response may already own a running game.
-                await store.Change(data => { var list = JsonData.Array(data, "matches"); list.Remove(JsonData.Find(data, "matches", id.ToString())); return Task.FromResult(true); });
+                await store.Change(data => { var list = JsonData.Array(data, "matches"); list.Remove(JsonData.Find(data, "matches", id.ToString())); return Task.FromResult(true); }, "matches");
                 committed = false; throw;
             }
             return id.ToString();
+        }
+        catch (ServiceFault fault) when (fault.Code == ServiceFault.StorageCommitUncertain)
+        {
+            committed = true;
+            throw;
         }
         finally
         {
@@ -157,7 +162,7 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
                 throw new ServiceFault(409, "이미 종료됐거나 시작할 수 없는 경기입니다.");
             item["startRequested"] = true;
             return Task.FromResult(true);
-        });
+        }, "users", "matches");
         await SendStart(Guid.Parse(id));
     }
     private static JsonNode? Canonical(JsonNode? value) => value switch
@@ -168,7 +173,7 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
     };
     public async Task<JsonObject> Owned(string id, ExecutionScope scope)
     {
-        var item = await store.Read(data => JsonData.Array(data, "matches").OfType<JsonObject>().SingleOrDefault(item => item.Text("id") == id && item.Text("owner") == Owner(scope))?.CloneObject());
+        var item = await store.Read(data => JsonData.Array(data, "matches").OfType<JsonObject>().SingleOrDefault(item => item.Text("id") == id && item.Text("owner") == Owner(scope))?.CloneObject(), "matches");
         return item ?? throw new ServiceFault(404, "게임을 찾을 수 없습니다.");
     }
     public async Task<JsonObject> View(string id, ExecutionScope scope, int? afterSequence = null, CancellationToken token = default)
@@ -179,7 +184,7 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
         if (view["result"] is JsonObject)
         {
             await Apply(item, view);
-            var finalSnapshot = await store.Read(data => JsonData.Find(data, "matches", id)["finalSnapshot"]?.CloneObject());
+            var finalSnapshot = await store.Read(data => JsonData.Find(data, "matches", id)["finalSnapshot"]?.CloneObject(), "matches");
             if (finalSnapshot is not null) return finalSnapshot;
         }
         return view["snapshot"]?.CloneObject() ?? throw new ServiceFault(409, "게임을 준비 중입니다.");
@@ -187,7 +192,7 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
     public async Task Stop(string id, ExecutionScope scope, string reason = "user-stopped")
     {
         var item = await Owned(id, scope);
-        await store.Change(data => { JsonData.Find(data, "matches", id)["stopReason"] = reason; return Task.FromResult(true); });
+        await store.Change(data => { JsonData.Find(data, "matches", id)["stopReason"] = reason; return Task.FromResult(true); }, "matches");
         if (!item.Bool("completed"))
         {
             var request = item["request"]!.Deserialize<ExecutionRequest>(Protocol.JsonOptions)!;
@@ -198,7 +203,7 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
     public async Task StopOwner(string userId)
     {
         var scope = new ExecutionScope { Kind = "user", SubjectId = Guid.Parse(userId) };
-        var ids = await store.Read(data => JsonData.Array(data, "matches").OfType<JsonObject>().Where(item => item.Text("owner") == Owner(scope) && !item.Bool("completed")).Select(item => item.Text("id")).ToArray());
+        var ids = await store.Read(data => JsonData.Array(data, "matches").OfType<JsonObject>().Where(item => item.Text("owner") == Owner(scope) && !item.Bool("completed")).Select(item => item.Text("id")).ToArray(), "matches");
         foreach (var id in ids) await Stop(id, scope, "account-ended");
     }
     private async Task Apply(JsonObject item, JsonObject view)
@@ -209,7 +214,7 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
         await applying.WaitAsync();
         try
         {
-            item = await store.Read(data => JsonData.Find(data, "matches", item.Text("id")).CloneObject());
+            item = await store.Read(data => JsonData.Find(data, "matches", item.Text("id")).CloneObject(), "matches");
             var id = item.Text("id"); var hash = Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(result.ToJsonString())));
             var snapshot = (result["snapshot"] as JsonObject ?? view["snapshot"] as JsonObject)?.CloneObject();
             var reason = snapshot?["game"]?.Text("reason") ?? "";
@@ -238,7 +243,7 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
                 }
                 current["resultHash"] = hash; current["resultFinalized"] = true; current["completed"] = true; current["applied"] = true; current["finalSnapshot"] = snapshot?.DeepClone(); current["recording"] = result["recording"]?.DeepClone();
                 return Task.FromResult(true);
-            });
+            }, "matches", "history");
             await Acknowledge(id);
         }
         finally { applying.Release(); }
@@ -246,7 +251,7 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
     private async Task Acknowledge(string id)
     {
         await execution.Call(HttpMethod.Post, $"/internal/v1/results/{id}/ack", new ResultAcknowledgement(Guid.Parse(id), 1));
-        await store.Change(data => { JsonData.Find(data, "matches", id)["acknowledged"] = true; return Task.FromResult(true); });
+        await store.Change(data => { JsonData.Find(data, "matches", id)["acknowledged"] = true; return Task.FromResult(true); }, "matches");
     }
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -263,7 +268,7 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
         await reconciliation.WaitAsync();
         try
         {
-            var pending = await store.Read(data => JsonData.Array(data, "matches").OfType<JsonObject>().Where(item => !item.Bool("completed") || !item.Bool("acknowledged")).Select(item => item.CloneObject()).ToArray());
+            var pending = await store.PendingMatches();
             foreach (var item in pending)
             {
                 try { await Reconcile(item); }

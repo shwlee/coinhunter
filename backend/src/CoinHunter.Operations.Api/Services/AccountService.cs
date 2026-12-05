@@ -5,14 +5,14 @@ namespace CoinHunter.Operations.Api.Services;
 
 public sealed class AccountService(IAccountStore store, ISourceStore sources)
 {
-    public Task<JsonObject?> User(string id) => store.Read(data => JsonData.Array(data, "users").OfType<JsonObject>().SingleOrDefault(user => user.Text("id") == id && user.Bool("active"))?.CloneObject());
+    public Task<JsonObject?> User(string id) => store.Read(data => JsonData.Array(data, "users").OfType<JsonObject>().SingleOrDefault(user => user.Text("id") == id && user.Bool("active"))?.CloneObject(), "users");
     public Task<JsonArray> Users() => store.Read(data => new JsonArray(JsonData.Array(data, "users").OfType<JsonObject>().Select(user =>
     {
         var result = user.CloneObject();
         var providers = JsonData.Array(data, "identities").OfType<JsonObject>().Where(link => link.Text("userId") == user.Text("id")).Select(link => link.Text("provider")).Distinct().ToArray();
         result["authProviders"] = new JsonArray((providers.Length == 0 ? ["mock"] : providers).Select(value => (JsonNode)JsonValue.Create(value)!).ToArray());
         return (JsonNode)result;
-    }).ToArray()));
+    }).ToArray()), "users", "identities");
     public Task<JsonObject> Login(string email, string? subject = null) => store.Change(data =>
     {
         email = email.Trim().ToLowerInvariant();
@@ -37,7 +37,7 @@ public sealed class AccountService(IAccountStore store, ISourceStore sources)
         if (!user.Bool("active")) throw new ServiceFault(403, "이용이 중지된 계정입니다.");
         user["email"] = email;
         return Task.FromResult(user.CloneObject());
-    });
+    }, "users", "identities");
     public Task<JsonObject> UpdateUser(string id, JsonObject input, string actor) => store.Change(data =>
     {
         var user = JsonData.Find(data, "users", id); var active = input.Bool("active"); var role = input.Text("role");
@@ -50,14 +50,14 @@ public sealed class AccountService(IAccountStore store, ISourceStore sources)
             throw new ServiceFault(409, "본인 또는 마지막 활성 관리자는 중지·강등할 수 없습니다.");
         user["active"] = active; user["role"] = role;
         return Task.FromResult(user.CloneObject());
-    });
-    public Task<JsonArray> Algorithms(string owner) => store.Read(data => new JsonArray(JsonData.Array(data, "algorithms").OfType<JsonObject>().Where(item => item.Text("ownerId") == owner).Select(item => (JsonNode)JsonData.Metadata(item)).ToArray()));
+    }, "users");
+    public Task<JsonArray> Algorithms(string owner) => store.Read(data => new JsonArray(JsonData.Array(data, "algorithms").OfType<JsonObject>().Where(item => item.Text("ownerId") == owner).Select(item => (JsonNode)JsonData.Metadata(item)).ToArray()), "algorithms");
     public Task<JsonObject> Algorithm(string owner, string id, bool history = false) => store.Read(data =>
     {
         var item = JsonData.Find(data, history ? "history" : "algorithms", id);
         if (item.Text("ownerId") != owner) throw new ServiceFault(404, "알고리즘을 찾을 수 없습니다.");
         return item.CloneObject();
-    });
+    }, history ? "history" : "algorithms");
     public Task<JsonObject> Save(string owner, string? id, string name, int revision, Guid sourceKey, string? sourceHash = null, string? language = null) => store.Change(data =>
     {
         if (string.IsNullOrWhiteSpace(name) || name.Trim().Length > 80) throw new ServiceFault(400, "이름은 1~80자로 입력하세요.");
@@ -83,9 +83,9 @@ public sealed class AccountService(IAccountStore store, ISourceStore sources)
         item["sourceHash"] = sourceHash;
         item.Remove("validationAttempt");
         return Task.FromResult(JsonData.Metadata(item));
-    });
+    }, "algorithms");
     public Task<JsonObject[]> ValidationTargets(string owner, string hash, string language = "javascript") => store.Read(data => JsonData.Array(data, "algorithms").OfType<JsonObject>()
-        .Where(item => item.Text("ownerId") == owner && item.Text("sourceHash") == hash && item.Text("language", "javascript") == language).Select(item => item.CloneObject()).ToArray());
+        .Where(item => item.Text("ownerId") == owner && item.Text("sourceHash") == hash && item.Text("language", "javascript") == language).Select(item => item.CloneObject()).ToArray(), "algorithms");
     public Task<bool> BeginValidation(string owner, string id, int revision, Guid sourceKey, JsonObject validation, string language, string? hash, Guid attempt)
         => ChangeValidation(owner, id, revision, sourceKey, validation, language, hash, attempt, true);
     public Task<bool> SetValidation(string owner, string id, int revision, Guid sourceKey, JsonObject validation, string? expectedLanguage = null, string? expectedHash = null, Guid? expectedAttempt = null)
@@ -107,7 +107,7 @@ public sealed class AccountService(IAccountStore store, ISourceStore sources)
         item["validation"] = validation.DeepClone();
         // Trusted validation service derives executionAllowed after binding owner/hash/profile.
         return Task.FromResult(true);
-    });
+    }, "users", "algorithms");
     public Task<bool> RecoverValidations(string version, string? csharpVersion = null, bool csharpEnabled = false) => store.Change(data =>
     {
         foreach (var item in JsonData.Array(data, "algorithms").OfType<JsonObject>())
@@ -118,7 +118,7 @@ public sealed class AccountService(IAccountStore store, ISourceStore sources)
             if (item.Text("language") == "csharp") item["validation"]!["executionAllowed"] = csharpEnabled && item["validation"]!.Text("state") is "passed" or "warning";
         }
         return Task.FromResult(true);
-    });
-    public Task<JsonArray> History(string owner) => store.Read(data => new JsonArray(JsonData.Array(data, "history").OfType<JsonObject>().Where(item => item.Text("ownerId") == owner).OrderByDescending(item => item.Text("playedAt")).Select(item => { var value = JsonData.Metadata(item); value.Remove("ownerId"); return (JsonNode)value; }).ToArray()));
+    }, "algorithms");
+    public Task<JsonArray> History(string owner) => store.Read(data => new JsonArray(JsonData.Array(data, "history").OfType<JsonObject>().Where(item => item.Text("ownerId") == owner).OrderByDescending(item => item.Text("playedAt")).Select(item => { var value = JsonData.Metadata(item); value.Remove("ownerId"); return (JsonNode)value; }).ToArray()), "history");
     public ISourceStore Sources => sources;
 }

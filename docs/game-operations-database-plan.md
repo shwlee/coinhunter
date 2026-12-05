@@ -1,21 +1,25 @@
 # 게임 운영 DB와 경기 로그 저장 구현 계획
 
 - 정리일 2026-12-05
-- 상태는 구현 계획이다. 현재 동작 기준은 .NET 운영 API, .NET 실행 관리, 경기별 Node 엔진과 파일 저장이다.
+- .NET 운영 API에서 선택형 PostgreSQL 어댑터를 사용할 수 있다. 설정과 연결 검증 절차는 [운영 DB 사용 설명서](game-operations-database-guide.md)에 있다. 아래 내용은 사내 배포와 데이터 이전을 포함한 후속 계획이다.
 - 1차 사내 배포는 앱 컨테이너 하나에 DB 서비스와 영구 파일 저장소를 연결한다. 앱 컨테이너는 삭제·교체할 수 있으며 운영 데이터와 기록은 외부 저장소에 남는다.
 
 ## 1. 저장소 선정
 
-| 대상                     | 개발과 1차 배포 선택                                                                                        | 보관할 데이터                                                                                     |
-| ------------------------ | ----------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| 게임 운영 DB             | 개발·CI는 PostgreSQL 17, Azure 배포는 **Azure Database for PostgreSQL Flexible Server 17**과 VNet 사설 접속 | 사용자·Google 신원·관리자 권한, 알고리즘 메타데이터와 버전, 맵과 게시 상태, 완료 경기·재대결 참조 |
-| 알고리즘 코드 파일       | 개발은 테스트 전용 디렉터리, Azure에서는 **Azure Files SMB 공유**를 운영 서비스에 마운트                    | JavaScript/C# 원문과 과거 경기 코드 사본. 원문·사본을 독립된 파일로 보관                          |
-| 진행·완결 직후 실행 기록 | 실행 호스트의 **전용 영구 디스크 볼륨**. Azure VM이라면 Azure Managed Disk에 마운트                         | 경기별 JSONL, 부분 저널, 최종 결과 영수증과 재시작 복구에 필요한 실행 상태                        |
-| 장기 실행 기록           | 완결 JSONL을 **Azure Blob Storage의 Block Blob**에 압축 보관하는 후속 단계                                  | 경기별 원본 보관본과 검증 메타데이터                                                              |
+| 대상                     | 개발과 1차 배포 선택                                                                                             | 보관할 데이터                                                                                     |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| 게임 운영 DB             | 개발·CI는 PostgreSQL 18, Azure 배포 목표는 **Azure Database for PostgreSQL Flexible Server 18**과 VNet 사설 접속 | 사용자·Google 신원·관리자 권한, 알고리즘 메타데이터와 버전, 맵과 게시 상태, 완료 경기·재대결 참조 |
+| 알고리즘 코드 파일       | 개발은 테스트 전용 디렉터리, Azure에서는 **Azure Files SMB 공유**를 운영 서비스에 마운트                         | JavaScript/C# 원문과 과거 경기 코드 사본. 원문·사본을 독립된 파일로 보관                          |
+| 진행·완결 직후 실행 기록 | 실행 호스트의 **전용 영구 디스크 볼륨**. Azure VM이라면 Azure Managed Disk에 마운트                              | 경기별 JSONL, 부분 저널, 최종 결과 영수증과 재시작 복구에 필요한 실행 상태                        |
+| 장기 실행 기록           | 완결 JSONL을 **Azure Blob Storage의 Block Blob**에 압축 보관하는 후속 단계                                       | 경기별 원본 보관본과 검증 메타데이터                                                              |
 
-PostgreSQL을 선택한 이유는 사용자·신원·권한·경기의 참조와 유일성, 여러 행에 걸친 변경의 원자성이 현재 운영 모델의 중심이기 때문이다. 맵 타일·옵션과 검사 진단은 버전이 있는 JSONB로 보관한다. MongoDB는 문서 모델을 고려한 후보였다. 운영 DB와 턴 이벤트 저장은 독립적으로 구성한다. [PostgreSQL 제약](https://www.postgresql.org/docs/17/ddl-constraints.html) · [PostgreSQL JSONB](https://www.postgresql.org/docs/17/datatype-json.html)
+PostgreSQL을 선택한 이유는 사용자·신원·권한·경기의 참조와 유일성, 여러 행에 걸친 변경의 원자성이 현재 운영 모델의 중심이기 때문이다. 맵 타일·옵션과 검사 진단은 버전이 있는 JSONB로 보관한다. MongoDB는 문서 모델을 고려한 후보였다. 운영 DB와 턴 이벤트 저장은 독립적으로 구성한다. [PostgreSQL 제약](https://www.postgresql.org/docs/18/ddl-constraints.html) · [PostgreSQL JSONB](https://www.postgresql.org/docs/18/datatype-json.html)
 
 개발과 배포에서 PostgreSQL 주 버전을 맞추고 개발 이미지와 .NET 패키지 버전을 빌드에서 고정한다. 실제 배포에서 승인된 구독과 리전, 앱의 VNet 또는 피어링, 내부 DNS, DB TLS 연결과 Azure Files SMB 연결을 검증한다. [Azure PostgreSQL 지원 버전](https://learn.microsoft.com/en-us/azure/postgresql/configure-maintain/concepts-supported-versions) · [PostgreSQL 사설 접속](https://learn.microsoft.com/azure/postgresql/network/concepts-networking-private) · [Azure Files 네트워크](https://learn.microsoft.com/en-us/azure/storage/files/storage-files-networking-overview)
+
+Windows 로컬에서는 설치된 PostgreSQL 18 바이너리로 `127.0.0.1:5433`에 저장소 전용 인스턴스를 실행한다. 데이터베이스와 앱 테스트 계정은 `coinhunter_test`이며, 설치 프로그램이 기동한 `5432` 서비스와 별도로 사용한다. 데이터와 테스트 로그인용 `test.pgpass`는 Git에서 제외하는 `backend/data/local-postgres18/`에 둔다. 앱 통합 테스트에서는 이 테스트 계정을 사용한다. [PostgreSQL 비밀번호 파일](https://www.postgresql.org/docs/18/libpq-pgpass.html)
+
+같은 FE·BE 통합 테스트를 기본 파일 모드와 PostgreSQL 모드에서 실행할 수 있다. PostgreSQL 테스트는 빈 테스트 DB의 연결 문자열을 `COINHUNTER_TEST_POSTGRESQL`에 주입하고 저장소 루트에서 `node integration/scripts/backend-integration.js --postgresql`을 실행한다. 테스트는 스키마를 초기화하고 테스트용 관리자·알고리즘·경기 기록을 생성한다.
 
 ```mermaid
 flowchart LR
@@ -68,7 +72,7 @@ PostgreSQL 어댑터는 공유 `NpgsqlDataSource`, 비동기 명령, 매개변�
 | 순서 | 산출물                                             | 완료 기준                                                                                                                                                   |
 | ---- | -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 1    | 업무 단위 저장 계약, 파일 어댑터, 공통 계약 테스트 | 로그인·권한·코드 저장/검사·재대결·맵 게시가 기존 API로 동작한다. 정상·인가·경합 시 동작을 테스트로 고정한다.                                                |
-| 2    | PostgreSQL 연결·버전 SQL·계정/신원/관리자 어댑터   | 실제 PostgreSQL 17에서 중복 로그인, 차단 계정, 마지막 관리자 경합, 재기동과 관리자 유지보수 명령을 검증한다.                                                |
+| 2    | PostgreSQL 연결·버전 SQL·계정/신원/관리자 어댑터   | 실제 PostgreSQL 18에서 중복 로그인, 차단 계정, 마지막 관리자 경합, 재기동과 관리자 유지보수 명령을 검증한다.                                                |
 | 3    | 알고리즘·검사·경기 이력 어댑터, 영구 코드 루트     | 대용량 코드 스트리밍, 동시 저장 409, 오래된 검사 응답, 중복 결과, 파일 쓰기와 DB 커밋 사이의 장애, 과거 코드로 재대결을 검증한다.                           |
 | 4    | 맵 게시·순서 어댑터와 초기 데이터                  | 기존 사용자 맵과 버전을 가져오고 샘플 재등록, 숨김·재게시·순서와 JSON/int[] 교환을 검증한다.                                                                |
 | 병행 | 영구 로그 볼륨·복구·계측, 후속 Blob 아카이브       | 동시 경기의 이벤트와 결과 대조, 저장량·동기화 지연, 디스크 부족·강제 종료·부분 복구·아카이브 재시도와 권한 조회를 검증한다.                                 |

@@ -81,13 +81,11 @@ public sealed class FileAccountStore : IAccountStore, IDisposable
 {
     private readonly string path;
     private readonly SemaphoreSlim gate = new(1);
-    private readonly FileStream lease;
+    private readonly FileStorageLease lease;
     public FileAccountStore(StorageSettings settings)
     {
-        Directory.CreateDirectory(settings.DataRoot);
-        if (File.Exists(Path.Combine(settings.DataRoot, ".migration.in-progress"))) throw new InvalidOperationException("Incomplete migration. Restore the coordinated backup before starting.");
         path = Path.Combine(settings.DataRoot, "accounts/store.json");
-        lease = new FileStream(Path.Combine(settings.DataRoot, ".writer.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        lease = new FileStorageLease(settings);
     }
     private static JsonObject Empty() => new() { ["users"] = new JsonArray(), ["identities"] = new JsonArray(), ["algorithms"] = new JsonArray(), ["history"] = new JsonArray(), ["matches"] = new JsonArray() };
     public async Task<T> Read<T>(Func<JsonObject, T> read)
@@ -109,6 +107,22 @@ public sealed class FileAccountStore : IAccountStore, IDisposable
         finally { gate.Release(); }
     }
     public void Dispose() { lease.Dispose(); gate.Dispose(); }
+}
+
+// Both operations stores write code and maps to the same file volume.
+internal sealed class FileStorageLease : IDisposable
+{
+    private readonly FileStream lease;
+
+    public FileStorageLease(StorageSettings settings)
+    {
+        Directory.CreateDirectory(settings.DataRoot);
+        if (File.Exists(Path.Combine(settings.DataRoot, ".migration.in-progress")))
+            throw new InvalidOperationException("Incomplete migration. Restore the coordinated backup before starting.");
+        lease = new FileStream(Path.Combine(settings.DataRoot, ".writer.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+    }
+
+    public void Dispose() => lease.Dispose();
 }
 
 public sealed class FileSourceStore(string root) : ISourceStore

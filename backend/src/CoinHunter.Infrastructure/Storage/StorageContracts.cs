@@ -5,6 +5,7 @@ namespace CoinHunter.Infrastructure.Storage;
 
 public sealed class ServiceFault(int status, string message, string code = "request_failed") : Exception(message)
 {
+    public const string StorageCommitUncertain = "storage_commit_uncertain";
     public int Status { get; } = status;
     public string Code { get; } = code;
 }
@@ -13,6 +14,10 @@ public interface IAccountStore
 {
     Task<T> Read<T>(Func<JsonObject, T> read);
     Task<T> Change<T>(Func<JsonObject, Task<T>> change);
+    Task<T> Read<T>(Func<JsonObject, T> read, params string[] collections) => Read(read);
+    Task<T> Change<T>(Func<JsonObject, Task<T>> change, params string[] collections) => Change(change);
+    Task<JsonObject[]> PendingMatches() => Read(data => JsonData.Array(data, "matches").OfType<JsonObject>()
+        .Where(item => !item.Bool("completed") || !item.Bool("acknowledged")).Select(item => item.CloneObject()).ToArray(), "matches");
 }
 
 public interface ISourceStore

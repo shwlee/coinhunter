@@ -1,6 +1,7 @@
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using CoinHunter.Contracts;
+using CoinHunter.Infrastructure.Storage;
 
 namespace CoinHunter.Infrastructure;
 
@@ -15,7 +16,7 @@ public sealed class ExecutionBootstrapProbe : IReadinessProbe
         Task.FromResult<IReadOnlyDictionary<string, string>>(new Dictionary<string, string>());
 }
 
-public sealed class ExecutionDependencyProbe(HttpClient client, BackendSettings settings) : IReadinessProbe
+public sealed class ExecutionDependencyProbe(HttpClient client, BackendSettings settings, IAccountStore? store = null) : IReadinessProbe
 {
     public async Task<IReadOnlyDictionary<string, string>> CheckAsync(CancellationToken cancellationToken)
     {
@@ -54,6 +55,21 @@ public sealed class ExecutionDependencyProbe(HttpClient client, BackendSettings 
         {
             if (cancellationToken.IsCancellationRequested) cancellationToken.ThrowIfCancellationRequested();
         }
-        return new Dictionary<string, string> { [Protocol.ExecutionService] = status };
+        var dependencies = new Dictionary<string, string> { [Protocol.ExecutionService] = status };
+        if (store is PostgreSqlAccountStore database)
+        {
+            using var databaseDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            databaseDeadline.CancelAfter(TimeSpan.FromSeconds(1));
+            try
+            {
+                await database.VerifySchema(databaseDeadline.Token);
+                dependencies["operations-postgresql"] = "ready";
+            }
+            catch (Exception error) when (error is ServiceFault or OperationCanceledException && !cancellationToken.IsCancellationRequested)
+            {
+                dependencies["operations-postgresql"] = "unavailable";
+            }
+        }
+        return dependencies;
     }
 }

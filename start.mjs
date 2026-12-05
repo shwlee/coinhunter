@@ -22,7 +22,12 @@ const backendOnly = new Set([
 const frontendEnv = Object.fromEntries(
   Object.entries(process.env).filter(([key]) => {
     const name = key.toUpperCase();
-    return !name.startsWith('BACKEND__') && !name.startsWith('GOOGLE_') && !backendOnly.has(name);
+    return (
+      !name.startsWith('BACKEND__') &&
+      !name.startsWith('GOOGLE_') &&
+      !name.startsWith('CONNECTIONSTRINGS__') &&
+      !backendOnly.has(name)
+    );
   }),
 );
 const backendEnv = { ...process.env };

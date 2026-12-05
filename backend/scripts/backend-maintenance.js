@@ -12,7 +12,12 @@ try {
       cwd: root,
       windowsHide: true,
       stdio: 'inherit',
-      env: serviceEnvironment({ Backend__Root: root }),
+      env: serviceEnvironment({
+        Backend__Root: process.env.Backend__Root || root,
+        DOTNET_ENVIRONMENT:
+          process.env.DOTNET_ENVIRONMENT || process.env.ASPNETCORE_ENVIRONMENT || 'Development',
+        ConnectionStrings__Operations: process.env.ConnectionStrings__Operations,
+      }),
     },
   );
   process.exitCode = await new Promise((resolveExit, reject) => {

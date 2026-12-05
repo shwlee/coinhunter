@@ -3,15 +3,29 @@ using CoinHunter.Infrastructure;
 using CoinHunter.Infrastructure.Storage;
 using CoinHunter.Operations.Api.Services;
 
+var isMaintenance = args.FirstOrDefault() == "maintenance";
 var builder = WebApplication.CreateBuilder(new WebApplicationOptions
 {
-    Args = args.FirstOrDefault() == "maintenance" ? [] : args,
+    Args = isMaintenance ? [] : args,
     ContentRootPath = AppContext.BaseDirectory
 });
 builder.Configuration.AddJsonFile("appsettings.Local.json", optional: true, reloadOnChange: false).AddEnvironmentVariables();
-if (args.FirstOrDefault() == "maintenance")
+if (!isMaintenance && args.Length > 0) builder.Configuration.AddCommandLine(args);
+if (builder.Environment.IsDevelopment())
 {
-    try { await Maintenance.Run(args.Skip(1).ToArray(), new StorageSettings(builder.Configuration)); }
+    var backendRoot = new StorageSettings(builder.Configuration).BackendRoot;
+    var local = new ConfigurationBuilder()
+        .AddJsonFile(Path.Combine(backendRoot, "appsettings.dev.json"), optional: true, reloadOnChange: false)
+        .Build();
+    if (local.GetConnectionString("Operations") is { } connectionString && !string.IsNullOrWhiteSpace(connectionString))
+        builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?> { ["ConnectionStrings:Operations"] = connectionString });
+    builder.Configuration.AddEnvironmentVariables();
+    if (!isMaintenance && args.Length > 0) builder.Configuration.AddCommandLine(args);
+}
+var storage = new StorageSettings(builder.Configuration);
+if (isMaintenance)
+{
+    try { await Maintenance.Run(args.Skip(1).ToArray(), storage, builder.Configuration); }
     catch (Exception error) when (error is ServiceFault or IOException or InvalidOperationException or ArgumentException)
     {
         Console.Error.WriteLine(error is ServiceFault ? error.Message : "Maintenance failed. Verify arguments, storage/export integrity, and stop Operations first.");
@@ -21,11 +35,11 @@ if (args.FirstOrDefault() == "maintenance")
 }
 var settings = BackendSettings.Read(builder.Configuration, builder.Environment, Protocol.OperationsService);
 builder.AddBackendFoundation(settings);
-builder.Services.AddSingleton<StorageSettings>();
+builder.Services.AddSingleton(storage);
 builder.Services.AddSingleton<GameContent>();
 builder.Services.AddSingleton<AlgorithmLanguages>();
-builder.Services.AddSingleton<IAccountStore, FileAccountStore>();
-builder.Services.AddSingleton<ISourceStore>(services => new FileSourceStore(Path.Combine(services.GetRequiredService<StorageSettings>().DataRoot, "accounts/sources")));
+builder.Services.AddSingleton<IAccountStore>(services => OperationsStorage.Create(services.GetRequiredService<IConfiguration>(), storage));
+builder.Services.AddSingleton<ISourceStore>(services => OperationsStorage.Sources(services.GetRequiredService<IConfiguration>(), storage));
 builder.Services.AddSingleton<IMapStore, FileMapStore>();
 builder.Services.AddSingleton<AccountService>();
 builder.Services.AddSingleton<SessionService>();
@@ -56,6 +70,18 @@ builder.Services.AddHttpClient<IReadinessProbe, ExecutionDependencyProbe>(client
     PooledConnectionLifetime = TimeSpan.FromMinutes(1)
 });
 var app = builder.Build();
+try
+{
+    if (app.Services.GetRequiredService<IAccountStore>() is PostgreSqlAccountStore database)
+        await database.VerifySchema();
+}
+catch (ServiceFault error)
+{
+    Console.Error.WriteLine(error.Message);
+    await app.DisposeAsync();
+    Environment.ExitCode = 1;
+    return;
+}
 _ = app.Services.GetRequiredService<GoogleAuthentication>();
 app.UseBackendFoundation(settings);
 await app.RunAsync();

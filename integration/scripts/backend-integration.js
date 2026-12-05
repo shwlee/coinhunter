@@ -49,7 +49,7 @@ export function request(port, path, { method = 'GET', headers = {}, body } = {})
     req.end(body);
   });
 }
-export async function launchSplit({ browser = false } = {}) {
+export async function launchSplit({ browser = false, postgres = '' } = {}) {
   const parent = resolve(root, 'artifacts');
   await mkdir(parent, { recursive: true });
   const directory = await mkdtemp(join(parent, 'backend-integration-'));
@@ -57,18 +57,52 @@ export async function launchSplit({ browser = false } = {}) {
     executionPort = await freePort(),
     publicPort = await freePort();
   const key = randomBytes(32).toString('base64url');
-  const adminId = randomUUID();
-  await mkdir(join(directory, 'operations/accounts'), { recursive: true });
-  await writeFile(
-    join(directory, 'operations/accounts/store.json'),
-    JSON.stringify({
-      users: [{ id: adminId, email: 'admin@company.test', active: true, role: 'admin' }],
-      identities: [],
-      algorithms: [],
-      history: [],
-      matches: [],
-    }),
-  );
+  const adminId = postgres ? null : randomUUID();
+  const storage = {
+    Backend__RepositoryRoot: root,
+    Backend__DataRoot: join(directory, 'operations'),
+    Backend__ExchangeRoot: join(directory, 'exchange'),
+    Backend__ExecutionRoot: join(directory, 'execution'),
+  };
+  const operationsStorage = {
+    Backend__OperationsStore: postgres ? 'postgresql' : 'file',
+    ConnectionStrings__Operations: postgres || undefined,
+  };
+  if (!postgres) {
+    await mkdir(join(directory, 'operations/accounts'), { recursive: true });
+    await writeFile(
+      join(directory, 'operations/accounts/store.json'),
+      JSON.stringify({
+        users: [{ id: adminId, email: 'admin@company.test', active: true, role: 'admin' }],
+        identities: [],
+        algorithms: [],
+        history: [],
+        matches: [],
+      }),
+    );
+  }
+  async function maintenance(args) {
+    const child = spawn(
+      'dotnet',
+      [serviceAssembly('CoinHunter.Operations.Api'), 'maintenance', ...args],
+      {
+        cwd: join(root, 'backend'),
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: serviceEnvironment({ ...storage, ...operationsStorage }),
+      },
+    );
+    let output = '';
+    for (const stream of [child.stdout, child.stderr])
+      stream.on('data', (chunk) => {
+        output = (output + chunk).slice(-4000);
+      });
+    const code = await new Promise((resolveExit, reject) => {
+      child.once('error', reject);
+      child.once('close', resolveExit);
+    });
+    return { code, output };
+  }
   const hosts = [];
   async function launch(name, port) {
     const child = spawn('dotnet', [serviceAssembly(name)], {
@@ -79,15 +113,14 @@ export async function launchSplit({ browser = false } = {}) {
         DOTNET_ENVIRONMENT: 'Development',
         COINHUNTER_INTERNAL_KEY: key,
         AUTH_MODE: 'mock',
-        Backend__RepositoryRoot: root,
-        Backend__DataRoot: join(directory, 'operations'),
-        Backend__ExchangeRoot: join(directory, 'exchange'),
-        Backend__ExecutionRoot: join(directory, 'execution'),
+        ...storage,
         Backend__ListenUrl: `http://127.0.0.1:${port}`,
         Backend__ExecutionUrl: `http://127.0.0.1:${executionPort}`,
         Backend__PublicUrl: `http://127.0.0.1:${publicPort}`,
         Backend__UseStdinControl: 'true',
-        ...(name.includes('Operations') ? { Backend__TrustedProxies__0: '127.0.0.1' } : {}),
+        ...(name.includes('Operations')
+          ? { ...operationsStorage, Backend__TrustedProxies__0: '127.0.0.1' }
+          : {}),
       }),
       stdio: ['pipe', 'pipe', 'pipe'],
     });
@@ -135,6 +168,16 @@ export async function launchSplit({ browser = false } = {}) {
       await rm(directory, { recursive: true, force: true });
   };
   try {
+    if (postgres) {
+      for (const args of [
+        ['initialize-postgres'],
+        ['initialize-postgres'],
+        ['bootstrap', 'admin@company.test', 'mock'],
+      ]) {
+        const result = await maintenance(args);
+        assert.equal(result.code, 0, result.output);
+      }
+    }
     const execution = await launch('CoinHunter.Execution.Host', executionPort);
     const operations = await launch('CoinHunter.Operations.Api', operationsPort);
     web = createFrontendServer({
@@ -163,6 +206,7 @@ export async function launchSplit({ browser = false } = {}) {
       directory,
       key,
       adminId,
+      maintenance,
       operations,
       execution,
       publicPort,
@@ -179,8 +223,8 @@ export async function launchSplit({ browser = false } = {}) {
   }
 }
 
-export async function verifySplitBackend() {
-  const app = await launchSplit();
+export async function verifySplitBackend({ postgres = '' } = {}) {
+  const app = await launchSplit({ postgres });
   let checks = 0;
   const check = async (name, action) => {
     await action();
@@ -234,6 +278,14 @@ export async function verifySplitBackend() {
         await admin('/api/auth/mock', json({ email: 'admin@company.test' })),
         200,
       );
+      if (postgres) {
+        const email = 'tester@company.test';
+        const [first, second] = await Promise.all(
+          [app.client(), app.client()].map((client) => client('/api/auth/mock', json({ email }))),
+        );
+        assert.equal(expect(first, 200).user.id, expect(second, 200).user.id);
+        app.adminId = result.user.id;
+      }
       assert.equal(result.user.id, app.adminId);
       assert.equal(result.user.role, 'admin');
       assert.equal(expect(await admin('/api/session'), 200).user.id, app.adminId);
@@ -283,11 +335,18 @@ export async function verifySplitBackend() {
           }),
           409,
         );
-        const metadata = JSON.parse(
-          await readFile(join(app.directory, 'operations/accounts/store.json'), 'utf8'),
-        );
-        assert.equal(metadata.algorithms[0].source, undefined);
-        assert.ok(metadata.algorithms[0].sourceKey);
+        const storePath = join(app.directory, 'operations/accounts/store.json');
+        if (postgres) {
+          await assert.rejects(readFile(storePath), { code: 'ENOENT' });
+          const files = await readdir(
+            join(app.directory, 'operations/accounts/postgresql-sources'),
+          );
+          assert.equal(files.length, 2);
+        } else {
+          const metadata = JSON.parse(await readFile(storePath, 'utf8'));
+          assert.equal(metadata.algorithms[0].source, undefined);
+          assert.ok(metadata.algorithms[0].sourceKey);
+        }
       },
     );
     await check(
@@ -538,35 +597,8 @@ export async function verifySplitBackend() {
     await check(
       'Real maintenance CLI is offline-only and accepts inspect/grant arguments',
       async () => {
-        async function maintenance(args) {
-          const child = spawn(
-            'dotnet',
-            [serviceAssembly('CoinHunter.Operations.Api'), 'maintenance', ...args],
-            {
-              cwd: join(root, 'backend'),
-              windowsHide: true,
-              stdio: ['ignore', 'pipe', 'pipe'],
-              env: serviceEnvironment({
-                Backend__RepositoryRoot: root,
-                Backend__DataRoot: join(app.directory, 'operations'),
-                Backend__ExchangeRoot: join(app.directory, 'exchange'),
-                Backend__ExecutionRoot: join(app.directory, 'execution'),
-              }),
-            },
-          );
-          let output = '';
-          for (const stream of [child.stdout, child.stderr])
-            stream.on('data', (chunk) => {
-              output = (output + chunk).slice(-4000);
-            });
-          const code = await new Promise((resolveExit, reject) => {
-            child.once('error', reject);
-            child.once('exit', resolveExit);
-          });
-          return { code, output };
-        }
         assert.notEqual(
-          (await maintenance(['inspect'])).code,
+          (await app.maintenance(['inspect'])).code,
           0,
           'An active Operations writer blocks maintenance',
         );
@@ -577,7 +609,7 @@ export async function verifySplitBackend() {
           ['bootstrap', 'admin@company.test', 'mock'],
           ['reconcile'],
         ]) {
-          const result = await maintenance(args);
+          const result = await app.maintenance(args);
           assert.equal(result.code, 0, result.output);
         }
       },
@@ -594,4 +626,9 @@ export async function verifySplitBackend() {
   }
   await app.close();
 }
-if (process.argv[1] === fileURLToPath(import.meta.url)) await verifySplitBackend();
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const postgres = process.argv.includes('--postgresql');
+  if (postgres && !process.env.COINHUNTER_TEST_POSTGRESQL)
+    throw new Error('Set COINHUNTER_TEST_POSTGRESQL to a disposable integration database.');
+  await verifySplitBackend({ postgres: postgres ? process.env.COINHUNTER_TEST_POSTGRESQL : '' });
+}

@@ -29,7 +29,9 @@ export async function startBackend() {
     process.env.DOTNET_ENVIRONMENT || process.env.ASPNETCORE_ENVIRONMENT || 'Development';
   const hostEnvironment = serviceEnvironment();
   const executionEnvironment = Object.fromEntries(
-    Object.entries(hostEnvironment).filter(([key]) => !key.startsWith('Backend__TrustedProxies')),
+    Object.entries(hostEnvironment).filter(
+      ([key]) => !key.startsWith('Backend__TrustedProxies') && key !== 'Backend__OperationsStore',
+    ),
   );
   const children = [];
   let closing = false;
@@ -74,7 +76,10 @@ export async function startBackend() {
           Backend__UseStdinControl: 'true',
           Backend__Root: process.env.Backend__Root || backend,
           ...(operations
-            ? { Backend__TrustedProxies__0: process.env.Backend__TrustedProxies__0 || '127.0.0.1' }
+            ? {
+                Backend__TrustedProxies__0: process.env.Backend__TrustedProxies__0 || '127.0.0.1',
+                ConnectionStrings__Operations: process.env.ConnectionStrings__Operations,
+              }
             : {
                 Backend__CSharpValidation__HostAssembly:
                   process.env.Backend__CSharpValidation__HostAssembly ||
