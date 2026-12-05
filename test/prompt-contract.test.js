@@ -55,7 +55,8 @@ test('authoring sections separate full rules, a short continuation reminder and 
   assert.match(fullRules, /getName은 문자열/);
   assert.match(fullRules, /myNumber는 0~3의 고정 식별 번호이며 시작 모서리가 아니다/);
   assert.match(fullRules, /사본.*수정해도 게임판은 바뀌지 않는다/);
-  assert.match(fullRules, /한 번만 획득/);
+  assert.match(fullRules, /먼저 도착한 참가자가 점수를 얻고.*동률자 모두/);
+  assert.match(continuationRules, /도착 시각이 같으면 동률자 모두/);
   assert.match(fullRules, /자신의 효과 잔량.*인자로 제공되지 않는다/);
   assert.match(fullRules, /알고리즘 계산 시간은 빨라지지 않는다/);
   assert.match(fullRules, /그 턴에 벽 칸으로 진입하지 않고/);

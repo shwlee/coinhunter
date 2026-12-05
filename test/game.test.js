@@ -167,15 +167,33 @@ test('hammer breaks internal wall without entering, boundary cannot consume hamm
   assert.equal(g.players[0].position, 1);
 });
 
-test('same coin is awarded once under simultaneous arrivals', () => {
-  const g = state(2);
-  g.players[1].position = 2;
-  g.tiles[1] = 100;
+test('all exact ties receive the last coin, with independent x2 and no later award', () => {
+  const g = state(3);
+  g.tiles.fill(0);
+  g.tiles[9] = 100;
+  g.players[0].position = 8;
+  g.players[1].position = 10;
+  g.players[2].position = 3;
+  effect(g, 2, 1);
   g.beginAction(0, { status: 'ok', value: 2 }, 0);
   g.beginAction(1, { status: 'ok', value: 0 }, 0);
-  g.completeAction(0, 300);
-  g.completeAction(1, 300);
-  assert.equal(g.players[0].score + g.players[1].score, 100);
+  g.beginAction(2, { status: 'ok', value: 3 }, 1);
+  assert.deepEqual(
+    [...g.completeDueActions(320)].map((group) => group.map(({ player }) => player.id)),
+    [[0, 1]],
+  );
+  assert.deepEqual(
+    g.players.map((p) => p.score),
+    [200, 100, 0],
+  );
+  assert.deepEqual(
+    g.players.map((p) => p.stats.coins[100]),
+    [1, 1, 0],
+  );
+  assert.equal(g.players[0].stats.bonusScore, 100);
+  assert.equal(g.players[0].effect, null);
+  assert.equal(g.tiles[9], 0);
+  assert.equal(g.reason, 'coins-collected');
 });
 
 test('x2 consumes coins only; acquiring another effect replaces without decrementing new effect', () => {

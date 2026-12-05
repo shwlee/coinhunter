@@ -194,9 +194,36 @@ export class GameState {
   }
 
   completeAction(id, now) {
-    const player = this.players[id];
-    const action = player.action;
+    const action = this.players[id].action;
     if (!action || now < action.endsAt || !this.isRunning()) return false;
+    let completed = false;
+    for (const arrivals of this.completeDueActions(now))
+      if (arrivals.some(({ player }) => player.id === id)) completed = true;
+    return completed;
+  }
+
+  *completeDueActions(now) {
+    const due = this.players
+      .filter((player) => player.action && player.action.endsAt <= now)
+      .map((player) => ({ player, action: player.action }))
+      .sort((a, b) => a.action.endsAt - b.action.endsAt);
+
+    for (let first = 0; first < due.length && this.isRunning();) {
+      const arrivalTime = due[first].action.endsAt;
+      const coinsAtArrival = new Map();
+      let end = first;
+      while (end < due.length && due[end].action.endsAt === arrivalTime) {
+        const { player, action } = due[end++];
+        this.#settleAction(player, action, now, coinsAtArrival);
+      }
+      // The last coin ends the match once every arrival at this instant settles.
+      this.checkFinished();
+      yield due.slice(first, end);
+      first = end;
+    }
+  }
+
+  #settleAction(player, action, now, coinsAtArrival) {
     const effect = player.effect?.id === action.effectId ? player.effect : null;
     const stats = player.stats;
     stats.completedTurns++;
@@ -214,8 +241,14 @@ export class GameState {
         player.position = action.to;
         if (action.type === 'move') stats.moves++;
         else stats.jumps++;
-        const coin = this.tiles[action.to];
+        const sharedCoin = coinsAtArrival.get(action.to);
+        const coin = sharedCoin ?? this.tiles[action.to];
         if (coin > 0) {
+          if (sharedCoin === undefined) {
+            coinsAtArrival.set(action.to, coin);
+            this.tiles[action.to] = 0;
+            delete this.coinAppearances[action.to];
+          }
           player.score += coin * (effect?.type === 2 ? 2 : 1);
           stats.coins[coin]++;
           if (effect?.type === 2) {
@@ -223,11 +256,9 @@ export class GameState {
             stats.itemsUsed[2]++;
           }
           if (effect?.type === 2) effect.remaining--;
-          this.tiles[action.to] = 0;
           player.coinBurstAt = now;
           player.coinBurstValue = coin;
           player.coinBurstPosition = action.to;
-          delete this.coinAppearances[action.to];
           player.coinBurstBoosted = effect?.type === 2;
         }
         const item = this.items.indexOf(action.to);
@@ -245,8 +276,6 @@ export class GameState {
     if (effect && (effect.type === 0 || effect.type === 3)) effect.remaining--;
     if (player.effect?.id === effect?.id && effect?.remaining <= 0) player.effect = null;
     player.action = null;
-    this.checkFinished();
-    return true;
   }
 
   update(now) {

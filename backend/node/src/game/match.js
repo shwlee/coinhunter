@@ -183,16 +183,15 @@ export class Match extends EventEmitter {
   }
   advance() {
     const now = this.clock.now();
-    // Stable ordering resolves simultaneous arrivals; no wait for other judgements.
-    for (const player of this.state.players) {
-      const action = player.action;
-      if (this.state.completeAction(player.id, now)) {
+    for (const arrivals of this.state.completeDueActions(now)) {
+      const game = this.state.snapshot(now);
+      for (const { player, action } of arrivals) {
         this.actionReady.set(player.id, { dueAt: action.endsAt, detectedAt: now });
         this.record('action-completed', {
           player: player.id,
           turn: player.turn,
           action,
-          game: this.state.snapshot(now),
+          game,
           timing: {
             completedAt: now,
             completionDetectionDelayMs: Math.max(0, now - action.endsAt),

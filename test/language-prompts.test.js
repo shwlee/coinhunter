@@ -23,6 +23,7 @@ test('C# prompts omit collection catalogues and recommendations in both modes', 
       const prompt = buildCopyablePrompt(contract, strategy, undefined, { conversationMode: mode });
       assert.ok(prompt.text.includes(guide.notice));
       assert.ok(prompt.text.includes('전처리 지시문'));
+      assert.match(prompt.text, /먼저 도착한 참가자가.*도착 시각이.*동률자 모두/);
       assert.doesNotMatch(
         prompt.text,
         /lambda·delegate|전역 public class Player|csharp-restricted-c1-v5|csharp-policy-reset-v1|실행 프로필/,

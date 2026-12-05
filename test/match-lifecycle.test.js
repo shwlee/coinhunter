@@ -170,6 +170,41 @@ const effects = (f, type, remaining = 3) => {
   f.match.state.players[0].effect = { type, remaining, id: ++f.match.state.effectSequence };
 };
 
+test('earlier arrival wins the same coin even when both movements finish in one engine tick', async () => {
+  const map = board();
+  map.tiles.fill(0);
+  map.tiles[9] = 100;
+  map.tiles[14] = 10;
+  const f = fixture(2, { map });
+  try {
+    await f.match.start();
+    f.match.state.players[0].position = 8;
+    f.match.state.players[1].position = 10;
+    f.runners[1].complete(0);
+    await flush();
+    f.clock.at(10);
+    f.runners[0].complete(2);
+    await flush();
+    assert.deepEqual(
+      f.match.state.players.map((p) => p.action.endsAt),
+      [310, 300],
+    );
+
+    f.clock.tick(320);
+    assert.deepEqual(
+      f.match.state.players.map((p) => p.score),
+      [0, 100],
+    );
+    const arrivals = f.events.filter(({ type }) => type === 'action-completed');
+    assert.deepEqual(
+      arrivals.map(({ payload }) => payload.player),
+      [1, 0],
+    );
+  } finally {
+    await f.match.stop();
+  }
+});
+
 test('approved infrastructure recovery may be ready before the rejected call reaches the engine', async () => {
   const f = fixture(2);
   try {
