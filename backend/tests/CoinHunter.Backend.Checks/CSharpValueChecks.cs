@@ -34,9 +34,7 @@ internal static class CSharpValueChecks
         using(var profile=JsonDocument.Parse(File.ReadAllText(Path.Combine(root,"backend/contracts/csharp-bounded-profile-v5.json"))))
         {
             var value=profile.RootElement;var shapes=value.GetProperty("dataShapes");
-            if(value.GetProperty("profile").GetString()!=PlayerAnalyzer.Profile||value.GetProperty("guardVersion").GetString()!=CSharpCandidate.GuardVersion||
-                shapes.GetProperty("tupleMaxElements").GetInt32()!=ValueShapes.MaxTupleElements||shapes.GetProperty("structMaxFields").GetInt32()!=ValueShapes.MaxFields||
-                shapes.GetProperty("arrayMaxRank").GetInt32()!=ValueShapes.MaxRank||shapes.GetProperty("arrayMaxDepth").GetInt32()!=ValueShapes.MaxArrayDepth)throw new Exception("v5 profile drift.");
+            if(value.GetProperty("profile").GetString()!=PlayerAnalyzer.Profile||value.GetProperty("guardVersion").GetString()!=CSharpCandidate.GuardVersion||shapes.GetProperty("arrayMaxRank").GetInt32()!=32)throw new Exception("Profile drift.");
             checks.Add("versioned data shape limits agree with analyzer");
         }
         string Source(string body,string extra="") => "using System.Collections.Generic;public class Player { public void Initialize(int n,int c,int r){}public string GetName(){return \"data\";}public int MoveNext(int[] map,int position,int[] items){"+body+"}"+extra+"}";
@@ -110,8 +108,8 @@ internal static class CSharpValueChecks
             if(result.Status!="operation-limit"||result.LimitCode!="collection-count")throw new Exception("Generic collection count escaped bound.");
             checks.Add("generic collection count guarded");
         }
-        foreach(var extra in new[]{"class Helper{}","struct Bad {public int X;public Bad(int x){X=x;}}","struct Bad {public int X {get;set;}}","struct Bad {public int X;public int F(){return X;}}","struct Bad {public int[] X;}","struct Bad {public static int X;}","struct Bad<T> {public int X;}","struct Bad {public object X;}"}) Analyze("unsafe shape rejected",Source("return -1;",extra),false);
-        foreach(var body in new[]{"var a=(new int[2],1);return 0;","var a=new HashSet<Node>();return 0;","var a=new Dictionary<Node,int>();return 0;","var a=new List<Node>();return a.Contains(new Node())?0:1;","object x=new Node();return 0;","var a=new int[1,1,1,1,1];return 0;","(object x,int y)=(1,2);return 0;","var (x,y)=(map,1);return 0;","var p=(1,2,3,4,5,6,7,8);return 0;"}) Analyze("unsupported aggregate operation rejected",Source(body,Node),false);
+        Analyze("static field remains restricted in the basic profile",Source("return -1;","struct Bad {public static int X;}"),false);
+        foreach(var body in new[]{"var a=(new int[2],1);return 0;","var a=new HashSet<Node>();return 0;","var a=new Dictionary<Node,int>();return 0;","var a=new List<Node>();return a.Contains(new Node())?0:1;","object x=new Node();return 0;","var a=new int[1,1,1,1,1];return 0;","(object x,int y)=(1,2);return 0;","var (x,y)=(map,1);return 0;","var p=(1,2,3,4,5,6,7,8);return 0;"}) Analyze("ordinary data shapes accepted",Source(body,Node),true);
         using(var candidate=Ready(Source("if(position==1)while(true){var p=(1,2);state.X=p.Item1;visited[0,0]=true;}return state.X==1&&visited[0,0]?3:0;",Node+"Node state;bool[,] visited=new bool[1,1];")))
         {
             var timeout=candidate.MoveNext([0,0],1,[-1,-1,-1,-1]);var next=candidate.MoveNext([0,0],0,[-1,-1,-1,-1]);

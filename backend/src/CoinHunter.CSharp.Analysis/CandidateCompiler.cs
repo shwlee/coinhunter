@@ -17,7 +17,7 @@ public static class CandidateCompiler
         var entry=Assembly.GetEntryAssembly()!.Location;
         var paths=PlayerAnalyzer.References.Value.Select(r=>r.Display!).Concat(new[]{typeof(CSharpCandidate).Assembly.Location,typeof(CSharpArtifactKeys).Assembly.Location,typeof(Compilation).Assembly.Location,typeof(CSharpCompilation).Assembly.Location,entry,Path.ChangeExtension(entry,"deps.json"),Path.ChangeExtension(entry,"runtimeconfig.json")}).Where(File.Exists);
         foreach(var path in paths.Distinct()) {using var file=File.OpenRead(path);references[Path.GetFileName(path)]=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(file)).ToLowerInvariant();}
-        var descriptor=new CSharpToolchain("","authoring-policy-v1",profile,"c1-9",CSharpProfiles.Guard(profile),typeof(CSharpCompilation).Assembly.GetName().Version!.ToString(),Environment.Version.ToString(),RuntimeInformation.OSDescription,RuntimeInformation.ProcessArchitecture.ToString(),references);
+        var descriptor=new CSharpToolchain("","authoring-policy-v1",profile,PlayerAnalyzer.Version,CSharpProfiles.Guard(profile),typeof(CSharpCompilation).Assembly.GetName().Version!.ToString(),Environment.Version.ToString(),RuntimeInformation.OSDescription,RuntimeInformation.ProcessArchitecture.ToString(),references);
         return descriptor with{Key=CSharpArtifactKeys.Toolchain(descriptor)};
     }
     public static CandidateImage Compile(string source,CancellationToken token=default,string profile=CSharpProfiles.Restricted)

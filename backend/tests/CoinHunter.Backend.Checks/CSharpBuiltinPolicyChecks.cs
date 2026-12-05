@@ -33,8 +33,7 @@ internal static class CSharpBuiltinPolicyChecks
         Value("Get().Add(Next());return state==2&&buffer[0]==1?3:0;",3,"int state;System.Collections.Generic.List<int> buffer=new System.Collections.Generic.List<int>();System.Collections.Generic.List<int> Get(){state++;return buffer;}int Next(){return state++;}");
         foreach(var expression in new[]{"new int[1048577].Length","new System.Collections.Generic.List<int>(65537).Count"})
             Assert(!PlayerAnalyzer.Analyze(Source("return "+expression+";")).StaticPassed,"Constant limit bypass.");
-        foreach(var operation in new[]{"d[0]=1;","d[0]++;","d[0]+=1;","((d[0]))=1;"})
-            Assert(PlayerAnalyzer.Analyze(Source("var d=new System.Collections.Generic.Dictionary<int,int>();"+operation+"return 0;")).Diagnostics.Any(d=>d.Code=="AP001"),"Dictionary growth bypass.");
+        Value("var d=new System.Collections.Generic.Dictionary<string,int>();d[\"key\"]=3;return d[\"key\"];",3);
         foreach(var (body,value,code) in new[]{
             ("int[] a=new int[map[0]];return 0;",1048577,"array-elements"),
             ("var a=new System.Collections.Generic.List<int>(map[0]);return 0;",65537,"collection-capacity"),

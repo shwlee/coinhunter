@@ -35,9 +35,12 @@ internal static class CSharpPolicyAcceptanceChecks
             var signature=PlayerAnalyzer.Analyze(Code("return -1;").Replace("public int MoveNext","private int MoveNext"),profile:CSharpProfiles.Policy).Inspection;
             Check(signature.EssentialRules=="failed"&&signature.Diagnostics.Any(d=>d.Code=="AR013"&&d.Category=="essential"),"required Player signature is an essential contract error");
             var inheritance=PlayerAnalyzer.Analyze(Code("return -1;").Replace("class Player{","class Player:object{"),profile:CSharpProfiles.Policy).Inspection;
-            Check(inheritance.Instrumentation=="unsupported"&&inheritance.Diagnostics.Any(d=>d.Category=="unsupported"),"unimplemented inheritance is unsupported rather than a security violation");
+            Check(inheritance.CanPrepare,"object base preserves the Player contract");
             foreach(var (name,source) in new[]{
                 ("constructors-properties-helper",Code("var h=new Helper(2);return h.Value;",helpers:"class Helper{public int Value{get;set;} public Helper(int value){Value=value;}}")),
+                ("namespaced-entry-with-generic-and-record",Code("var box=new Box<Cell>(new Cell(3));return box.Value.Value;",
+                    helpers:"class Box<T>{public Box(T value){Value=value;}public T Value{get;}} record struct Cell(int Value);")
+                    .Replace("public class Player", "namespace Arena; public class Player")),
                 ("callback-local-recursion",Code("Func<int,int> a=x=>F(x);return a(2)-2;int F(int x){if(x==0)return 0;return 1+F(x-1);}")),
                 ("goto-catch-filter-finally",Code("int x=0;again:x++;if(x<2)goto again;try{throw new ArgumentException();}catch(Exception e)when(e is ArgumentException){x=2;}finally{x++;}return x;")),
                 ("static-and-instance-state",Code("counter++;cached++;return -1;","static int counter;int cached;")),
@@ -58,7 +61,7 @@ internal static class CSharpPolicyAcceptanceChecks
             Check(allocationWarning.Bool("ok")&&allocationWarning.Bool("executionAllowed")&&allocationWarning["inspection"]!["diagnostics"]!.AsArray().Any(d=>d!.Text("code")=="AW004"),"soft allocation observation warns without turning a successful call into a failure");
             var init=await Inspect(lateInit);
             Check(!init.Bool("ok")&&!init.Bool("executionAllowed")&&init["report"]!["diagnostic"]!.Text("phase")=="initialize","warning samples never skip preparation checks on later fixtures");
-            foreach(var source in new[]{Code("return System.Environment.TickCount;"),Code("return -1;","public object X;"),"public class Player { nonsense",Code("return -1;").Replace("return \"policy\";","throw new InvalidOperationException();")})
+            foreach(var source in new[]{Code("return System.Environment.TickCount;"),Code("return -1;","public System.Type X;"),"public class Player { nonsense",Code("return -1;").Replace("return \"policy\";","throw new InvalidOperationException();")})
             {var result=await Inspect(source);Check(!result.Bool("ok")&&!result.Bool("executionAllowed"),"essential/unsupported/syntax/preparation failure stays blocked "+checks.Count);}
             var sample=await exchange.Put(new MemoryStream(Encoding.UTF8.GetBytes(Code("throw new InvalidOperationException();"))));
             var js=await exchange.Put(new MemoryStream(Encoding.UTF8.GetBytes("module.exports=class{initialize(){}getName(){return 'healthy'}moveNext(){return -1}}")));

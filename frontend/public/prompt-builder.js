@@ -32,6 +32,17 @@ export function validatePromptContract(contract, expectedLanguage) {
     !contract.outputInstructions.prompt.trim()
   )
     throw new Error('게임 규약 형식을 확인할 수 없습니다. 규약을 다시 불러오세요.');
+  if (
+    contract.usageGuidance &&
+    (typeof contract.usageGuidance.notice !== 'string' ||
+      ['restrictions'].some(
+        (key) =>
+          !Array.isArray(contract.usageGuidance[key]) ||
+          !contract.usageGuidance[key].length ||
+          contract.usageGuidance[key].some((text) => typeof text !== 'string' || !text.trim()),
+      ))
+  )
+    throw new Error('사용 제한의 형식을 확인할 수 없습니다. 규약을 다시 불러오세요.');
 
   // The loaded browser modules expand priorities and validate inputs locally.
   // An open tab must not label old strategy values with a newer server version.

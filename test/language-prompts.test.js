@@ -12,6 +12,53 @@ const strategy = {
   priorities: ['avoidJump', 'double', 'valuableCoin'],
 };
 
+test('C# prompts omit collection catalogues and recommendations in both modes', async () => {
+  for (const profile of ['csharp-restricted-c1-v5', 'csharp-policy-reset-v1']) {
+    const contract = await loadAlgorithmContract('csharp', profile);
+    const guide = contract.usageGuidance;
+    validatePromptContract(contract, 'csharp');
+    assert.equal(Object.hasOwn(guide, 'recommendations'), false);
+    assert.equal(Object.hasOwn(guide, 'recommendationNotice'), false);
+    for (const mode of ['new', 'continue']) {
+      const prompt = buildCopyablePrompt(contract, strategy, undefined, { conversationMode: mode });
+      assert.ok(prompt.text.includes(guide.notice));
+      assert.ok(prompt.text.includes('전처리 지시문'));
+      assert.doesNotMatch(
+        prompt.text,
+        /lambda·delegate|전역 public class Player|csharp-restricted-c1-v5|csharp-policy-reset-v1|실행 프로필/,
+      );
+      for (const limit of ['500ms', '32MiB', '1,048,576', '65,536', '128단계']) {
+        assert.ok(
+          guide.restrictions.some((rule) => rule.includes(limit)),
+          limit,
+        );
+        assert.ok(prompt.text.includes(limit), `${profile}/${mode}: ${limit}`);
+      }
+      assert.equal(
+        prompt.text.includes('8MiB 이상이면 경고'),
+        profile === 'csharp-policy-reset-v1',
+      );
+      assert.equal(
+        prompt.text.includes('사전 실행 검사에는 이 호출별 할당 한도가 적용되지 않습니다'),
+        profile === 'csharp-restricted-c1-v5',
+      );
+      assert.doesNotMatch(
+        prompt.text,
+        /Queue<T>|HashSet<int>|Dictionary<int,T>|PriorityQueue<T,int>|TryGetValue|TryDequeue|tupleMaxElements/,
+      );
+      assert.doesNotMatch(
+        prompt.text,
+        /## \uad8c\uc7a5 \uc0ac\ud56d|## \uc9c0\uc6d0\ud558\ub294 C# \uae30\ub2a5/,
+      );
+    }
+    const changed = structuredClone(contract);
+    changed.usageGuidance.restrictions.push('new restriction');
+    assert.notEqual(promptContentVersion(changed), contract.contentVersion);
+    changed.usageGuidance.restrictions = [null];
+    assert.throws(() => validatePromptContract(changed, 'csharp'));
+  }
+});
+
 test('reset-policy prompts preserve active features, input rules, limits and recovery guidance in both conversation modes', async () => {
   const legacy = await loadAlgorithmContract('csharp');
   const policy = await loadAlgorithmContract('csharp', 'csharp-policy-reset-v1');
@@ -34,13 +81,6 @@ test('reset-policy prompts preserve active features, input rules, limits and rec
       assert.ok(text.includes(expected), `${mode}: ${expected}`);
     assert.equal(text.includes('static·try/catch/finally·재귀·goto'), false);
   }
-  for (const feature of [
-    '자동/계산 속성',
-    '보조 클래스',
-    '동기 Func/Action',
-    'try/catch/filter/finally',
-  ])
-    assert.ok(policy.promptContext.fullRules.includes(feature));
   await assert.rejects(loadAlgorithmContract('csharp', 'arbitrary-profile'), /프로필/);
 });
 
@@ -86,10 +126,8 @@ test('C# prompts carry concrete signatures, game values, allowed APIs and enforc
     '신발·망치·x2·랜덤점프',
     '500ms',
     '32MiB',
-    '1048576',
-    '65536',
-    'Queue<T>',
-    'PriorityQueue<T,int>',
+    '1,048,576',
+    '65,536',
     'try/catch/finally',
     'Task',
     '재귀',
@@ -97,8 +135,6 @@ test('C# prompts carry concrete signatures, game values, allowed APIs and enforc
     'Debug.Print',
     '__ch_',
     'CoinHunter',
-    'Array.Fill',
-    'TryGetValue',
     '금지',
   ])
     assert.ok(text.includes(expected), expected);
@@ -114,13 +150,7 @@ test('C# prompts carry concrete signatures, game values, allowed APIs and enforc
   }
   assert.equal(cs.limits.callAllocationBytes, 32 * 1024 * 1024);
   assert.equal(cs.limits.profile, 'csharp-restricted-c1-v5');
-  assert.equal(cs.limits.dataShapes.tupleMaxElements, 7);
-  assert.equal(cs.limits.dataShapes.structMaxFields, 32);
-  assert.equal(cs.limits.dataShapes.arrayMaxRank, 4);
-  assert.equal(cs.limits.dataShapes.arrayMaxDepth, 8);
-  for (const rules of [cs.promptContext.fullRules, cs.promptContext.continuationRules])
-    for (const feature of ['tuple', 'struct', '다차원', '가변'])
-      assert.ok(rules.includes(feature), feature);
+  assert.deepEqual(cs.limits.dataShapes, { arrayMaxRank: 32 });
   const changed = structuredClone(cs);
   changed.limits.callAllocationBytes++;
   assert.notEqual(promptContentVersion(changed), cs.contentVersion);

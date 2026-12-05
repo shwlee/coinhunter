@@ -1,8 +1,8 @@
 {
   "profile": "csharp-restricted-c1-v5",
-  "analyzerVersion": "c1-9",
+  "analyzerVersion": "c1-11",
   "artifactSchema": 2,
-  "guardVersion": "c2-poll-bounded-v5",
+  "guardVersion": "c2-poll-syntax-v7",
   "adapterVersion": "csharp-direct-pipe-v2",
   "status": "candidate-not-activated",
   "userCallBudgetMs": 500,
@@ -10,6 +10,7 @@
   "maxRequestedCollectionCapacity": 65536,
   "maxArrayElements": 1048576,
   "maxStringCharacters": 65536,
+  "maximumCallDepth": 128,
   "arrayAllocationEstimate": {
     "headerAndAlignmentBytes": 256,
     "elementBytes": {
@@ -23,16 +24,22 @@
     "aggregateElement": "Runtime Unsafe.SizeOf<T> for all array guards and generic collection growth; bounded CLR array header allowance."
   },
   "preAllocationCoverage": [
-    "sized arrays",
+    "sized arrays with rank 1 through 4",
     "explicit array initializers",
     "implicit array initializers",
     "declaration initializers",
-    "collection construction and growth",
+    "common collection capacity constructors and single-item growth",
     "primitive formatting and string concatenation",
     "debug formatting and buffering",
     "multidimensional and jagged arrays",
     "tuple and struct arrays",
-    "data-value collection growth"
+    "value and reference collection elements, keys and priorities"
+  ],
+  "postOperationCoverage": [
+    "other collection constructors and framework operations",
+    "collection range operations and indexer writes",
+    "array creation with rank 5 through 32",
+    "actual managed allocations at statement checkpoints and call completion"
   ],
   "genericHostBridges": ["DebugPrint<T>", "StringConcat<TLeft,TRight>"],
   "experimentalOnly": {
@@ -52,15 +59,6 @@
     "public C# operations/history/UI disabled"
   ],
   "dataShapes": {
-    "tupleMaxElements": 7,
-    "structMaxFields": 32,
-    "scalarFieldsOnly": true,
-    "arrayMaxRank": 4,
-    "arrayMaxDepth": 8,
-    "collectionValues": ["scalar", "tuple", "data-only struct"],
-    "dictionaryKey": "int",
-    "priority": "int",
-    "hashSetElement": "int",
-    "nonIntLinearSearch": false
+    "arrayMaxRank": 32
   }
 }

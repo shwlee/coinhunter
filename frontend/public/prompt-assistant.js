@@ -8,6 +8,7 @@ export function initializePromptAssistant({
   priorities,
   emptyAlgorithm,
   language = () => 'javascript',
+  onContractChange = () => {},
 }) {
   const $ = (id) => document.getElementById(id);
   let contract = null,
@@ -129,13 +130,11 @@ export function initializePromptAssistant({
       ? `${algorithmLanguage(current.language).name} · ${current.conversationMode === 'new' ? '새 대화' : '후속 요청'} · ${current.includesFullRules ? '전체 규약' : '규약 요약'} · ${current.includesSource ? '현재 코드 포함' : current.intent === 'modify' ? '이전 대화 코드 사용' : '코드 제외'}${current.includesExample ? ' · 기본 골격 포함' : ''} · ${current.length.toLocaleString('ko-KR')}자`
       : '';
     $('prompt-summary').textContent = current
-      ? loading
-        ? `${summary} · 게임 규약을 확인하고 있습니다.`
-        : !contract
-          ? `${summary} · 게임 규약을 확인한 뒤 복사할 수 있습니다.`
-          : fresh
-            ? summary
-            : `${summary} · 입력이 변경되었습니다. 프롬프트를 다시 생성하세요.${problem ? ' ' + problem : ''}`
+      ? !contract
+        ? `${summary} · 게임 규약을 확인한 뒤 복사할 수 있습니다.`
+        : fresh
+          ? summary
+          : `${summary} · 입력이 변경되었습니다. 프롬프트를 다시 생성하세요.${problem ? ' ' + problem : ''}`
       : input
         ? '프롬프트 생성을 누르면 아래에 본문이 표시됩니다.'
         : problem && problem !== '전략 입력을 확인하세요.'
@@ -149,7 +148,7 @@ export function initializePromptAssistant({
     $('prompt-preview-text').select();
     $('prompt-preview-text').setSelectionRange(0, current.text.length);
   }
-  async function loadContract() {
+  async function loadContract({ manual = false } = {}) {
     const selectedLanguage = language();
     const request = ++contractRequest;
     requestedLanguage = selectedLanguage;
@@ -157,7 +156,10 @@ export function initializePromptAssistant({
     // Keep the same-language identity while rechecking rules. Loading already
     // blocks copying; a rules check alone must not masquerade as a code edit.
     if (contract?.language !== selectedLanguage) contract = null;
-    $('prompt-contract-status').textContent = '게임 규약을 준비하고 있습니다…';
+    if (!contract) onContractChange(null, selectedLanguage, 'loading');
+    $('prompt-contract-status').textContent = manual
+      ? '작성 규칙을 확인하고 있습니다…'
+      : '작성 규칙을 불러오고 있습니다…';
     refresh();
     try {
       const loaded = await api(
@@ -169,18 +171,26 @@ export function initializePromptAssistant({
       if (request !== contractRequest || selectedLanguage !== language()) return;
       validatePromptContract(loaded, selectedLanguage);
       const lastContentVersion = contentVersions.get(selectedLanguage);
-      if (lastContentVersion && lastContentVersion !== loaded.contentVersion) {
+      const rulesChanged = lastContentVersion && lastContentVersion !== loaded.contentVersion;
+      if (rulesChanged) {
         setConversationMode('new');
         contextNotice(
           '게임 규약이 변경되어 새 대화 모드로 돌아왔습니다. 프롬프트를 다시 생성해 전체 규약을 전달하세요.',
         );
       }
+      const updateGuidance = contract?.contentVersion !== loaded.contentVersion;
       contract = loaded;
+      if (updateGuidance) onContractChange(loaded, selectedLanguage, 'ready');
       contentVersions.set(selectedLanguage, loaded.contentVersion);
-      $('prompt-contract-status').textContent = '';
+      $('prompt-contract-status').textContent = manual
+        ? rulesChanged
+          ? '작성 규칙이 바뀌었습니다.'
+          : '최신 작성 규칙을 확인했습니다.'
+        : '';
     } catch (error) {
       if (request !== contractRequest || selectedLanguage !== language()) return;
       contract = null;
+      onContractChange(null, selectedLanguage, 'failed');
       $('prompt-contract-status').textContent = `규약을 준비하지 못했습니다. ${error.message}`;
     } finally {
       if (request === contractRequest) {
@@ -253,7 +263,7 @@ export function initializePromptAssistant({
     copyStatus('본문을 선택했습니다. Ctrl+C 또는 기기의 복사 메뉴로 복사하세요.');
   };
   $('retry-prompt-contract').onclick = () => {
-    void loadContract();
+    void loadContract({ manual: true });
   };
   $('prompt-include-source').onchange = refresh;
   $('prompt-purpose').disabled = false;

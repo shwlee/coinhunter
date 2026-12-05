@@ -37,7 +37,7 @@ public sealed class CSharpCandidate : IDisposable
     public Guid InstanceId { get; } = Guid.NewGuid();
     public AnalysisResult Analysis { get; }
     public IReadOnlyList<GuardSite> GuardSites { get; }
-    public const string GuardVersion = "c2-poll-bounded-v5";
+    public const string GuardVersion = "c2-poll-syntax-v7";
     public string RuntimeGuardVersion=>CSharpProfiles.Guard(Analysis.Profile);
     internal CSharpCallResourcePolicy? ResourcePolicy { get; set; }
     internal Action<long, BudgetScope>? CallStarted { get; set; }
@@ -51,7 +51,13 @@ public sealed class CSharpCandidate : IDisposable
         Analysis=image.Analysis;GuardSites=image.GuardSites.Select(s=>new GuardSite(s.Kind,s.Line,s.Column)).ToArray();
         if(CSharpProfiles.Resettable(Analysis.Profile))ResourcePolicy=CSharpCallResourcePolicy.Foundations;
         context = new AssemblyLoadContext("candidate-" + InstanceId, isCollectible: true);
-        try { using var bytes=new MemoryStream(image.Dll,writable:false);type = context.LoadFromStream(bytes).GetType("Player", throwOnError: true)!; }
+        try
+        {
+            using var bytes = new MemoryStream(image.Dll, writable: false);
+            type = context.LoadFromStream(bytes).GetTypes().Single(candidate =>
+                candidate is { IsClass: true, IsPublic: true, IsGenericType: false } && candidate.Name == "Player" &&
+                !typeof(Delegate).IsAssignableFrom(candidate));
+        }
         catch { context.Unload(); throw; }
     }
     public static CSharpCandidate LoadPrepared(CSharpArtifactManifest manifest,byte[] dll,string expectedProfile=CSharpProfiles.Restricted)
@@ -125,9 +131,10 @@ public sealed class CSharpCandidate : IDisposable
     {
         if (constructed) throw new InvalidOperationException("Already constructed.");
         player = Activator.CreateInstance(type!);
-        initialize=type!.GetMethod("Initialize")!.CreateDelegate<Action<int,int,int>>(player);
-        getName=type.GetMethod("GetName")!.CreateDelegate<Func<string>>(player);
-        moveNext=type.GetMethod("MoveNext")!.CreateDelegate<Func<int[],int,int[],int>>(player);
+        const BindingFlags entryMethods = BindingFlags.Instance | BindingFlags.Public | BindingFlags.DeclaredOnly;
+        initialize=type!.GetMethod("Initialize", entryMethods)!.CreateDelegate<Action<int,int,int>>(player);
+        getName=type.GetMethod("GetName", entryMethods)!.CreateDelegate<Func<string>>(player);
+        moveNext=type.GetMethod("MoveNext", entryMethods)!.CreateDelegate<Func<int[],int,int[],int>>(player);
         constructed = true; return null;
     }, TimeSpan.FromMilliseconds(500), preparation: true);
     public CandidateCall Initialize(int number, int columns, int rows) => Call(() =>

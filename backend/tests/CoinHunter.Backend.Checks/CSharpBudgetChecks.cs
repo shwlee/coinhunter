@@ -135,7 +135,7 @@ internal static class CSharpBudgetChecks
             Assert(sample.Construct().Status == "ok" && sample.Initialize(0,3,3).Status == "ok", "BFS lifecycle failed.");
             Assert((int?)sample.MoveNext([0,0,0,0,0,10,0,0,0], 4, [-1,-1,-1,-1]).Value == 2, "BFS changed direction mapping.");
         }
-        foreach (var rejected in new[] { Source("try{return 0;}catch{return -1;}"), Source("return 0;", "int P{get{return P;}}"), Source("return A();", "int A()=>A();"), Source("using(var s=new System.IO.MemoryStream()){}return 0;"), Source("return CoinHunter.CSharp.Analysis.BudgetGuard.GetHashCode();"), Source("var q=new System.Collections.Generic.List<int>();q.Sort();return 0;") })
+        foreach (var rejected in new[] { Source("try{return 0;}catch{return -1;}"), Source("return A();", "int A()=>A();"), Source("using(var s=new System.IO.MemoryStream()){}return 0;"), Source("return CoinHunter.CSharp.Analysis.BudgetGuard.GetHashCode();") })
         { try { using var candidate=CSharpCandidate.Prepare(rejected); throw new Exception("Unsafe source compiled."); } catch(ArgumentException) { checks++; } }
         checks+=CSharpBuiltinPolicyChecks.Run();
         checks+=CSharpAllocationCoverageChecks.Run();

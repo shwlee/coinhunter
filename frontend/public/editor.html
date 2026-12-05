@@ -245,22 +245,9 @@
                 </div>
                 <details id="language-rules" hidden>
                   <summary>C# 작성 규약</summary>
+                  <p id="csharp-rules-status" role="status" hidden></p>
                   <p>
-                    기본 타입 int·long·double·bool·char·string, 기본 값 tuple(최대 7요소), 필드만
-                    가진 단순 struct(최대 32필드), 최대 4차원 배열과 중첩 8단계 가변 배열을
-                    지원합니다. List·Queue의 값, Dictionary의 값과 PriorityQueue의 요소에도 사용할
-                    수 있습니다. HashSet 요소·Dictionary 키·우선순위는 int입니다. 컬렉션은 승인된
-                    메서드만 허용하며 비-int 값의 Contains·IndexOf·Remove, LINQ·Sort·사용자
-                    comparer는 지원하지 않습니다.
-                  </p>
-                  <p>
-                    Math는 Abs·Min·Max·Clamp·Sqrt·Pow·Floor·Ceiling의 승인된 overload를 지원합니다.
-                    단일 배열은 최대 1,048,576요소, 컬렉션 Count/요청 용량은 65,536, 문자열은
-                    65,536자로 제한됩니다. 현재 C# 베타 이동 호출에는 누적 관리 할당 32MiB 한도도
-                    적용됩니다.
-                  </p>
-                  <p>
-                    전역 public class Player 하나에 Initialize(int,int,int), GetName(),
+                    public class Player 하나에 Initialize(int,int,int), GetName(),
                     MoveNext(int[],int,int[])를 public 인스턴스 메서드로 작성하세요. 반환 방향은
                     0=왼쪽, 1=위, 2=오른쪽, 3=아래, -1=제자리입니다.
                   </p>
@@ -270,18 +257,16 @@
                     items는 신발·망치·x2·랜덤점프 순서의 위치 int[4]이며 없으면 -1입니다.
                     Debug.Print(값)으로 출력합니다.
                   </p>
-                  <p>
-                    단일 파일·동기 코드와 승인된 기본 API만 사용하세요. 외부 라이브러리, 사용자
-                    static 선언, 재귀, goto, try/catch/finally, 비동기·스레드·Task, sleep,
-                    파일·네트워크·리플렉션을 허용하지 않습니다. 단순 struct의 생성자·속성·메서드·
-                    필드 초기화와 추가 클래스·상속·LINQ·lambda도 지원하지 않습니다. __ch_ 접두어
-                    식별자와 타입 이름 System·CoinHunter·Debug는 실행기 예약 이름입니다.
+                  <h3>사용 제한(금지)</h3>
+                  <p id="csharp-restrictions-notice">
+                    아래의 금지 기능을 사용하면 코드 검사를 통과할 수 없습니다. 검사 결과에서 오류
+                    이유와 확인할 코드 위치를 볼 수 있습니다.
                   </p>
-                  <p>
-                    각 호출의 알고리즘 제한은 500ms이며 timeout은 해당 턴의 제자리 패널티입니다.
-                    승인 API도 크기/연산 한도가 있습니다. 검사는 모든 입력의 종료를 증명하지
-                    않습니다. 작성 도우미의 프롬프트에는 이 언어의 규약이 함께 포함됩니다.
-                  </p>
+                  <ul id="csharp-restrictions"></ul>
+                  <details>
+                    <summary>전체 게임 규약 보기</summary>
+                    <pre id="csharp-full-rules"></pre>
+                  </details>
                 </details>
                 <textarea
                   id="code"
@@ -379,15 +364,15 @@
                       />현재 코드 포함</label
                     >
                     <p id="prompt-source-help" class="prompt-copy-help"></p>
-                    <p id="prompt-contract-status" role="status">게임 규약을 준비하고 있습니다…</p>
+                    <p id="prompt-contract-status" role="status">작성 규칙을 불러오고 있습니다…</p>
                     <button
                       id="retry-prompt-contract"
                       type="button"
-                      aria-label="게임 규약 다시 확인"
-                      title="게임 규약의 변경 여부를 다시 확인합니다."
+                      aria-describedby="prompt-contract-status"
+                      title="프롬프트에 넣을 작성 규칙을 서버에서 다시 불러옵니다."
                       hidden
                     >
-                      규약 확인
+                      작성 규칙 새로고침
                     </button>
                     <p id="prompt-summary" role="status">
                       전략을 선택하거나 추가 요청을 입력하세요.

@@ -319,7 +319,7 @@ function refreshLanguageUi() {
   $('language-status').hidden = !reason && documentLanguage !== 'csharp';
   $('language-status').textContent =
     reason ||
-    'C# 베타 · 승인된 API만 지원합니다. 작성 도우미에서 C# 규약을 포함한 프롬프트를 생성할 수 있습니다.';
+    'C# 베타 · 사용 제한과 실행 한도를 작성 규약에서 확인하세요. 제한 위반은 승인 검사 실패 또는 게임 실행 오류로 처리됩니다.';
   $('code-language-label').textContent = `${language.name} · 단일 파일`;
   $('code').setAttribute('aria-label', `${language.name} 알고리즘 코드`);
   $('import').accept = ALGORITHM_LANGUAGES.filter(
@@ -334,6 +334,32 @@ function refreshLanguageUi() {
   $('language-rules-button').hidden = documentLanguage !== 'csharp';
   $('language-rules').hidden = true;
   queueEditorRefresh();
+}
+function renderCSharpGuidance(contract, language, status) {
+  if (language !== 'csharp' || documentLanguage !== 'csharp') return;
+  const guide = contract?.usageGuidance;
+  const rulesStatus = $('csharp-rules-status');
+  rulesStatus.hidden = status === 'ready';
+  rulesStatus.textContent =
+    status === 'ready'
+      ? ''
+      : status === 'failed'
+        ? '작성 규약을 불러오지 못했습니다. 작성 도우미에서 규약을 새로고침하세요.'
+        : '작성 규약을 불러오고 있습니다…';
+  $('csharp-restrictions-notice').textContent =
+    guide?.notice ||
+    '아래의 금지 기능을 사용하면 코드 검사를 통과할 수 없습니다. 검사 결과에서 오류 이유와 확인할 코드 위치를 볼 수 있습니다.';
+  for (const [id, entries] of [['csharp-restrictions', guide?.restrictions]]) {
+    $(id).replaceChildren(
+      ...(entries || []).map((text) => {
+        const item = document.createElement('li');
+        item.textContent = text;
+        return item;
+      }),
+    );
+  }
+  $('csharp-full-rules').textContent = contract?.promptContext.fullRules || '';
+  $('language-rules').dataset.profile = contract?.limits.profile || '';
 }
 $('algorithm-language').onchange = run(async () => {
   const selected = $('algorithm-language').value;
@@ -968,6 +994,7 @@ try {
       source: () => $('code').value,
       priorities: () => [...priorityIds],
       language: () => documentLanguage,
+      onContractChange: renderCSharpGuidance,
       emptyAlgorithm: () => emptyAlgorithmFor(documentLanguage),
     });
     applyAiWidth();

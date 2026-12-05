@@ -1,7 +1,7 @@
 {
   "profile": "csharp-policy-foundations-v1",
-  "guardVersion": "c2-policy-foundations-v1",
-  "analyzerVersion": "c1-9",
+  "guardVersion": "c2-policy-foundations-v3",
+  "analyzerVersion": "c1-11",
   "inspectionVersion": "csharp-inspection-v1",
   "mappingVersion": "csharp-origin-map-v1",
   "artifactSchema": 2,
@@ -25,7 +25,8 @@
     "no reserved __ch_ identifier or System/CoinHunter type shadowing"
   ],
   "candidateCoverage": [
-    "non-inherited, non-generic source helper classes and constructors",
+    "source helper types, generic types, record structs and explicit constructors",
+    "inheritance with source base types and guarded user-defined operators",
     "instance and static fields, normal accessors and automatic properties",
     "synchronous Func/Action callbacks and local functions",
     "goto branches and guarded recursion",
@@ -56,5 +57,8 @@
   "remainingActivationGates": [
     "public profile is separate: csharp-policy-reset-v1",
     "production-resource-and-isolation-acceptance"
-  ]
+  ],
+  "dataShapes": {
+    "arrayMaxRank": 32
+  }
 }

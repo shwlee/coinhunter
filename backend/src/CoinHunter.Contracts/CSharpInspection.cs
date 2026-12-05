@@ -13,9 +13,9 @@ public static class CSharpProfiles
     public static bool Resettable(string profile) => profile is Foundations or Policy;
     public static string Guard(string profile) => profile switch
     {
-        Restricted => "c2-poll-bounded-v5",
-        Foundations => "c2-policy-foundations-v1",
-        Policy => "c2-policy-reset-v1",
+        Restricted => "c2-poll-syntax-v7",
+        Foundations => "c2-policy-foundations-v3",
+        Policy => "c2-policy-reset-v3",
         _ => throw new ArgumentException("Unknown C# compilation profile.")
     };
 }

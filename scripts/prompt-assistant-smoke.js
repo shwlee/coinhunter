@@ -123,7 +123,10 @@ try {
   assert.equal(await page.locator('#copy-prompt').isDisabled(), true);
   failedContract = false;
   await page.locator('#retry-prompt-contract').click();
-  await wait(page, () => document.getElementById('prompt-contract-status').textContent === '');
+  await page
+    .locator('#prompt-contract-status')
+    .filter({ hasText: '최신 작성 규칙을 확인했습니다.' })
+    .waitFor();
   assert.equal(await page.locator('#copy-prompt').isDisabled(), true);
   assert.equal(await page.locator('#prompt-mode-new').isChecked(), true);
   assert.equal(await page.locator('#prompt-purpose').inputValue(), 'generate');

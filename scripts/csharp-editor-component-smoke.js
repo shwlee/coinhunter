@@ -17,6 +17,7 @@ let csharpEnabled = false,
   storedLanguage = null;
 let heldCSharpContract = null,
   csharpContractRequested = null;
+let csharpContractKey = 'csharp';
 const mock = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, 'http://127.0.0.1');
@@ -38,7 +39,7 @@ const mock = http.createServer(async (req, res) => {
       if (url.searchParams.get('language') === 'csharp') {
         csharpContractRequested?.();
         if (heldCSharpContract) await heldCSharpContract;
-        return json(content.contracts.csharp);
+        return json(content.contracts[csharpContractKey]);
       }
       return json(content.contract);
     }
@@ -186,6 +187,53 @@ try {
   assert.match(csharpPrompt, /public int MoveNext\(int\[\] map, int myPosition, int\[\] items\)/);
   assert.match(csharpPrompt, /32MiB/);
   assert.equal(csharpPrompt.includes('```javascript'), false);
+  await page.click('#language-rules-button');
+  assert.match(
+    await page.locator('#csharp-restrictions-notice').textContent(),
+    /코드 검사를 통과할 수 없습니다.*오류 이유/,
+  );
+  assert.doesNotMatch(
+    await page.locator('#language-rules').textContent(),
+    /csharp-restricted-c1-v5|csharp-policy-reset-v1|실행 프로필|전역 public class Player/,
+  );
+  assert.equal(await page.locator('#csharp-recommendations').count(), 0);
+  assert.match(
+    await page.locator('#csharp-restrictions').textContent(),
+    /500ms.*32MiB.*1,048,576.*65,536/,
+  );
+  assert.match(
+    await page.locator('#csharp-restrictions').textContent(),
+    /static 필드나 속성.*재귀/,
+  );
+  csharpContractKey = 'csharpPolicy';
+  const rulesBeforeRefresh = await page.locator('#csharp-restrictions').textContent();
+  const followUpPosition = () =>
+    page.locator('#prompt-conversation-mode').evaluate((element) => element.offsetTop);
+  let releaseRulesRefresh;
+  heldCSharpContract = new Promise((resolve) => (releaseRulesRefresh = resolve));
+  const beforeRefresh = await followUpPosition();
+  await page.click('#retry-prompt-contract');
+  try {
+    assert.equal(await page.locator('#retry-prompt-contract').isDisabled(), true);
+    assert.equal(await page.locator('#csharp-restrictions').textContent(), rulesBeforeRefresh);
+    assert.equal(await followUpPosition(), beforeRefresh);
+  } finally {
+    releaseRulesRefresh();
+    heldCSharpContract = null;
+  }
+  await page.locator('#language-rules[data-profile="csharp-policy-reset-v1"]').waitFor();
+  assert.match(
+    await page.locator('#prompt-contract-status').textContent(),
+    /작성 규칙이 바뀌었습니다/,
+  );
+  assert.equal(
+    (await page.locator('#csharp-restrictions').textContent()).includes('static 필드나 속성'),
+    false,
+  );
+  csharpContractKey = 'csharp';
+  await page.click('#retry-prompt-contract');
+  await page.locator('#language-rules[data-profile="csharp-restricted-c1-v5"]').waitFor();
+  await page.click('#language-rules-button');
   await page.setViewportSize({ width: 390, height: 844 });
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   await page.setViewportSize({ width: 1440, height: 1000 });
@@ -370,6 +418,7 @@ try {
           'older import cannot overwrite latest file selection',
           'in-flight import preserves concurrent code edit',
           'late C# contract cannot overwrite newer JavaScript document rules',
+          'essential restrictions without collection catalogues or recommendations',
         ],
         errors,
       },
@@ -378,7 +427,7 @@ try {
     ),
   );
   console.log(
-    'C# editor component smoke: 15 scenarios passed; test doubles only, actual game and final acceptance not run.',
+    'C# editor component smoke: 16 scenarios passed; test doubles only, actual game and final acceptance not run.',
   );
 } finally {
   await browser?.close();

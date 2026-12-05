@@ -70,7 +70,7 @@ internal static class CSharpPolicyFoundationChecks
         Assert(report.CanPrepare&&!report.ExecutionAllowed&&report.Admission=="requires-reset-support"&&report.SampleExecution=="not-run","candidate preparation never grants execution");
         var syntax=PlayerAnalyzer.Analyze("public class {",profile:Profile).Inspection;
         Assert(syntax.Compilation=="failed"&&!syntax.CanPrepare,"syntax failure distinct from untested samples");
-        var unsupported=PlayerAnalyzer.Analyze(Source("return 3;","public object value;"),profile:Profile).Inspection;
+        var unsupported=PlayerAnalyzer.Analyze(Source("return 3;","public System.Type value;"),profile:Profile).Inspection;
         Assert(!unsupported.CanPrepare&&unsupported.Diagnostics.Any(d=>d.Category=="unsupported"),"unsupported remains blocked");
         foreach(var banned in new[]{Source("System.Threading.Thread.Sleep(1);return 3;"),Source("return System.Environment.ProcessorCount;"),Source("return 3;","~Player(){}"),Source("return 3;","int __ch_state;"),Source("return 3;",helpers:"class System {}"),Source("return 3;",helpers:"class CoinHunter {}"),Source("return 3;",helpers:"public struct System {public int X;}"),Source("return 3;",helpers:"public struct CoinHunter {public int X;}")})
         {var result=PlayerAnalyzer.Analyze(banned,profile:Profile);Assert(!result.StaticPassed&&result.Diagnostics.Any(d=>d.Category=="essential"),"essential restriction "+checks.Count);}
