@@ -2,8 +2,8 @@ import {
   buildStrategyRequest,
   MAX_STRATEGY_PROMPT_CHARACTERS,
   MAX_STRATEGY_PRIORITIES,
-} from '../../shared/algorithm-strategy.js';
-import { STRATEGY_TEMPLATES, PRIORITY_WEIGHTS } from '../../shared/strategy-templates.js';
+} from './shared/algorithm-strategy.js';
+import { STRATEGY_TEMPLATES, PRIORITY_WEIGHTS } from './shared/strategy-templates.js';
 import { algorithmLanguage } from './algorithm-languages.js';
 
 export function hasPromptSource(source, emptyAlgorithm) {

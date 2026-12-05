@@ -19,7 +19,7 @@ internal static class BusinessChecks
         var directory = Path.Combine(root, "artifacts", "backend-checks-" + Guid.NewGuid()); Directory.CreateDirectory(directory);
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
-            ["Backend:RepositoryRoot"] = root,
+            ["Backend:Root"] = root,
             ["Backend:DataRoot"] = Path.Combine(directory, "operations"),
             ["Backend:ExchangeRoot"] = Path.Combine(directory, "exchange"),
             ["Backend:ExecutionRoot"] = Path.Combine(directory, "execution"),
@@ -155,7 +155,7 @@ internal static class BusinessChecks
                 var importedRoot = Path.Combine(directory, "imported");
                 var importConfig = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
                 {
-                    ["Backend:RepositoryRoot"] = root,
+                    ["Backend:Root"] = root,
                     ["Backend:DataRoot"] = importedRoot,
                     ["Backend:ExchangeRoot"] = Path.Combine(directory, "import-exchange"),
                     ["Backend:ExecutionRoot"] = Path.Combine(directory, "import-execution")

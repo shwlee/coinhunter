@@ -19,7 +19,7 @@ internal static class CSharpManagerChecks
         var testOutput=Path.GetDirectoryName(typeof(CSharpManagerChecks).Assembly.Location)!;
         var buildBin=Directory.GetParent(Directory.GetParent(testOutput)!.FullName)!.FullName;
         var hostAssembly=Path.Combine(buildBin,"CoinHunter.CSharp.Host/debug/CoinHunter.CSharp.Host.dll");
-        if(!File.Exists(hostAssembly))hostAssembly=Path.Combine(root,"backend/src/CoinHunter.CSharp.Host/bin/Debug/net10.0/CoinHunter.CSharp.Host.dll");
+        if(!File.Exists(hostAssembly))hostAssembly=Path.Combine(root,"src/CoinHunter.CSharp.Host/bin/Debug/net10.0/CoinHunter.CSharp.Host.dll");
         var policy=new CSharpWatchdogs(TimeSpan.FromSeconds(15),TimeSpan.FromSeconds(1),TimeSpan.FromMilliseconds(900),TimeSpan.FromMilliseconds(50),TimeSpan.FromMilliseconds(500),TimeSpan.FromMilliseconds(700),TimeSpan.FromSeconds(5));
         var launch=new CSharpHostLaunch(hostAssembly,source,Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(code))).ToLowerInvariant(),0,20,16,
             new ResourceProfile("managed-csharp-test",768L*1024*1024,OperatingSystem.IsWindows()?2:128,10000),policy);

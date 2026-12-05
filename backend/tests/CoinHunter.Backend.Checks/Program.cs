@@ -7,7 +7,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Hosting;
 
-if (args.Length < 1) throw new ArgumentException("Repository root is required.");
+if (args.Length < 1) throw new ArgumentException("Backend root is required.");
 var root = Path.GetFullPath(args[0]);
 if(args.Length==2&&args[1]=="csharp-collections"){try{CSharpCollectionChecks.Run();}catch(Exception e){Console.Error.WriteLine(e);Environment.ExitCode=1;}return;}
 if(args.Length==2&&args[1]=="csharp-policy-acceptance"){try{await CSharpPolicyAcceptanceChecks.Run(root);}catch(Exception e){Console.Error.WriteLine(e);Environment.ExitCode=1;}return;}
@@ -58,7 +58,7 @@ if (args.Length == 3 && args[1] == "analyze-csharp")
     return;
 }
 var example = JsonSerializer.Deserialize<EngineEnvelope>(
-    await File.ReadAllTextAsync(Path.Combine(root, "backend/contracts/initialize.example.json")), Protocol.JsonOptions)!;
+    await File.ReadAllTextAsync(Path.Combine(root, "contracts/initialize.example.json")), Protocol.JsonOptions)!;
 if (args.Length == 3 && args[1] == "verify-frame")
 {
     await using var input = File.OpenRead(args[2]);
@@ -99,7 +99,7 @@ async Task RejectFrame(byte[] bytes)
 var request = example.Payload.Deserialize<ExecutionRequest>(Protocol.JsonOptions)!;
 Check("shared protocol manifest agrees with .NET constants", () =>
 {
-    using var manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "backend/contracts/engine-protocol-v1.json")));
+    using var manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "contracts/engine-protocol-v1.json")));
     var spec = manifest.RootElement;
     if (spec.GetProperty("contractVersion").GetInt32() != Protocol.Version ||
         spec.GetProperty("maxFrameBytes").GetInt32() != Protocol.MaxFrameBytes ||
@@ -162,6 +162,19 @@ Check("loopback development settings", () => _ = Settings());
 Check("missing service key", () => Throws<InvalidOperationException>(() => Settings(new() { ["COINHUNTER_INTERNAL_KEY"] = null })));
 Check("credential URL rejected", () => Throws<InvalidOperationException>(() => Settings(new() { ["Backend:ExecutionUrl"] = "http://name:secret@127.0.0.1:3102" })));
 Check("non-loopback listener rejected", () => Throws<InvalidOperationException>(() => Settings(new() { ["Backend:ListenUrl"] = "http://0.0.0.0:3101" })));
+Check("private Operations listener requires a trusted FE address", () =>
+{
+    var values = new Dictionary<string, string?>
+    {
+        ["Backend:ListenUrl"] = "http://10.0.0.5:3101", ["Backend:PublicUrl"] = "https://game.example.invalid",
+        ["Backend:AllowRemoteOperations"] = "true"
+    };
+    Throws<InvalidOperationException>(() => Settings(values, Environments.Production));
+    values["Backend:TrustedProxies:0"] = "10.0.0.6";
+    _ = Settings(values, Environments.Production);
+    values["Backend:ExecutionUrl"] = "http://10.0.0.7:3102";
+    Throws<InvalidOperationException>(() => Settings(values, Environments.Production));
+});
 Check("production public HTTP rejected", () => Throws<InvalidOperationException>(() => Settings(environment: Environments.Production)));
 Check("production public HTTPS", () => _ = Settings(new() { ["Backend:PublicUrl"] = "https://game.example.invalid" }, Environments.Production));
 Check("query in public origin rejected", () => Throws<InvalidOperationException>(() => Settings(new() { ["Backend:PublicUrl"] = "http://127.0.0.1:3000/?code=secret" })));

@@ -1,10 +1,10 @@
 import { readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
-import { STRATEGY_TEMPLATES, PRIORITY_WEIGHTS } from '../../../../shared/strategy-templates.js';
+import { STRATEGY_TEMPLATES, PRIORITY_WEIGHTS } from '../../../shared/strategy-templates.js';
 import {
   MAX_STRATEGY_PROMPT_CHARACTERS,
   MAX_STRATEGY_PRIORITIES,
-} from '../../../../shared/algorithm-strategy.js';
+} from '../../../shared/algorithm-strategy.js';
 import { TURN_LIMIT_MS, ALGORITHM_MEMORY_LIMIT_BYTES } from '../runtime/policy.js';
 
 // Copyable prompts must not inherit the API's JSON response requirement.
@@ -47,10 +47,13 @@ export async function loadAlgorithmContract(
   if (language === 'csharp') return loadCSharpContract(profile);
   if (language !== 'javascript') throw new Error('지원하지 않는 알고리즘 언어입니다.');
   const [api, rules, example, authoringRules, starterSource] = await Promise.all([
-    readFile(new URL('../../../../docs/algorithm-api.md', import.meta.url), 'utf8'),
-    readFile(new URL('../../../../docs/game-rules.md', import.meta.url), 'utf8'),
+    readFile(new URL('../../../contracts/rules/algorithm-api.md', import.meta.url), 'utf8'),
+    readFile(new URL('../../../contracts/rules/game-rules.md', import.meta.url), 'utf8'),
     readFile(new URL('../../examples/nearest-coin.js', import.meta.url), 'utf8'),
-    readFile(new URL('../../../../docs/algorithm-authoring-rules.md', import.meta.url), 'utf8'),
+    readFile(
+      new URL('../../../contracts/rules/algorithm-authoring-rules.md', import.meta.url),
+      'utf8',
+    ),
     readFile(new URL('../../examples/player-skeleton.js', import.meta.url), 'utf8'),
   ]);
   const contract = {
@@ -89,7 +92,7 @@ async function loadCSharpContract(profileId) {
   const policy = profileId === 'csharp-policy-reset-v1';
   const [rules, starter, profileText] = await Promise.all([
     readFile(
-      new URL('../../../../docs/algorithm-authoring-rules-csharp.md', import.meta.url),
+      new URL('../../../contracts/rules/algorithm-authoring-rules-csharp.md', import.meta.url),
       'utf8',
     ),
     readFile(new URL('../../../samples/csharp/player-skeleton.cs', import.meta.url), 'utf8'),

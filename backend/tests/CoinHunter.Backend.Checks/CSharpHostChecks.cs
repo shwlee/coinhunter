@@ -72,7 +72,7 @@ internal static class CSharpHostChecks
         var testOutput=Path.GetDirectoryName(typeof(CSharpHostChecks).Assembly.Location)!;
         var buildBin=Directory.GetParent(Directory.GetParent(testOutput)!.FullName)!.FullName;
         var hostAssembly=Path.Combine(buildBin,"CoinHunter.CSharp.Host","debug","CoinHunter.CSharp.Host.dll");
-        if(!File.Exists(hostAssembly))hostAssembly=Path.Combine(root,"backend/src/CoinHunter.CSharp.Host/bin/Debug/net10.0/CoinHunter.CSharp.Host.dll");
+        if(!File.Exists(hostAssembly))hostAssembly=Path.Combine(root,"src/CoinHunter.CSharp.Host/bin/Debug/net10.0/CoinHunter.CSharp.Host.dll");
         async Task<Host> Start(int stall=0)
         {
             var group=resources.Reserve(new ResourceProfile("c3-host-probe",768L*1024*1024,OperatingSystem.IsWindows()?2:128,10000));

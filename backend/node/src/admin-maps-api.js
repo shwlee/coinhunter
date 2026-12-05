@@ -6,7 +6,7 @@ import {
   validateMapDocument,
 } from './game/maps.js';
 import { fail } from './persistence/errors.js';
-import { parseMapArray } from '../../../shared/map-array.js';
+import { parseMapArray } from '../../shared/map-array.js';
 
 function checkSettings(settings) {
   const allowed = [...Object.keys(MAP_SETTING_LIMITS), 'hurryUpRemovalIntervalMs'];

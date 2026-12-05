@@ -160,7 +160,7 @@ internal static class ResourceChecks
     }
     private static async Task<int> RunLinux(string root)
     {
-        var settings = new ExecutionResourceSettings(new ConfigurationBuilder().AddEnvironmentVariables().AddInMemoryCollection(new Dictionary<string,string?>{["Backend:RepositoryRoot"]=root,["Backend:ExecutionRoot"]=Path.Combine(root,"artifacts","linux-resource-"+Guid.NewGuid().ToString("N"))}).Build());
+        var settings = new ExecutionResourceSettings(new ConfigurationBuilder().AddEnvironmentVariables().AddInMemoryCollection(new Dictionary<string,string?>{["Backend:Root"]=root,["Backend:ExecutionRoot"]=Path.Combine(root,"artifacts","linux-resource-"+Guid.NewGuid().ToString("N"))}).Build());
         var manager = new ExecutionResources(settings);
         async Task<(string? Line, ResourceObservation Observation)> Probe(string mode, ResourceProfile profile)
         {

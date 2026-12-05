@@ -130,7 +130,7 @@ internal static class CSharpBudgetChecks
             // Record bounded observed retention, not a general leak-freedom proof.
             Retained = delta;
         }
-        using (var sample = CSharpCandidate.Prepare(File.ReadAllText(Path.Combine(root, "backend/examples/csharp/nearest-coin.cs"))))
+        using (var sample = CSharpCandidate.Prepare(File.ReadAllText(Path.Combine(root, "examples/csharp/nearest-coin.cs"))))
         {
             Assert(sample.Construct().Status == "ok" && sample.Initialize(0,3,3).Status == "ok", "BFS lifecycle failed.");
             Assert((int?)sample.MoveNext([0,0,0,0,0,10,0,0,0], 4, [-1,-1,-1,-1]).Value == 2, "BFS changed direction mapping.");

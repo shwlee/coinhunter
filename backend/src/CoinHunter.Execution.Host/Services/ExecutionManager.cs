@@ -209,8 +209,8 @@ public sealed class ExecutionManager : IHostedService, IDisposable
     }
     private ProcessStartInfo StartInfo(string entry, string sourceDirectory)
     {
-        var info = new ProcessStartInfo(settings.NodeExecutable) { WorkingDirectory = settings.RepositoryRoot, UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
-        info.ArgumentList.Add(Path.Combine(settings.RepositoryRoot, "backend/node/src/execution", entry));
+        var info = new ProcessStartInfo(settings.NodeExecutable) { WorkingDirectory = settings.BackendRoot, UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
+        info.ArgumentList.Add(Path.Combine(settings.BackendRoot, "node/src/execution", entry));
         // Algorithms must never inherit OAuth/internal keys from their parent host.
         var allowed = new HashSet<string>(["PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "COMSPEC"], StringComparer.OrdinalIgnoreCase);
         foreach (var key in info.Environment.Keys.ToArray()) if (!allowed.Contains(key)) info.Environment.Remove(key);

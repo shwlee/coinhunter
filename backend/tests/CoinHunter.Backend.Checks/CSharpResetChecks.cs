@@ -19,7 +19,7 @@ internal static class CSharpResetChecks
         var tests=Path.GetDirectoryName(typeof(CSharpResetChecks).Assembly.Location)!;var bin=Directory.GetParent(Directory.GetParent(tests)!.FullName)!.FullName;
         var host=Path.Combine(bin,"CoinHunter.CSharp.Host/debug/CoinHunter.CSharp.Host.dll");
         var config=new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string,string?>{
-            ["Backend:RepositoryRoot"]=root,["Backend:DataRoot"]=Path.Combine(dir,"operations"),["Backend:ExchangeRoot"]=Path.Combine(dir,"exchange"),["Backend:ExecutionRoot"]=Path.Combine(dir,"execution"),
+            ["Backend:Root"]=root,["Backend:DataRoot"]=Path.Combine(dir,"operations"),["Backend:ExchangeRoot"]=Path.Combine(dir,"exchange"),["Backend:ExecutionRoot"]=Path.Combine(dir,"execution"),
             ["Backend:CSharpValidation:Enabled"]="true",["Backend:CSharpValidation:HostAssembly"]=host,["Backend:CSharpResetCandidate:Enabled"]="true"
         }).Build();
         var settings=new StorageSettings(config);var content=new GameContent(settings);var limits=new ExecutionResourceSettings(config);var resources=new ExecutionResources(limits);
@@ -125,7 +125,7 @@ internal static class CSharpResetChecks
                     {ParentResources=rootScope,CompilationProfile=CSharpProfiles.Foundations,ResetCandidate=true,ProbeStall=scenario=="watchdog"?0:scenario=="preparation"?-5:-6};
                 var pinned=await store.AcquireAsync(owner,prepared.Key!);var actor=new CSharpResetPlayer(driverGame,participant,pinned,store,hosts,launch,policy);
                 using var node=new Process{StartInfo=new ProcessStartInfo("node"){UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true}};
-                node.StartInfo.ArgumentList.Add(Path.Combine(root,"backend/tests/node/csharp-reset-client.js"));CSharpHostSession.RestrictEnvironment(node.StartInfo);
+                node.StartInfo.ArgumentList.Add(Path.Combine(root,"tests/node/csharp-reset-client.js"));CSharpHostSession.RestrictEnvironment(node.StartInfo);
                 node.Start();rootScope.Assign(node);var output=node.StandardOutput.ReadToEndAsync();var errors=node.StandardError.ReadToEndAsync();
                 try
                 {

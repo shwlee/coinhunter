@@ -16,7 +16,7 @@ internal static class CSharpPolicyFoundationChecks
         var tests=Path.GetDirectoryName(typeof(CSharpPolicyFoundationChecks).Assembly.Location)!;
         var bin=Directory.GetParent(Directory.GetParent(tests)!.FullName)!.FullName;
         var host=Path.Combine(bin,"CoinHunter.CSharp.Host/debug/CoinHunter.CSharp.Host.dll");
-        return File.Exists(host)?host:Path.Combine(root,"backend/src/CoinHunter.CSharp.Host/bin/Debug/net10.0/CoinHunter.CSharp.Host.dll");
+        return File.Exists(host)?host:Path.Combine(root,"src/CoinHunter.CSharp.Host/bin/Debug/net10.0/CoinHunter.CSharp.Host.dll");
     }
     public static async Task Run(string root)
     {
@@ -48,7 +48,7 @@ internal static class CSharpPolicyFoundationChecks
         if(Console.ReadLine()!="go")throw new Exception("Resource gate closed.");
         var checks=new List<string>();
         void Assert(bool success,string label){if(!success)throw new Exception(label);checks.Add(label);}
-        using(var contract=JsonDocument.Parse(File.ReadAllText(Path.Combine(root,"backend/contracts/csharp-policy-foundations-v1.json"))))
+        using(var contract=JsonDocument.Parse(File.ReadAllText(Path.Combine(root,"contracts/csharp-policy-foundations-v1.json"))))
         {
             var spec=contract.RootElement;var policy=spec.GetProperty("resourcePolicy");
             Assert(spec.GetProperty("profile").GetString()==Profile&&spec.GetProperty("guardVersion").GetString()==CSharpProfiles.Guard(Profile)&&!spec.GetProperty("executionAllowed").GetBoolean()&&policy.GetProperty("softWarningBytes").GetInt64()==CSharpCallResourcePolicy.Foundations.SoftWarningBytes&&policy.GetProperty("hardAllocationBytes").GetInt64()==CSharpCallResourcePolicy.Foundations.HardAllocationBytes&&policy.GetProperty("maximumCallDepth").GetInt32()==CSharpCallResourcePolicy.Foundations.MaximumCallDepth,"versioned policy contract agrees with implementation");
@@ -189,7 +189,7 @@ internal static class CSharpPolicyFoundationChecks
                 Assert(failed.Status=="operation-limit"&&failed.LimitCode=="call-allocation-bytes"&&other.Direction==3,"hard allocation failure does not block another player process");
                 Assert((await failing.StopAsync()).CleanupConfirmed,"terminal memory failure drains process group before release");
             }
-            var fixturePath=Path.Combine(root,"backend/contracts/generated/algorithm-preflight.json");
+            var fixturePath=Path.Combine(root,"contracts/generated/algorithm-preflight.json");
             var ready=await store.PrepareAsync(owner,fastPath,CSharpArtifactKeys.Hash(Encoding.UTF8.GetBytes(fastCode)));
             var samples=await new CSharpArtifactPreflight(store,manager).CheckAsync(launch with{Key=ready.Key!},fixturePath);
             Assert(samples.Status=="passed"&&samples.CheckedCalls==36&&samples.Inspection is{SampleExecution:"passed",ExecutionAllowed:false,Admission:"requires-reset-support"},"36 successful sample calls never activate candidate gameplay");

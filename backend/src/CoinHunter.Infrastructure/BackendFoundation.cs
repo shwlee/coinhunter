@@ -61,6 +61,11 @@ public static class BackendFoundation
             var peer = context.Connection.RemoteIpAddress;
             var trusted = peer is not null && settings.TrustedProxies.Any(address =>
                 address.Equals(peer) || address.MapToIPv6().Equals(peer.MapToIPv6()));
+            if (settings.RequireTrustedProxy && !hasForwarded && !context.Request.Path.StartsWithSegments("/health"))
+            {
+                await Error(context, 403, "Operations requires requests from the frontend proxy.", "proxy_required");
+                return;
+            }
             if (hasForwarded && (!trusted || context.Request.Headers.ContainsKey("Forwarded") ||
                 context.Request.Headers.Keys.Any(key => key.StartsWith("X-Original-", StringComparison.OrdinalIgnoreCase))))
             {

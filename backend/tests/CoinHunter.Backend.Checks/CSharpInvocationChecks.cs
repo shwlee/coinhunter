@@ -55,7 +55,7 @@ internal static class CSharpInvocationChecks
         var dir=Path.Combine(root,"artifacts","csharp-invocation-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(dir);
         var bin=Directory.GetParent(Directory.GetParent(Path.GetDirectoryName(typeof(CSharpInvocationChecks).Assembly.Location)!)!.FullName)!.FullName;
         var configuration=new ConfigurationBuilder().AddEnvironmentVariables().AddInMemoryCollection(new Dictionary<string,string?>{
-            ["Backend:RepositoryRoot"]=root,["Backend:DataRoot"]=Path.Combine(dir,"operations"),["Backend:ExchangeRoot"]=Path.Combine(dir,"exchange"),["Backend:ExecutionRoot"]=Path.Combine(dir,"execution"),
+            ["Backend:Root"]=root,["Backend:DataRoot"]=Path.Combine(dir,"operations"),["Backend:ExchangeRoot"]=Path.Combine(dir,"exchange"),["Backend:ExecutionRoot"]=Path.Combine(dir,"execution"),
             ["Backend:CSharpValidation:Enabled"]="true",["Backend:CSharpGameCandidate:Enabled"]="true",["Backend:CSharpValidation:HostAssembly"]=Path.Combine(bin,"CoinHunter.CSharp.Host/debug/CoinHunter.CSharp.Host.dll"),["Backend:Resources:GameCpuRate"]="10000"
         }).Build();
         var settings=new StorageSettings(configuration);var content=new GameContent(settings);var limits=new ExecutionResourceSettings(configuration);var resources=new ExecutionResources(limits);var manager=new CSharpHostManager(resources);

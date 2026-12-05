@@ -44,9 +44,7 @@ C# 후보의 [부모 관리 모듈](../docs/csharp-parent-manager.md)을 실행 
 
 ## 실행
 
-Windows 로컬 검증: .NET SDK **10.0.401**, Node **18.20.2**. 외부 NuGet 패키지는 없다. 설치된 SDK/shared framework로 빌드한다. 배포 런타임/컨테이너는 후속 검증 대상이다.
-
-실행 관리 서비스는 게임/검사에 OS 강제 자원 제한을 요구한다. Windows는 Job Object를 사용하며, Linux는 관리자가 위임한 cgroup v2 경로를 `Backend__Resources__CgroupRoot`에 설정해야 한다. 설정/권한/OS 기능이 부족하면 시작을 거부한다. [자원 설정·수명·검증·Linux 미검증 범위](../docs/execution-resource-limits.md)를 확인한다. Linux workflow 준비는 구현했지만 현재 Windows 환경에서 실행 검증하지 않았다.
+`backend/`에서 설치하고 빌드한다. Node.js와 .NET SDK 10이 필요하다. Windows는 Job Object, Linux는 위임된 cgroup v2를 실행 자원 제한으로 사용한다. [자원 설정](../docs/execution-resource-limits.md).
 
 ```sh
 npm ci
@@ -54,21 +52,11 @@ npm run build
 npm start
 ```
 
-`npm run build`는 에디터·규약/샘플·.NET 솔루션을 빌드한다. `npm start`는 루트의 무시된 `.env`를 읽은 뒤 기존 빌드 결과로 C# 두 서비스와 정적 웹 중계를 실행한다. restore·빌드·데이터 재생성은 하지 않는다. 빌드 후 바로 실행하는 개발용 명령은 `npm run dev`다. 기본 주소는 `http://127.0.0.1:3000`. Google 모드에서는 명시한 공개 주소가 없으면 `GOOGLE_REDIRECT_URI`의 origin을 사용한다. 내부 키가 없으면 임시 키를 생성해 두 C# 서비스에만 주입하며 출력·저장하지 않는다. 웹 중계·엔진·플레이어에는 전달하지 않는다.
+`npm start`는 `backend/.env`를 읽고 기존 DLL을 사용해 운영 API와 실행 관리를 시작한다. `npm run dev`는 빌드 후 실행하고 `npm test`는 .NET 검사를 수행한다. 브라우저 테스트에는 [독립 실행한 FE](../frontend/README.md)를 연결한다.
 
-```sh
-node scripts/backend.js build
-node scripts/backend.js test
-node scripts/backend.js start
-node scripts/backend.js web
-node scripts/backend.js dev
-```
+`COINHUNTER_BUILD_CONFIGURATION=Debug|Release`와 선택적인 `COINHUNTER_BUILD_ROOT`는 빌드와 시작에 같은 값을 사용한다. 기존 개발 데이터는 `.env.example`의 저장 경로 설정으로 연결할 수 있다. [빌드와 실행](../docs/build-and-run.md).
 
-직접 실행한 `backend.js`는 루트 `.env`를 읽지 않는다. `start`는 기존 DLL로 BE 두 개만, `web`은 에디터 번들을 포함한 기존 산출물로 화면까지 실행한다. `dev`는 BE를 빌드한 뒤 BE 두 개만 실행한다. `test`는 검증을 위해 명시적으로 빌드한다. 환경변수를 직접 주입하거나, 로컬 `.env`가 필요한 전체 실행은 `npm start`/`npm run dev`를 사용한다. Ctrl+C 또는 부모 stdin의 `shutdown`/EOF로 자체 생성한 서비스만 정상 종료한다. 실행 도구는 운영 서비스의 ready를 확인한 뒤 웹 포트를 연다. 관리자/유지보수 명령도 기존 DLL을 사용하므로 먼저 빌드해야 한다.
-
-`COINHUNTER_BUILD_CONFIGURATION=Debug|Release`로 빌드/실행 구성을 선택한다. 기본은 Debug이며 빌드와 시작에 같은 값을 사용한다. 기존 `COINHUNTER_BUILD_ROOT`는 격리된 출력 루트를 선택한다. [전체 안내](../docs/build-and-run.md).
-
-기존 서버는 `npm run start:legacy`로 명시적으로 실행할 수 있다. **구·신 서버를 같은 데이터의 작성자로 실행하지 않는다.** 새 기본 저장 경로는 기존 `data/accounts`, `data/maps`와 다르다. 자동으로 이전하거나 기존 계정을 이메일로 합치지 않는다.
+배포에는 `scripts/`, `node/`, `contracts/`, `shared/`, `samples/`, npm 실행 의존성, 세 서비스의 .NET DLL과 해당 출력 폴더의 파일을 포함한다. BE에서 계정·경기·지도·코드를 관리하며 FE는 자체 패키지에 배포한다.
 
 ## 프로젝트와 저장 경계
 
@@ -84,12 +72,12 @@ node scripts/backend.js dev
 
 | 기본 경로                                       | 보관 내용·작성자                                                   |
 | ----------------------------------------------- | ------------------------------------------------------------------ |
-| `data/backend/operations/accounts/store.json`   | 계정/신원·알고리즘 메타데이터·경기 요약/반영 상태; 운영 API만 작성 |
-| `data/backend/operations/accounts/sources/*.js` | 알고리즘 원문·본인 이전 경기 사본; 불변 파일                       |
-| `data/backend/operations/maps/`                 | 사용자 맵 버전·registry·게시/표시 순서                             |
-| `data/backend/exchange/*.js`                    | 운영 → 실행 영역의 불변 코드 참조; sourceKey/길이/SHA-256 검증     |
-| `data/backend/execution/games/`                 | 실행 요청·게임별 코드 사본·최종 결과/확인 상태                     |
-| `data/backend/execution/journals/`              | 원본 JSONL·partial·완결 결과 receipt                               |
+| `data/operations/accounts/store.json`   | 계정/신원·알고리즘 메타데이터·경기 요약/반영 상태; 운영 API만 작성 |
+| `data/operations/accounts/sources/*.js` | 알고리즘 원문·본인 이전 경기 사본; 불변 파일                       |
+| `data/operations/maps/`                 | 사용자 맵 버전·registry·게시/표시 순서                             |
+| `data/exchange/*.js`                    | 운영 → 실행 영역의 불변 코드 참조; sourceKey/길이/SHA-256 검증     |
+| `data/execution/games/`                 | 실행 요청·게임별 코드 사본·최종 결과/확인 상태                     |
+| `data/execution/journals/`              | 원본 JSONL·partial·완결 결과 receipt                               |
 
 모두 Git에서 제외했다. 기본 샘플 맵과 프롬프트 규약은 빌드 시 기존 JS/문서에서 `contracts/generated/game-content.json`으로 생성한다. 수작업으로 수정하지 않는다. JSON/int[] 전송·대칭 랜덤 생성의 기존 브라우저 기능을 그대로 사용한다.
 
@@ -102,7 +90,7 @@ node scripts/backend.js dev
 | `COINHUNTER_PUBLIC_URL`                                           | 공개 origin. 기본 3000번, Google 모드에서는 callback origin                     |
 | `PORT`                                                            | Google/공개 주소를 별도 지정하지 않았을 때 웹 포트                              |
 | `COINHUNTER_INTERNAL_KEY`                                         | 32~256자 base64url. 두 BE에서 동일; 없으면 실행 도구가 임시 생성                |
-| `Backend__RepositoryRoot`                                         | 저장소 절대 경로. 실행 도구가 설정                                              |
+| `Backend__Root` | BE 패키지 절대 경로. 실행 도구가 설정 |
 | `Backend__DataRoot` / `ExchangeRoot` / `ExecutionRoot`            | 위 세 저장 영역의 절대 경로 변경                                                |
 | `Backend__NodeExecutable`                                         | Node 실행 파일, 기본 `node`                                                     |
 | `Backend__TrustedProxies__0`                                      | 명시한 신뢰 proxy IP. 웹 실행 도구는 운영 API에만 `127.0.0.1` 설정              |
@@ -110,7 +98,7 @@ node scripts/backend.js dev
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI` | Google 모드. callback은 공개 origin의 `/api/auth/google/callback`과 일치해야 함 |
 | `GOOGLE_ALLOWED_DOMAINS`, `GOOGLE_ALLOWED_EMAILS`                 | 검증한 Google hd/이메일 허용 목록. HTTPS 운영에서는 설정 필수                   |
 
-개별 IDE 실행은 `Backend:ListenUrl`, `PublicUrl`, `ExecutionUrl`과 같은 내부 키를 각 프로젝트의 무시된 `appsettings.Local.json` 또는 환경변수로 지정한다. 로컬 JSON은 publish에서 제외한다. launch profile은 Development만 선택하며 키를 담지 않는다. 이 로컬 구현의 내부 수신/연결은 loopback HTTP이며 원격 배치/TLS/키 교체는 실제 배포에서 별도로 검증한다.
+개별 IDE 실행은 각 프로젝트의 무시된 `appsettings.Local.json`이나 환경변수로 설정한다. 다른 호스트에 FE를 배치할 때는 `COINHUNTER_OPERATIONS_URL`을 내부 운영 주소로 정하고 `Backend__AllowRemoteOperations=true`와 `Backend__TrustedProxies__0`에 FE의 실제 송신 IP를 설정한다. 공개 진입점은 HTTPS를 사용하고 실행 관리 주소는 BE의 루프백을 사용한다.
 
 인증 키/Google 토큰/코드 본문/OAuth query를 일반 요청 로그에 남기지 않는다. 세션은 운영 API의 메모리에서 12시간 보관하며 운영 API를 재시작하면 재로그인이 필요하다. Google state·브라우저 쿠키·PKCE·nonce·RSA 서명·issuer/audience/시간을 검증하고 email로 기존 계정에 자동 연결하지 않는다.
 
@@ -127,25 +115,21 @@ node scripts/backend.js dev
 ```sh
 npm run admin:bootstrap -- <관리자 이메일> --provider google
 npm run admin:grant -- <사용자 UUID>
-npm run backend:maintenance -- inspect
-npm run backend:maintenance -- reconcile
-npm run backend:maintenance -- reconcile --apply
+npm run maintenance -- inspect
+npm run maintenance -- reconcile
+npm run maintenance -- reconcile --apply
 ```
 
 Google 관리자는 먼저 Google 로그인해 sub 신원을 등록한 계정이어야 한다. 빈 개발 저장소는 `--provider mock`으로 테스트 관리자를 만들 수 있다. 개인 이메일을 저장소에 넣지 않는다. `admin:*:legacy`는 구 Node 저장소용이다.
 
 `reconcile`은 원문 참조 누락과 미참조 `.js`를 확인한다. `--apply`일 때만 미참조 원문을 삭제한다. 정상 저장에서 이전 원문을 즉시 삭제하지 않아 활성 읽기/사본과 경쟁하지 않으며 오프라인 정리로 회수한다. 실행 저널·완료 경기·exchange의 보유/계정 삭제 정책은 마지막 개인정보 운영 준비에서 확정하며 자동 만료를 약속하지 않는다.
 
-검증 명령:
+BE 검증은 `npm test`로 실행한다. 두 서비스를 함께 검증할 때는 저장소 루트에서 실행한다.
 
 ```sh
-npm run backend:test
-npm run backend:test:browser
-npm run backend:test:motion
-npm run backend:test:load
-npm run engine:scheduling
-node scripts/backend-launcher-smoke.js
-node --test --test-concurrency=1 test
+npm --prefix integration run backend:test
+npm --prefix integration run backend:test:browser
+npm --prefix integration run test:split
 ```
 
 브라우저/부하 검사는 먼저 `backend:build`와 에디터 빌드가 필요하다. 테스트는 합성 계정·임시 디렉터리·임시 포트만 사용한다. 실제 Google 인증·사내 배포·DB 전환·컨테이너·개인정보 운영 준비는 [남은 작업](../docs/remaining-work.md)으로 구분한다.

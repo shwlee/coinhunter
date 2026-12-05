@@ -57,7 +57,7 @@ public sealed class CSharpValidationService(StorageSettings settings, GameConten
                 {ParentResources=gameScope,CompilationProfile=reset.CompilationProfile,ResetCandidate=true};
             // Warning-based admission belongs to stage 6. Stage 5 internal
             // games still require the finite fixtures to pass before starting.
-            var preflight=await new CSharpArtifactPreflight(store,manager).CheckAsync(resetLaunch with{ResetCandidate=false},Path.Combine(settings.RepositoryRoot,"backend/contracts/generated/algorithm-preflight.json"),token);
+            var preflight=await new CSharpArtifactPreflight(store,manager).CheckAsync(resetLaunch with{ResetCandidate=false},Path.Combine(settings.BackendRoot,"contracts/generated/algorithm-preflight.json"),token);
             if(reset.CompilationProfile==CSharpProfiles.Policy?!preflight.ExecutionAllowed:preflight.Status!="passed")throw new ServiceFault(400,"C# 사전 실행 검사에서 실행 준비를 확인하지 못했습니다.");
             var pinned=await store.AcquireAsync(game.Scope.SubjectId,prepared.Key!,token);
             try{return new CSharpResetPlayer(game,player,pinned,store,manager,resetLaunch,reset);}catch{pinned.Dispose();throw;}
@@ -122,7 +122,7 @@ public sealed class CSharpValidationService(StorageSettings settings, GameConten
             }
             var watchdogs = runtime.Watchdogs;
             var launch = new CSharpPreparedLaunch(host!, scope.SubjectId, prepared.Key!, 0, 1, 1, profile!, watchdogs){CompilationProfile=policy?CSharpProfiles.Policy:CSharpProfiles.Restricted};
-            var result = await new CSharpArtifactPreflight(store, manager).CheckAsync(launch, Path.Combine(settings.RepositoryRoot, "backend/contracts/generated/algorithm-preflight.json"), deadline.Token);
+            var result = await new CSharpArtifactPreflight(store, manager).CheckAsync(launch, Path.Combine(settings.BackendRoot, "contracts/generated/algorithm-preflight.json"), deadline.Token);
             if (result.FixtureHash != content.PreflightHash) throw new InvalidDataException("Preflight fixture changed during service lifetime.");
             await reports!.WriteAsync(result, deadline.Token);
             var response = new JsonObject

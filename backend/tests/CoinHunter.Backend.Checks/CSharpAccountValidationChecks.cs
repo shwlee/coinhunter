@@ -23,10 +23,10 @@ internal static class CSharpAccountValidationChecks
         async Task Fault(Func<Task> action, int status) { try { await action(); } catch (ServiceFault e) when (e.Status == status) { checks++; return; } throw new Exception("Expected status " + status); }
         var dir = Path.Combine(root, "artifacts", "c4c-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(dir);
         var output = Path.GetDirectoryName(typeof(CSharpAccountValidationChecks).Assembly.Location)!; var bin = Directory.GetParent(Directory.GetParent(output)!.FullName)!.FullName;
-        var host = Path.Combine(bin, "CoinHunter.CSharp.Host/debug/CoinHunter.CSharp.Host.dll"); if (!File.Exists(host)) host = Path.Combine(root, "backend/src/CoinHunter.CSharp.Host/bin/Debug/net10.0/CoinHunter.CSharp.Host.dll");
+        var host = Path.Combine(bin, "CoinHunter.CSharp.Host/debug/CoinHunter.CSharp.Host.dll"); if (!File.Exists(host)) host = Path.Combine(root, "src/CoinHunter.CSharp.Host/bin/Debug/net10.0/CoinHunter.CSharp.Host.dll");
         var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
-            ["Backend:RepositoryRoot"] = root,
+            ["Backend:Root"] = root,
             ["Backend:DataRoot"] = Path.Combine(dir, "operations"),
             ["Backend:ExchangeRoot"] = Path.Combine(dir, "exchange"),
             ["Backend:ExecutionRoot"] = Path.Combine(dir, "execution"),
@@ -70,7 +70,7 @@ internal static class CSharpAccountValidationChecks
         }
         try
         {
-            var good = await Save(await File.ReadAllTextAsync(Path.Combine(root, "backend/examples/csharp/nearest-coin.cs")), "bfs");
+            var good = await Save(await File.ReadAllTextAsync(Path.Combine(root, "examples/csharp/nearest-coin.cs")), "bfs");
             await Queue(good.Item, good.Source.SourceKey); var saved = await Wait(good.Item); var receipt = saved["validation"]!;
             Assert(receipt.Text("state") == "passed" && !receipt.Bool("executionAllowed"), "Real C# report not applied as candidate-only pass.");
             Assert(receipt["artifact"]?.Text("sourceHash") == good.Source.Sha256 && receipt["artifact"]?.Text("fixtureHash") == content.PreflightHash, "Artifact/source/fixture identity missing.");
@@ -184,7 +184,7 @@ internal static class CSharpAccountValidationChecks
             ["Backend__ListenUrl"] = url,
             ["Backend__ExecutionUrl"] = url,
             ["Backend__PublicUrl"] = "http://127.0.0.1:3000",
-            ["Backend__RepositoryRoot"] = root,
+            ["Backend__Root"] = root,
             ["Backend__DataRoot"] = Path.Combine(data, "operations"),
             ["Backend__ExchangeRoot"] = exchange.Root,
             ["Backend__ExecutionRoot"] = Path.Combine(data, "execution"),

@@ -12,7 +12,7 @@ internal static class CSharpSettlementPolicyChecks
     {
         int checks=0;void Assert(bool value,string message){if(!value)throw new Exception(message);checks++;}
         var dir=Path.Combine(root,"artifacts","late-fatal-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(dir);
-        var config=new ConfigurationBuilder().AddEnvironmentVariables().AddInMemoryCollection(new Dictionary<string,string?>{["Backend:RepositoryRoot"]=root,["Backend:ExecutionRoot"]=dir}).Build();
+        var config=new ConfigurationBuilder().AddEnvironmentVariables().AddInMemoryCollection(new Dictionary<string,string?>{["Backend:Root"]=root,["Backend:ExecutionRoot"]=dir}).Build();
         var resources=new ExecutionResources(new ExecutionResourceSettings(config));var manager=new CSharpHostManager(resources);await manager.StartAsync(default);
         var bin=Directory.GetParent(Directory.GetParent(Path.GetDirectoryName(typeof(CSharpSettlementPolicyChecks).Assembly.Location)!)!.FullName)!.FullName;
         string source="public class Player{public void Initialize(int n,int c,int r){}public string GetName(){return \"late-fatal\";}public int MoveNext(int[] map,int p,int[] items){return -1;}}";

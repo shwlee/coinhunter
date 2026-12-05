@@ -9,6 +9,7 @@ data/accounts/
 data/ai/
 data/algorithm-sources/
 data/backend/
+backend/data/
 frontend/public/generated/
 backend/**/bin/
 backend/**/obj/

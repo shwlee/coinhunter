@@ -16,10 +16,10 @@ internal static class CSharpGameChecks
         int checks = 0; void Assert(bool ok, string message) { if (!ok) throw new Exception(message); checks++; }
         var dir = Path.Combine(root, "artifacts", "c4d-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(dir);
         var output = Path.GetDirectoryName(typeof(CSharpGameChecks).Assembly.Location)!; var bin = Directory.GetParent(Directory.GetParent(output)!.FullName)!.FullName;
-        var host = Path.Combine(bin, "CoinHunter.CSharp.Host/debug/CoinHunter.CSharp.Host.dll"); if (!File.Exists(host)) host = Path.Combine(root, "backend/src/CoinHunter.CSharp.Host/bin/Debug/net10.0/CoinHunter.CSharp.Host.dll");
+        var host = Path.Combine(bin, "CoinHunter.CSharp.Host/debug/CoinHunter.CSharp.Host.dll"); if (!File.Exists(host)) host = Path.Combine(root, "src/CoinHunter.CSharp.Host/bin/Debug/net10.0/CoinHunter.CSharp.Host.dll");
         var config = new ConfigurationBuilder().AddEnvironmentVariables().AddInMemoryCollection(new Dictionary<string, string?>
         {
-            ["Backend:RepositoryRoot"] = root,
+            ["Backend:Root"] = root,
             ["Backend:DataRoot"] = Path.Combine(dir, "operations"),
             ["Backend:ExchangeRoot"] = Path.Combine(dir, "exchange"),
             ["Backend:ExecutionRoot"] = Path.Combine(dir, "execution"),

@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import {
   normalizeStrategyInput,
   buildStrategyRequest,
-} from '../../../../shared/algorithm-strategy.js';
+} from '../../../shared/algorithm-strategy.js';
 import { loadAlgorithmContract } from '../algorithm-assistant/contract.js';
 import { aiError } from './providers.js';
 

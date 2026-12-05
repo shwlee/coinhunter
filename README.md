@@ -1,6 +1,6 @@
 # Coin Hunter
 
-2026-11-15: **BE 분리 1~9단계 로컬 구현 완료·리뷰 대기**. `npm start`는 .NET 10 운영/실행 관리 서비스와 Node 정적 웹 중계를 실행합니다. 기존 데이터를 자동 이전하지 않습니다. [실행·설정](backend/README.md), [검증 결과/제한](docs/backend-split-completion.md), [이전·복귀](docs/backend-cutover-runbook.md). 아래 과거 단일 Node 운영 설정은 `start:legacy`와 구분합니다.
+FE와 BE는 각각의 npm 패키지와 실행 진입점을 사용합니다. [폴더 구조](docs/project-layout.md) · [빌드와 실행](docs/build-and-run.md) · [기존 데이터 전환·복귀](docs/backend-cutover-runbook.md)
 
 사용자 알고리즘으로 코인을 수집하는 웹 게임. **전략·프롬프트 생성 → 외부 AI에서 코드 작성 → 가져오기·검사·테스트 → 저장·경기**와 직접 JavaScript 파일 업로드 플레이를 제공합니다. 게임 내 직접 AI API 연결은 제거했습니다.
 
@@ -8,28 +8,36 @@
 
 ## 시작
 
+로컬에서 FE와 BE를 함께 띄우려면 저장소 루트에서 실행합니다. `Ctrl+C`로 함께 종료합니다.
+
 ```sh
-npm ci
-npm run build
 npm start
+```
+
+처음 설치하거나 소스 변경을 반영할 때는 각 패키지를 설치·빌드합니다.
+
+```sh
+npm --prefix backend ci
+npm --prefix backend run build
+npm --prefix frontend ci
+npm --prefix frontend run build
 ```
 
 브라우저에서 <http://127.0.0.1:3000>을 열면 실제 플레이 영상이 있는 로그인 화면으로 이동합니다. 로컬 개발용 계정으로 로그인하면 홈 화면에서 **알고리즘 작성** 또는 **게임 플레이**를 선택할 수 있습니다. 게스트는 로그인 화면에서 게임으로 바로 진입할 수 있습니다. 게임 화면의 **샘플 알고리즘 내려받기**로 받은 파일이나 `backend/node/examples/nearest-coin.js`를 업로드해 플레이할 수 있습니다.
 
-`npm run build`는 에디터·게임 규약/샘플 데이터·.NET 서비스를 빌드하고, `npm start`는 기존 산출물만 실행합니다. 개발 중 빌드 후 바로 실행하려면 `npm run dev`를 사용합니다. 소스 변경 후에는 다시 빌드해야 합니다. [빌드/실행 분리와 Debug·Release 설정](docs/build-and-run.md).
+FE만 띄우려면 `npm start -- --fe`, BE만 띄우려면 `npm start -- --be`를 사용합니다. 호스트와 포트는 [실행 주소 설정](docs/build-and-run.md#호스트와-포트)에서 확인할 수 있습니다.
 
-- 다른 포트는 `PORT` 환경 변수로 지정합니다.
-- [지원 언어·언어별 프롬프트 설정](docs/language-prompts.md): `.env`의 `Backend__Languages__JavaScriptEnabled`와 `Backend__Languages__CSharpBetaEnabled`로 선택 가능한 언어를 관리합니다. 기본값은 JavaScript 활성/C# 비활성이며, C#은 Windows·로그인 베타입니다. 작업실 프롬프트는 선택 언어의 규약을 포함합니다.
+- [지원 언어·언어별 프롬프트 설정](docs/language-prompts.md): `backend/.env`의 `Backend__Languages__JavaScriptEnabled`와 `Backend__Languages__CSharpBetaEnabled`로 선택 가능한 언어를 관리합니다. 기본값은 JavaScript 활성/C# 비활성이며, C#은 Windows·로그인 베타입니다. 작업실 프롬프트는 선택 언어의 규약을 포함합니다.
 - C#의 생성자·속성·보조 클래스·동기 콜백·예외 처리와 실패 후 리셋을 시험하려면 운영/실행 서비스 모두 `Backend__Languages__CSharpBetaEnabled=true`, `Backend__Languages__CSharpPolicyEnabled=true`로 설정하고 다시 빌드·시작합니다. 새 정책은 경고가 있는 샘플 호출도 실행할 수 있지만 초기화/필수 규약/지원 미완료/격리 오류는 차단합니다. 기존 원문은 유지하고 실행 직전에 현재 정책으로 재검사합니다. 두 옵션의 기본값은 false이며 실제 사용자 `.env`는 자동 변경하지 않습니다.
-- 서버는 로컬 검증용으로 `127.0.0.1`에만 바인딩됩니다. 사내/Azure 배포는 아직 구성하지 않았습니다.
+- 로컬 기본 수신 주소는 `127.0.0.1`입니다. 사내 분리 배포 시 FE 공개 주소와 운영 API 내부 주소·신뢰 프록시를 설정합니다.
 - 로컬 검증 환경: Windows, Node.js 18.20.2, npm 10.9.0. CI 구성은 Node.js 22 기준이며 원격 CI 실행 여부는 별도 확인이 필요합니다.
 
 ## 구현된 기능
 
-- [BE 분리](backend/README.md): C# 운영 API·실행 관리와 경기별 Node 엔진, 전량 JSONL·결과 복구, 기존 화면 중계. `backend:start`, `backend:test`로 독립 실행/검증합니다. 실제 Google·사내 배포·운영 DB 전환은 별도입니다.
+- [BE](backend/README.md): C# 운영 API·실행 관리와 경기별 Node 엔진, 전량 JSONL·결과 복구. `npm --prefix backend start`와 `npm --prefix backend test`로 독립 실행·검증합니다. 실제 Google·사내 배포·운영 DB 전환은 별도입니다.
 
 - [로컬 알고리즘 작업실](docs/local-authoring.md): `/editor`에서 프롬프트 생성·코드 가져오기·편집·검사·계정별 저장·테스트 플레이. 기본 인증은 로컬 목업이며 Google OAuth도 지원합니다. 프롬프트 생성에는 외부 AI 연결이나 API 키가 필요하지 않습니다.
-- [Google OAuth 설정](docs/google-auth-setup.md): `.env`에 웹 클라이언트 설정을 입력하고 Google 로그인을 활성화합니다. 실제 Google 로그인 확인과 운영 네트워크 연결은 별도 검증합니다.
+- [Google OAuth 설정](docs/google-auth-setup.md): `backend/.env`에 웹 클라이언트 설정을 입력하고 Google 로그인을 활성화합니다. 실제 Google 로그인 확인과 운영 네트워크 연결은 별도 검증합니다.
 - [계정 데이터 저장 어댑터](docs/storage-adapters.md): 메타데이터와 별도 `.js` 코드 파일, 단일 컨테이너 영구 볼륨, 이후 DB 교체 계약.
 
 - 플레이어별 프로세스·QuickJS 인스턴스를 경기 동안 유지
@@ -44,7 +52,11 @@ npm start
 
 ## 검증
 
+FE·BE 연동과 Node 회귀 검증은 `integration/`에서 실행합니다.
+
 ```sh
+cd integration
+npm ci
 npm test
 npm run verify:runtime
 npm run demo

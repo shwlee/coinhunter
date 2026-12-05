@@ -3,7 +3,7 @@ import {
   DEFAULT_CHARACTER,
   isPlayableCharacter,
   rivalCharacterFor,
-} from '../../../../shared/characters.js';
+} from '../../../shared/characters.js';
 
 export class GameState {
   constructor(map, names, options = {}, random = Math.random) {

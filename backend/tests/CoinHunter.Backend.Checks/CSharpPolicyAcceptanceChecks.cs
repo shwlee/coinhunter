@@ -19,7 +19,7 @@ internal static class CSharpPolicyAcceptanceChecks
         var tests=Path.GetDirectoryName(typeof(CSharpPolicyAcceptanceChecks).Assembly.Location)!;var bin=Directory.GetParent(Directory.GetParent(tests)!.FullName)!.FullName;
         var host=Path.Combine(bin,"CoinHunter.CSharp.Host/debug/CoinHunter.CSharp.Host.dll");
         var config=new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string,string?>{
-            ["Backend:RepositoryRoot"]=root,["Backend:DataRoot"]=Path.Combine(directory,"operations"),["Backend:ExchangeRoot"]=Path.Combine(directory,"exchange"),["Backend:ExecutionRoot"]=Path.Combine(directory,"execution"),
+            ["Backend:Root"]=root,["Backend:DataRoot"]=Path.Combine(directory,"operations"),["Backend:ExchangeRoot"]=Path.Combine(directory,"exchange"),["Backend:ExecutionRoot"]=Path.Combine(directory,"execution"),
             ["Backend:CSharpValidation:Enabled"]="true",["Backend:CSharpValidation:HostAssembly"]=host,["Backend:Languages:CSharpBetaEnabled"]="true",["Backend:Languages:CSharpPolicyEnabled"]="true"
         }).Build();
         var settings=new StorageSettings(config);var content=new GameContent(settings);var limits=new ExecutionResourceSettings(config);var resources=new ExecutionResources(limits);var hosts=new CSharpHostManager(resources);

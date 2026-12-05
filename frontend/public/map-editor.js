@@ -8,7 +8,7 @@ import {
   applyTile,
   inspectMap,
   generateSymmetricMap,
-} from '../../shared/map-editing.js';
+} from './shared/map-editing.js';
 import { mapStatus } from './map-status.js';
 import { installMapOptions } from './map-options.js';
 import { initializeMapArrayTransfer } from './map-array-transfer.js';

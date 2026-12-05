@@ -1,4 +1,4 @@
-import { characterFor } from '../../shared/characters.js';
+import { characterFor } from './shared/characters.js';
 import { drawCharacter } from './character-renderer.js';
 
 export function rankPlayers(players) {

@@ -7,7 +7,7 @@ import { validateMapDocument } from './maps.js';
 import { fail } from '../persistence/errors.js';
 
 const sampleRoot = fileURLToPath(new URL('../../maps/', import.meta.url));
-const dataRoot = fileURLToPath(new URL('../../../../data/maps/', import.meta.url));
+const dataRoot = resolve(process.env.LEGACY_MAP_DATA_ROOT || 'data/maps');
 const validId = (id) => typeof id === 'string' && /^[a-z0-9][a-z0-9-]{0,63}$/.test(id);
 const validRevision = (revision) => Number.isSafeInteger(revision) && revision > 0;
 

@@ -12,6 +12,7 @@ public sealed class BackendSettings
     public required Uri ExecutionUrl { get; init; }
     public required string InternalServiceKey { get; init; }
     public required IPAddress[] TrustedProxies { get; init; }
+    public bool RequireTrustedProxy { get; init; }
     public bool UseStdinControl { get; init; }
 
     public static BackendSettings Read(IConfiguration configuration, IHostEnvironment environment, string service)
@@ -19,9 +20,10 @@ public sealed class BackendSettings
         var listen = Url(configuration["Backend:ListenUrl"], "Backend:ListenUrl");
         var publicUrl = Url(configuration["Backend:PublicUrl"], "Backend:PublicUrl");
         var execution = Url(configuration["Backend:ExecutionUrl"], "Backend:ExecutionUrl");
-        // Local split implementation. Deployment bindings/TLS are a separate rollout scope.
-        if (listen.Scheme != "http" || !listen.IsLoopback || execution.Scheme != "http" || !execution.IsLoopback)
-            throw new InvalidOperationException("Local backend listen/execution URLs must use loopback HTTP.");
+        var remoteOperations = !listen.IsLoopback && service == CoinHunter.Contracts.Protocol.OperationsService &&
+            configuration.GetValue<bool>("Backend:AllowRemoteOperations");
+        if (listen.Scheme != "http" || (!listen.IsLoopback && !remoteOperations) || execution.Scheme != "http" || !execution.IsLoopback)
+            throw new InvalidOperationException("Use loopback HTTP for execution. Remote HTTP Operations requires explicit opt-in.");
         if (publicUrl.Scheme != "https" && !(environment.IsDevelopment() && publicUrl.IsLoopback))
             throw new InvalidOperationException("Backend:PublicUrl requires HTTPS outside local Development.");
         var key = configuration["COINHUNTER_INTERNAL_KEY"];
@@ -38,6 +40,8 @@ public sealed class BackendSettings
         }
         if (service == CoinHunter.Contracts.Protocol.ExecutionService && proxies.Count > 0)
             throw new InvalidOperationException("Execution host does not accept public forwarded headers.");
+        if (remoteOperations && !proxies.Any(address => !IPAddress.IsLoopback(address)))
+            throw new InvalidOperationException("Remote Operations requires explicit non-loopback FE proxy addresses.");
         return new BackendSettings
         {
             Service = service,
@@ -46,6 +50,7 @@ public sealed class BackendSettings
             ExecutionUrl = execution,
             InternalServiceKey = key,
             TrustedProxies = [.. proxies],
+            RequireTrustedProxy = remoteOperations,
             UseStdinControl = configuration.GetValue<bool>("Backend:UseStdinControl")
         };
     }

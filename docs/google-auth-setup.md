@@ -4,7 +4,7 @@
 
 ## 로컬 설정
 
-저장소 루트의 `.env`를 편집한다. 파일이 없다면 `.env.example`을 `.env`로 복사한다. `.env`는 Git에서 제외되며 `.env.example`에는 실제 비밀값을 넣지 않는다.
+`backend/.env`를 편집한다. 파일이 없다면 `backend/.env.example`을 `backend/.env`로 복사한다. Google 비밀값은 BE 환경에만 넣고 FE와 BE에 같은 `COINHUNTER_PUBLIC_URL`을 설정한다.
 
 ```dotenv
 AUTH_MODE=google
@@ -16,7 +16,7 @@ GOOGLE_ALLOWED_EMAILS=
 PORT=3000
 ```
 
-최초 실행과 소스 변경 후에는 `npm run build`로 산출물을 준비하고 `npm start`로 실행한다. 두 명령은 `.env`를 읽으며 기존 셸 환경변수가 있으면 `.env`보다 우선한다. 인증 설정만 변경했다면 서버를 재시작한다. Node 18 환경에서 npm 실행 문제가 있으면 `node scripts/build.js` 후 `node scripts/start.js`로 실행할 수 있다. 직접 실행하는 `node scripts/backend.js`는 `.env`를 자동으로 읽지 않는다. [빌드/실행 안내](build-and-run.md).
+FE와 BE는 각 폴더에서 `npm run build`, `npm start`를 실행한다. 인증 설정만 변경하면 BE를 재시작한다. 각 패키지는 자신의 `.env`를 읽고 기존 셸 변수를 우선한다. [빌드와 실행](build-and-run.md)
 
 Google 콘솔의 웹 클라이언트에 승인된 리디렉션 URI를 **동일한 문자열**로 등록한다. 브라우저는 `http://127.0.0.1:3000/signin`으로 접속한다. 다른 로컬 별칭인 `localhost`로 접속하면 로그인 시작에서 등록된 콜백 호스트로 먼저 이동한 뒤 인증 쿠키를 발급한다. 반대 방향도 지원하며 포트가 다른 주소나 임의의 호스트는 허용하지 않는다. 콜백 경로는 `/api/auth/google/callback`으로 고정한다. 로컬 HTTP는 개발 환경의 localhost·127.0.0.1에서만 허용한다.
 
@@ -54,6 +54,6 @@ Google 모드의 `admin:bootstrap`은 먼저 로그인하여 등록된 Google �
 
 `node --test test/google-auth.test.js`는 설정 검사, 브라우저 쿠키에 연결된 일회성 state, nonce·PKCE, 만료·재사용 차단, 실제 Google 공식 SDK를 통한 로컬 JWT 서명·issuer·audience·expiry 검증, 회사 도메인 검사와 HTTP 세션 발급을 확인한다.
 
-`npm run test:google-auth`는 브라우저에서 인증 취소·재시도·콜백·작업실 이동을 확인한다. Google 네트워크 응답과 공개키 조회는 테스트 대역으로 교체하며 **실제 Google 로그인 테스트는 아니다**. 비밀값 설정 후 위의 확인 순서를 직접 실행해야 한다.
+`npm --prefix integration run test:google-auth`는 Google 네트워크 응답과 공개키 조회를 대역으로 제공해 브라우저의 인증 취소·재시도·콜백·작업실 이동을 확인한다. 실제 계정과 공개 주소는 위의 확인 순서로 검증한다.
 
 구현 기준: [Google OpenID Connect](https://developers.google.com/identity/openid-connect/openid-connect), [Google 공식 Node.js 인증 라이브러리 저장소](https://github.com/googleapis/google-cloud-node-core).

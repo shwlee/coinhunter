@@ -13,7 +13,7 @@ internal static class CSharpGcGameAdmissionChecks
     {
         int checks=0;void Assert(bool value,string message){if(!value)throw new Exception(message);Interlocked.Increment(ref checks);}
         var dir=Path.Combine(root,"artifacts","gc-game-admission-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(dir);
-        var config=new ConfigurationBuilder().AddEnvironmentVariables().AddInMemoryCollection(new Dictionary<string,string?>{["Backend:RepositoryRoot"]=root,["Backend:ExecutionRoot"]=Path.Combine(dir,"execution")}).Build();
+        var config=new ConfigurationBuilder().AddEnvironmentVariables().AddInMemoryCollection(new Dictionary<string,string?>{["Backend:Root"]=root,["Backend:ExecutionRoot"]=Path.Combine(dir,"execution")}).Build();
         var resources=new ExecutionResources(new ExecutionResourceSettings(config));var manager=new CSharpHostManager(resources);await manager.StartAsync(default);
         var bin=Directory.GetParent(Directory.GetParent(Path.GetDirectoryName(typeof(CSharpGcGameAdmissionChecks).Assembly.Location)!)!.FullName)!.FullName;
         string host=Path.Combine(bin,"CoinHunter.CSharp.Host/debug/CoinHunter.CSharp.Host.dll");

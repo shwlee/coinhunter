@@ -1,6 +1,6 @@
 ﻿import { api } from './account.js';
 import { buildCopyablePrompt, hasPromptSource, validatePromptContract } from './prompt-builder.js';
-import { normalizeStrategyInput } from '../../shared/algorithm-strategy.js';
+import { normalizeStrategyInput } from './shared/algorithm-strategy.js';
 import { algorithmLanguage } from './algorithm-languages.js';
 
 export function initializePromptAssistant({

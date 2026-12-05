@@ -1,6 +1,6 @@
 import { api, accountBar } from './account.js';
 import { createCodeEditor } from '/code-editor.js';
-import { PRIORITY_WEIGHTS, STRATEGY_TEMPLATES } from '../../shared/strategy-templates.js';
+import { PRIORITY_WEIGHTS, STRATEGY_TEMPLATES } from './shared/strategy-templates.js';
 import { initializePromptAssistant } from './prompt-assistant.js';
 import {
   ALGORITHM_LANGUAGES,

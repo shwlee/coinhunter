@@ -1,5 +1,5 @@
 import { rankPlayers } from './podium.js';
-import { characterFor } from '../../shared/characters.js';
+import { characterFor } from './shared/characters.js';
 
 export function renderResultAnalysis(container, players) {
   container.replaceChildren();

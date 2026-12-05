@@ -17,7 +17,7 @@ internal static class CSharpGcActualGameChecks
         var dir=Path.Combine(root,"artifacts","gc-actual-game-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(dir);
         var bin=Directory.GetParent(Directory.GetParent(Path.GetDirectoryName(typeof(CSharpGcActualGameChecks).Assembly.Location)!)!.FullName)!.FullName;
         var config=new ConfigurationBuilder().AddEnvironmentVariables().AddInMemoryCollection(new Dictionary<string,string?>{
-            ["Backend:RepositoryRoot"]=root,["Backend:DataRoot"]=Path.Combine(dir,"operations"),["Backend:ExchangeRoot"]=Path.Combine(dir,"exchange"),["Backend:ExecutionRoot"]=Path.Combine(dir,"execution"),
+            ["Backend:Root"]=root,["Backend:DataRoot"]=Path.Combine(dir,"operations"),["Backend:ExchangeRoot"]=Path.Combine(dir,"exchange"),["Backend:ExecutionRoot"]=Path.Combine(dir,"execution"),
             ["Backend:CSharpValidation:Enabled"]="true",["Backend:CSharpValidation:HostAssembly"]=Path.Combine(bin,"CoinHunter.CSharp.Host/debug/CoinHunter.CSharp.Host.dll"),
             ["Backend:CSharpGameCandidate:Enabled"]="true",["Backend:CSharpGameCandidate:ExperimentalGcWindow"]="true",
             ["Backend:CSharpGameCandidate:GcEntryCollection"]=entryCollection?"true":"false",

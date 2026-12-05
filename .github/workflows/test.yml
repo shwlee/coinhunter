@@ -12,12 +12,18 @@ jobs:
         with:
           node-version: '22'
           cache: npm
-      - run: npm ci
-      - run: npm run build:editor
-      - run: npm run format:check
-      - run: npm test
-      - run: npm run verify:runtime
-      - run: npm run demo
+          cache-dependency-path: |
+            frontend/package-lock.json
+            backend/package-lock.json
+            integration/package-lock.json
+      - run: npm --prefix frontend ci
+      - run: npm --prefix backend ci
+      - run: npm --prefix integration ci
+      - run: npm --prefix frontend run build
+      - run: npm --prefix integration run format:check
+      - run: npm --prefix integration test
+      - run: npm --prefix integration run verify:runtime
+      - run: npm --prefix integration run demo
   backend:
     strategy:
       matrix:
@@ -29,12 +35,23 @@ jobs:
         with:
           node-version: '22'
           cache: npm
+          cache-dependency-path: |
+            frontend/package-lock.json
+            backend/package-lock.json
+            integration/package-lock.json
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.401'
-      - run: npm ci
+      - run: npm --prefix frontend ci
+      - run: npm --prefix backend ci
+      - run: npm --prefix integration ci
+      - run: npm --prefix frontend run build
       - if: runner.os == 'Windows'
-        run: npm run backend:test
+        run: npm --prefix integration run backend:test
+      - if: runner.os == 'Windows'
+        run: npm --prefix integration run test:split
+      - if: runner.os == 'Windows'
+        run: npm --prefix integration run test:local
       # Isolated CI VM only: production needs a delegated subtree and a restricted
       # service identity, not a root-run service. Do not weaken permissions at the mount root.
       - if: runner.os == 'Linux'
@@ -44,4 +61,4 @@ jobs:
           sudo sh -c 'printf "+memory +cpu +pids" > /sys/fs/cgroup/cgroup.subtree_control'
           sudo mkdir "$root"
           sudo sh -c 'printf "+memory +cpu +pids" > "$1/cgroup.subtree_control"' sh "$root"
-          sudo env "PATH=$PATH" "DOTNET_ROOT=$DOTNET_ROOT" "Backend__Resources__CgroupRoot=$root" node scripts/backend.js test
+          sudo env "PATH=$PATH" "DOTNET_ROOT=$DOTNET_ROOT" "Backend__Resources__CgroupRoot=$root" node integration/scripts/backend.js test

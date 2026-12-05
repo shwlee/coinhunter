@@ -12,7 +12,7 @@ internal static class CSharpGcRecoveryChecks
     {
         int checks=0;void Assert(bool value,string message){if(!value)throw new Exception(message);checks++;}
         var dir=Path.Combine(root,"artifacts","gc-recovery-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(dir);
-        var config=new ConfigurationBuilder().AddEnvironmentVariables().AddInMemoryCollection(new Dictionary<string,string?>{["Backend:RepositoryRoot"]=root,["Backend:ExecutionRoot"]=dir}).Build();
+        var config=new ConfigurationBuilder().AddEnvironmentVariables().AddInMemoryCollection(new Dictionary<string,string?>{["Backend:Root"]=root,["Backend:ExecutionRoot"]=dir}).Build();
         var resources=new ExecutionResources(new ExecutionResourceSettings(config));var manager=new CSharpHostManager(resources);await manager.StartAsync(default);
         var bin=Directory.GetParent(Directory.GetParent(Path.GetDirectoryName(typeof(CSharpGcRecoveryChecks).Assembly.Location)!)!.FullName)!.FullName;
         string host=Path.Combine(bin,"CoinHunter.CSharp.Host/debug/CoinHunter.CSharp.Host.dll");

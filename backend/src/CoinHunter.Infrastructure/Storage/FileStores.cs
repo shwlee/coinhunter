@@ -7,25 +7,44 @@ namespace CoinHunter.Infrastructure.Storage;
 
 public sealed class StorageSettings
 {
-    public string RepositoryRoot { get; }
+    public string BackendRoot { get; }
     public string DataRoot { get; }
     public string ExchangeRoot { get; }
     public string ExecutionRoot { get; }
     public string NodeExecutable { get; }
     public StorageSettings(IConfiguration configuration)
     {
-        RepositoryRoot = Path.GetFullPath(configuration["Backend:RepositoryRoot"] ?? "..");
-        DataRoot = Path.GetFullPath(configuration["Backend:DataRoot"] ?? Path.Combine(RepositoryRoot, "data/backend/operations"));
-        ExchangeRoot = Path.GetFullPath(configuration["Backend:ExchangeRoot"] ?? Path.Combine(RepositoryRoot, "data/backend/exchange"));
-        ExecutionRoot = Path.GetFullPath(configuration["Backend:ExecutionRoot"] ?? Path.Combine(RepositoryRoot, "data/backend/execution"));
+        BackendRoot = FindBackendRoot(configuration);
+        DataRoot = StoragePath(configuration, "DataRoot", "operations");
+        ExchangeRoot = StoragePath(configuration, "ExchangeRoot", "exchange");
+        ExecutionRoot = StoragePath(configuration, "ExecutionRoot", "execution");
         NodeExecutable = configuration["Backend:NodeExecutable"] ?? "node";
-        if (!File.Exists(Path.Combine(RepositoryRoot, "backend/node/src/game/match.js")))
-            throw new InvalidOperationException("Backend:RepositoryRoot must point to the game repository.");
+        if (!File.Exists(Path.Combine(BackendRoot, "node/src/game/match.js")))
+            throw new InvalidOperationException("Backend:Root must point to the backend package.");
         // Never silently take over the existing writer's files.
-        if (DataRoot.TrimEnd(Path.DirectorySeparatorChar).Equals(Path.Combine(RepositoryRoot, "data"), StringComparison.OrdinalIgnoreCase) ||
-            DataRoot.Equals(Path.Combine(RepositoryRoot, "data/accounts"), StringComparison.OrdinalIgnoreCase) ||
+        var oldData = Path.GetFullPath(Path.Combine(BackendRoot, "../data"));
+        if (Path.TrimEndingDirectorySeparator(DataRoot).Equals(oldData, StringComparison.OrdinalIgnoreCase) ||
+            DataRoot.Equals(Path.Combine(oldData, "accounts"), StringComparison.OrdinalIgnoreCase) ||
             DataRoot.Equals(ExchangeRoot, StringComparison.OrdinalIgnoreCase) || DataRoot.Equals(ExecutionRoot, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("Use separate backend data/exchange/execution directories. Migrate offline.");
+    }
+
+    internal static string StoragePath(IConfiguration configuration, string setting, string folder)
+    {
+        if (configuration["Backend:" + setting] is { } configured) return Path.GetFullPath(configured);
+        var legacyRoot = configuration["Backend:RepositoryRoot"];
+        var data = configuration["Backend:Root"] is null && legacyRoot is not null
+            ? Path.Combine(legacyRoot, "data/backend") : Path.Combine(FindBackendRoot(configuration), "data");
+        return Path.GetFullPath(Path.Combine(data, folder));
+    }
+
+    private static string FindBackendRoot(IConfiguration configuration)
+    {
+        if (configuration["Backend:Root"] is { } package) return Path.GetFullPath(package);
+        if (configuration["Backend:RepositoryRoot"] is { } repository) return Path.GetFullPath(Path.Combine(repository, "backend"));
+        for (var directory = new DirectoryInfo(Directory.GetCurrentDirectory()); directory is not null; directory = directory.Parent)
+            if (File.Exists(Path.Combine(directory.FullName, "node/src/game/match.js"))) return directory.FullName;
+        throw new InvalidOperationException("Backend:Root must point to the backend package.");
     }
 }
 

@@ -20,7 +20,7 @@ internal static class CSharpAnalysisChecks
         Check(Source("Print(1);return -1;",imports:"using static Debug;"),null);
         Check(Source("string s=\"a\";s+=\"b\";return -1;"), null);
         Check(Source("string s=\"a\"+map;return -1;"), null);
-        Check(File.ReadAllText(Path.Combine(root, "backend/examples/csharp/nearest-coin.cs")), null);
+        Check(File.ReadAllText(Path.Combine(root, "examples/csharp/nearest-coin.cs")), null);
         Check(Source("return Abs(-1);", imports: "using static System.Math;"), null);
         Check(Source("return F();", "int F()=>F();"), "AR009");
         Check(Source("return global::System.Math.Min(1,2);"), null);

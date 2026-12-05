@@ -1,0 +1,28 @@
+{
+  "name": "coinhunter-backend",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=18.20.0"
+  },
+  "scripts": {
+    "build": "node scripts/backend.js build",
+    "start": "node scripts/backend.js start",
+    "dev": "node scripts/backend.js dev",
+    "test": "node scripts/backend.js test",
+    "maintenance": "node scripts/backend-maintenance.js",
+    "admin:bootstrap": "node scripts/backend-admin.js bootstrap",
+    "admin:grant": "node scripts/backend-admin.js grant"
+  },
+  "dependencies": {
+    "acorn": "8.18.0",
+    "dotenv": "16.6.1",
+    "eslint-scope": "8.4.0",
+    "google-auth-library": "10.9.1",
+    "quickjs-emscripten": "0.32.0"
+  },
+  "devDependencies": {
+    "prettier": "3.9.9"
+  }
+}

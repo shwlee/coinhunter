@@ -31,7 +31,7 @@ internal static class CSharpValueChecks
     {
         if(Console.ReadLine()!="go") throw new Exception("Resource gate closed.");
         var checks=new List<string>();
-        using(var profile=JsonDocument.Parse(File.ReadAllText(Path.Combine(root,"backend/contracts/csharp-bounded-profile-v5.json"))))
+        using(var profile=JsonDocument.Parse(File.ReadAllText(Path.Combine(root,"contracts/csharp-bounded-profile-v5.json"))))
         {
             var value=profile.RootElement;var shapes=value.GetProperty("dataShapes");
             if(value.GetProperty("profile").GetString()!=PlayerAnalyzer.Profile||value.GetProperty("guardVersion").GetString()!=CSharpCandidate.GuardVersion||shapes.GetProperty("arrayMaxRank").GetInt32()!=32)throw new Exception("Profile drift.");
@@ -76,7 +76,7 @@ internal static class CSharpValueChecks
         Execute("aggregate arrays", "Node[] a=new Node[2];a[0]=new Node{X=1,Y=2};(int,int)[,] b=new (int,int)[1,1];b[0,0]=(a[0].X,a[0].Y);return b[0,0].Item1+b[0,0].Item2;",Node);
         Execute("rectangular foreach is guarded", "int[,] a={{1,2}};int sum=0;foreach(int value in a)sum=sum+value;return sum;");
         Execute("bounded zero dimension", "int n=1000;var a=new int[n,n,0];return a.Length==0?3:0;");
-        using(var candidate=Ready(File.ReadAllText(Path.Combine(root,"backend/samples/csharp/structured-bfs.cs"))))
+        using(var candidate=Ready(File.ReadAllText(Path.Combine(root,"samples/csharp/structured-bfs.cs"))))
         {
             var map=new int[64];map[63]=10;var result=candidate.MoveNext(map,0,[-1,-1,-1,-1]);
             if(result.Status!="ok"||(int?)result.Value!=2)throw new Exception("Structured BFS failed: "+JsonSerializer.Serialize(result));

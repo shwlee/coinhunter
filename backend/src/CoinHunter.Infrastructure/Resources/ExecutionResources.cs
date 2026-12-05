@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Extensions.Configuration;
+using CoinHunter.Infrastructure.Storage;
 
 namespace CoinHunter.Infrastructure.Resources;
 
@@ -32,8 +33,7 @@ public sealed class ExecutionResourceSettings
         TotalMemoryBytes = Bytes("TotalMemoryMiB", 6144);
         TotalProcesses = configuration.GetValue("Backend:Resources:TotalProcesses", OperatingSystem.IsWindows() ? 32 : 1536);
         CgroupRoot = configuration["Backend:Resources:CgroupRoot"];
-        var repository = Path.GetFullPath(configuration["Backend:RepositoryRoot"] ?? "..");
-        var executionRoot = Path.GetFullPath(configuration["Backend:ExecutionRoot"] ?? Path.Combine(repository, "data/backend/execution"));
+        var executionRoot = StorageSettings.StoragePath(configuration, "ExecutionRoot", "execution");
         ScopeKey = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(executionRoot))).ToLowerInvariant()[..16];
         Game.Validate(); Validation.Validate();
         if (new AlgorithmLanguages(configuration).CSharpEnabled)

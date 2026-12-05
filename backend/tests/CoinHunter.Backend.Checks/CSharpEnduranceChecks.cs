@@ -50,7 +50,7 @@ internal static class CSharpEnduranceChecks
         _=Task.Run(async()=>{try{while(!stop.IsCancellationRequested){var line=await Console.In.ReadLineAsync(stop.Token);if(line is null||line=="stop"){stop.Cancel();break;}}}catch(OperationCanceledException){}catch(ObjectDisposedException){}});
         var bin=Directory.GetParent(Directory.GetParent(Path.GetDirectoryName(typeof(CSharpEnduranceChecks).Assembly.Location)!)!.FullName)!.FullName;
         var config=new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string,string?>{
-            ["Backend:RepositoryRoot"]=root,["Backend:DataRoot"]=Path.Combine(output,"operations"),["Backend:ExchangeRoot"]=Path.Combine(output,"exchange"),["Backend:ExecutionRoot"]=Path.Combine(output,"execution"),
+            ["Backend:Root"]=root,["Backend:DataRoot"]=Path.Combine(output,"operations"),["Backend:ExchangeRoot"]=Path.Combine(output,"exchange"),["Backend:ExecutionRoot"]=Path.Combine(output,"execution"),
             ["Backend:CSharpValidation:Enabled"]="true",["Backend:CSharpValidation:HostAssembly"]=Path.Combine(bin,"CoinHunter.CSharp.Host/debug/CoinHunter.CSharp.Host.dll"),
             ["Backend:CSharpGameCandidate:Enabled"]="true",["Backend:CSharpGameCandidate:ExperimentalGcWindow"]="true",["Backend:CSharpGameCandidate:GcEntryCollection"]="true",
             ["Backend:Resources:GameMemoryMiB"]="2304",["Backend:Resources:TotalMemoryMiB"]=(options.Games*2304+1536).ToString(),["Backend:Resources:GameCpuRate"]="10000",["Backend:Resources:GameProcesses"]=OperatingSystem.IsWindows()?"5":"512",

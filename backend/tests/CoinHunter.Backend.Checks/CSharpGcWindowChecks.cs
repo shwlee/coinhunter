@@ -10,7 +10,7 @@ internal static class CSharpGcWindowChecks
 {
     public static async Task Run(string root)
     {
-        var config=new ConfigurationBuilder().AddEnvironmentVariables().AddInMemoryCollection(new Dictionary<string,string?>{["Backend:RepositoryRoot"]=root,["Backend:ExecutionRoot"]=Path.Combine(root,"artifacts","gc-window-"+Guid.NewGuid().ToString("N"))}).Build();
+        var config=new ConfigurationBuilder().AddEnvironmentVariables().AddInMemoryCollection(new Dictionary<string,string?>{["Backend:Root"]=root,["Backend:ExecutionRoot"]=Path.Combine(root,"artifacts","gc-window-"+Guid.NewGuid().ToString("N"))}).Build();
         var resources=new ExecutionResources(new ExecutionResourceSettings(config));
         using var group=resources.Reserve(new("gc-window-probe",768L*1024*1024,OperatingSystem.IsWindows()?2:128,10000));
         var info=new ProcessStartInfo(Environment.ProcessPath!){UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true};
@@ -57,7 +57,7 @@ internal static class CSharpGcWindowChecks
             string initialize=string.Concat(Enumerable.Range(0,fields).Select(i=>"m"+i+"=new long[1048576];for(int j=0;j<m"+i+".Length;j+=512)m"+i+"[j]=1;"));
             return "public class Player{int turn;int state;"+declarations+"public void Initialize(int n,int c,int r){"+initialize+"}public string GetName(){return \"prepared-gc\";}public int MoveNext(int[] map,int p,int[] items){turn++;if(p==1){while(true){}}if(p==2){for(int i=0;i<64;i++){var a=new int[1048576];state=a[0];}}return turn%4;}}";
         }
-        var bfs=await Prepare(await File.ReadAllTextAsync(Path.Combine(root,"backend/examples/csharp/nearest-coin.cs")),"bfs");
+        var bfs=await Prepare(await File.ReadAllTextAsync(Path.Combine(root,"examples/csharp/nearest-coin.cs")),"bfs");
         var launch=new CSharpPreparedLaunch(host,owner,bfs,0,20,16,profile,watchdogs);
         var map=new int[320];map[^1]=500;
         bool completed=false;

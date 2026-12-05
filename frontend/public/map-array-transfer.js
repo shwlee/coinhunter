@@ -1,5 +1,5 @@
 import { api } from './account.js';
-import { MAP_ARRAY_MAX_BYTES, formatMapArray } from '../../shared/map-array.js';
+import { MAP_ARRAY_MAX_BYTES, formatMapArray } from './shared/map-array.js';
 
 export function initializeMapArrayTransfer({
   currentMap,

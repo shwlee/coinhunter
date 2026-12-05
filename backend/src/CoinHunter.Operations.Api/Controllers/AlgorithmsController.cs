@@ -115,7 +115,7 @@ public sealed class AlgorithmsController(SessionService sessions, AccountService
     public async Task<IActionResult> Example([FromQuery] string language = "javascript")
     {
         languages.Require(language, language == "javascript" || await sessions.Current(HttpContext) is not null);
-        var source = language == "csharp" ? await System.IO.File.ReadAllTextAsync(Path.Combine(storage.RepositoryRoot, "backend/samples/csharp/nearest-coin.cs"), HttpContext.RequestAborted) : content.Value.Text("example");
+        var source = language == "csharp" ? await System.IO.File.ReadAllTextAsync(Path.Combine(storage.BackendRoot, "samples/csharp/nearest-coin.cs"), HttpContext.RequestAborted) : content.Value.Text("example");
         return File(System.Text.Encoding.UTF8.GetBytes(source), "text/plain; charset=utf-8", "nearest-coin" + (language == "csharp" ? ".cs" : ".js"));
     }
 }

@@ -1,4 +1,5 @@
 import http from 'node:http';
+import https from 'node:https';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { pipeline } from 'node:stream/promises';
@@ -26,11 +27,24 @@ function cleanHeaders(headers) {
     ),
   );
 }
+function httpOrigin(value, name) {
+  const url = new URL(value);
+  if (
+    !['http:', 'https:'].includes(url.protocol) ||
+    url.username ||
+    url.password ||
+    url.pathname !== '/' ||
+    url.search ||
+    url.hash
+  )
+    throw new Error(`${name} must be an HTTP(S) origin.`);
+  return url;
+}
+
 export function createFrontendServer({ operationsUrl, publicUrl }) {
-  const operations = new URL(operationsUrl),
-    external = new URL(publicUrl);
-  if (operations.protocol !== 'http:' || !['127.0.0.1', 'localhost'].includes(operations.hostname))
-    throw new Error('Operations proxy target must use loopback HTTP.');
+  const operations = httpOrigin(operationsUrl, 'Operations URL');
+  const external = httpOrigin(publicUrl, 'Public URL');
+  const upstreamTransport = operations.protocol === 'https:' ? https : http;
   const sockets = new Set();
   const upstreams = new Set();
   let closing = false;
@@ -47,7 +61,7 @@ export function createFrontendServer({ operationsUrl, publicUrl }) {
   });
   async function session(req) {
     return new Promise((resolve, reject) => {
-      const upstream = http.request(
+      const upstream = upstreamTransport.request(
         new URL('/api/session', operations),
         { headers: forwardHeaders(req), timeout: 2000 },
         (response) => {
@@ -70,7 +84,25 @@ export function createFrontendServer({ operationsUrl, publicUrl }) {
       );
       upstream.once('timeout', () => upstream.destroy(new Error('Session timeout')));
       upstream.once('error', reject);
+      upstreams.add(upstream);
+      upstream.once('close', () => upstreams.delete(upstream));
       upstream.end();
+    });
+  }
+  function backendReady() {
+    return new Promise((resolve) => {
+      const probe = upstreamTransport.get(
+        new URL('/health/ready', operations),
+        { timeout: 2000 },
+        (response) => {
+          response.resume();
+          resolve(response.statusCode === 200);
+        },
+      );
+      upstreams.add(probe);
+      probe.once('close', () => upstreams.delete(probe));
+      probe.once('timeout', () => probe.destroy(new Error('Readiness timeout')));
+      probe.once('error', () => resolve(false));
     });
   }
   function proxy(req, res) {
@@ -83,7 +115,7 @@ export function createFrontendServer({ operationsUrl, publicUrl }) {
         : req.method === 'POST' && ['/api/algorithms/validate', '/api/game/validate'].includes(path)
           ? 150000
           : 60000;
-    const upstream = http.request(
+    const upstream = upstreamTransport.request(
       new URL(req.url, operations),
       { method: req.method, headers: forwardHeaders(req), timeout },
       (response) => {
@@ -141,12 +173,16 @@ export function createFrontendServer({ operationsUrl, publicUrl }) {
         json(res, 403, '동일한 사이트에서 요청해야 합니다.');
         return;
       }
-      // Never resolve an absolute client URL as the upstream target (SSRF/open proxy).
-      if (!req.url.startsWith('/') || req.url.startsWith('//')) {
-        json(res, 400, '잘못된 요청 주소입니다.');
+      const path = new URL(req.url, external).pathname;
+      if (req.method === 'GET' && path === '/health/live') {
+        res.writeHead(204).end();
         return;
       }
-      const path = new URL(req.url, external).pathname;
+      if (req.method === 'GET' && path === '/health/ready') {
+        if (await backendReady()) res.writeHead(204).end();
+        else json(res, 503, '게임 운영 서비스에 연결할 수 없습니다.');
+        return;
+      }
       if (path === '/api' || path.startsWith('/api/')) {
         proxy(req, res);
         return;

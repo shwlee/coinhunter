@@ -23,7 +23,7 @@ internal static class CSharpUserSupportChecks
         var directory = Path.Combine(root, "artifacts", "csharp-user-components-" + Guid.NewGuid().ToString("N"));
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
-            ["Backend:RepositoryRoot"] = root, ["Backend:DataRoot"] = Path.Combine(directory, "operations"),
+            ["Backend:Root"] = root, ["Backend:DataRoot"] = Path.Combine(directory, "operations"),
             ["Backend:ExchangeRoot"] = Path.Combine(directory, "exchange"), ["Backend:ExecutionRoot"] = Path.Combine(directory, "execution")
         }).Build();
         var policy = new AlgorithmLanguages(configuration);
@@ -41,7 +41,7 @@ internal static class CSharpUserSupportChecks
         configuration["Backend:Languages:CSharpGameMemoryMiB"] = "1024";
         try { _ = new ExecutionResourceSettings(configuration); throw new Exception("Undersized beta budget accepted."); } catch (InvalidOperationException) { checks++; }
         configuration["Backend:Languages:CSharpGameMemoryMiB"] = "2304";
-        string sample = await File.ReadAllTextAsync(Path.Combine(root, "backend/samples/csharp/nearest-coin.cs"));
+        string sample = await File.ReadAllTextAsync(Path.Combine(root, "samples/csharp/nearest-coin.cs"));
         Check(PlayerAnalyzer.Analyze(sample).StaticPassed, "Public C# sample violates policy.");
         var settings = new StorageSettings(configuration); var content = new GameContent(settings);
         using var store = new FileAccountStore(settings); var sources = new FileSourceStore(Path.Combine(settings.DataRoot, "accounts/sources"));

@@ -9,7 +9,7 @@ import { Transform } from 'node:stream';
 import { mapRepository } from './game/map-repository.js';
 import { adminMapsRoute } from './admin-maps-api.js';
 import { Match } from './game/match.js';
-import { DEFAULT_CHARACTER, isPlayableCharacter } from '../../../shared/characters.js';
+import { DEFAULT_CHARACTER, isPlayableCharacter } from '../../shared/characters.js';
 import { validateSource } from './runtime/policy.js';
 import { validateAlgorithm } from './runtime/preflight.js';
 import { createAuthoring } from './authoring-api.js';
@@ -20,7 +20,6 @@ const sampleSource = await readFile(
   new URL('../examples/nearest-coin.js', import.meta.url),
   'utf8',
 );
-import { assets } from '../../../frontend/server/asset-catalog.js';
 
 const SMALL_JSON_BYTES = 64 * 1024;
 const LEGACY_SOURCE_JSON_BYTES = 2 * 1024 * 1024;
@@ -50,6 +49,7 @@ export function createGameServer({
   maps = mapRepository,
   authoring = createAuthoring(),
   uploadDirectory = resolve(process.env.SOURCE_UPLOAD_DIR || 'data/uploads'),
+  frontend,
 } = {}) {
   const matches = new Map();
   const pendingOwners = new Set();
@@ -215,12 +215,10 @@ export function createGameServer({
         response.end();
         return;
       }
-      if (request.method === 'GET' && assets.has(url.pathname)) {
-        const [file, type] = assets.get(url.pathname);
+      if (request.method === 'GET' && frontend?.assets.has(url.pathname)) {
+        const [file, type] = frontend.assets.get(url.pathname);
         response.writeHead(200, { 'Content-Type': type });
-        const content = await readFile(
-          new URL('../../../frontend/public/' + file, import.meta.url),
-        );
+        const content = await readFile(new URL(file, frontend.directory));
         response.end(
           file === 'editor.html'
             ? content.toString('utf8').replace('__STYLE_NONCE__', styleNonce)

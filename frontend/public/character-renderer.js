@@ -1,4 +1,4 @@
-import { characterFor } from '../../shared/characters.js';
+import { characterFor } from './shared/characters.js';
 
 let atlas;
 let hammerAtlas;

@@ -48,7 +48,7 @@ for (const name of [
   'map-editing.js',
   'map-array.js',
 ]) {
-  const asset = ['../../shared/' + name, 'text/javascript; charset=utf-8'];
+  const asset = ['shared/' + name, 'text/javascript; charset=utf-8'];
   assets.set('/' + name, asset);
   assets.set('/shared/' + name, asset);
 }

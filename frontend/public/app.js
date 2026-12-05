@@ -3,8 +3,8 @@ import {
   DEFAULT_CHARACTER,
   characterFor,
   isPlayableCharacter,
-} from '../../shared/characters.js';
-import { rivalCharacterFor } from '../../shared/characters.js';
+} from './shared/characters.js';
+import { rivalCharacterFor } from './shared/characters.js';
 import { loadCharacters, drawCharacter, drawDirectionalCharacter } from './character-renderer.js';
 import { renderPodium } from './podium.js';
 import { api, accountBar } from './account.js';

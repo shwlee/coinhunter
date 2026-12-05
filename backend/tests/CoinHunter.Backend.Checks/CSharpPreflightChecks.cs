@@ -55,7 +55,7 @@ internal static class CSharpPreflightChecks
         var manager=new CSharpHostManager(resources);await manager.StartAsync(default);
         var dir=Path.Combine(root,"artifacts","c4b-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(dir);
         var output=Path.GetDirectoryName(typeof(CSharpPreflightChecks).Assembly.Location)!;var bin=Directory.GetParent(Directory.GetParent(output)!.FullName)!.FullName;
-        var host=Path.Combine(bin,"CoinHunter.CSharp.Host/debug/CoinHunter.CSharp.Host.dll");if(!File.Exists(host))host=Path.Combine(root,"backend/src/CoinHunter.CSharp.Host/bin/Debug/net10.0/CoinHunter.CSharp.Host.dll");
+        var host=Path.Combine(bin,"CoinHunter.CSharp.Host/debug/CoinHunter.CSharp.Host.dll");if(!File.Exists(host))host=Path.Combine(root,"src/CoinHunter.CSharp.Host/bin/Debug/net10.0/CoinHunter.CSharp.Host.dll");
         var profile=new ResourceProfile("c4b",768L*1024*1024,OperatingSystem.IsWindows()?2:128,10000);
         var limits=new CSharpPreparationLimits(profile,TimeSpan.FromSeconds(30),16*1024*1024,1024*1024,64*1024*1024);
         var cache=Path.Combine(dir,"cache");await using var store=new CSharpPreparationStore(cache,host,resources,limits);
@@ -79,7 +79,7 @@ internal static class CSharpPreflightChecks
         var retained=Path.Combine(dir,"retained-legacy");if(!Path.GetFullPath(retained).StartsWith(Path.GetFullPath(dir)+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase))throw new Exception("Unsafe test move.");Directory.Move(unknown,retained);
         Assert((await store.RecoverAsync()).Retained==0,"Recovery did not unblock after operator separation.");
         var watchdogs=new CSharpWatchdogs(TimeSpan.FromSeconds(15),TimeSpan.FromSeconds(1),TimeSpan.FromSeconds(2),TimeSpan.FromMilliseconds(100),TimeSpan.FromSeconds(1),TimeSpan.FromSeconds(1),TimeSpan.FromSeconds(5));
-        var fixture=Path.Combine(root,"backend/contracts/generated/algorithm-preflight.json");var checker=new CSharpArtifactPreflight(store,manager);
+        var fixture=Path.Combine(root,"contracts/generated/algorithm-preflight.json");var checker=new CSharpArtifactPreflight(store,manager);
         ICSharpPreflightReportStore reports=new FileCSharpPreflightReportStore(Path.Combine(dir,"reports"));
         var observations=new List<CSharpPreflightReport>();
         string Code(string body,string init="",string name="return \"preflight\";")=>"public class Player{public void Initialize(int n,int c,int r){"+init+"}public string GetName(){"+name+"}public int MoveNext(int[] map,int p,int[] items){"+body+"}}";
@@ -123,7 +123,7 @@ internal static class CSharpPreflightChecks
                 }
                 finally{await group.TerminateAndDrain().WaitAsync(TimeSpan.FromSeconds(10));await worker.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));await errors;}
             }
-            var bfs=await Check(await File.ReadAllTextAsync(Path.Combine(root,"backend/examples/csharp/nearest-coin.cs")),"bfs");
+            var bfs=await Check(await File.ReadAllTextAsync(Path.Combine(root,"examples/csharp/nearest-coin.cs")),"bfs");
             Assert(bfs.Status=="passed"&&bfs.CheckedCalls==36,"Shared 36-call fixture did not pass BFS.");
             var idle=await Check(Code("return -1;"),"idle");Assert(idle.Status=="passed"&&idle.CheckedCalls==36,"Legal -1 treated as failed.");
             var timeout=await Check(Code("while(true){}"),"timeout");Assert(timeout.Status=="failed"&&timeout.Diagnostic is{Code:"AR012",Phase:"moveNext",Turn:1,Line:>0},"Timeout/source position classification lost.");

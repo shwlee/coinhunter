@@ -18,7 +18,7 @@ internal static class CSharpAdmissionRecoveryChecks
         void Check(bool value, string message) { if (!value) throw new Exception(message); checks++; }
         async Task Fault(Func<Task> action, int status, string? code = null) { try { await action(); } catch (ServiceFault e) when (e.Status == status && (code is null || e.Code == code)) { checks++; return; } throw new Exception("Expected fault " + status); }
         var directory = Path.Combine(root, "artifacts", "csharp-recovery-fixes-" + Guid.NewGuid().ToString("N"));
-        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Backend:RepositoryRoot"] = root, ["Backend:DataRoot"] = Path.Combine(directory, "operations"), ["Backend:ExchangeRoot"] = Path.Combine(directory, "exchange"), ["Backend:ExecutionRoot"] = Path.Combine(directory, "execution") }).Build();
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Backend:Root"] = root, ["Backend:DataRoot"] = Path.Combine(directory, "operations"), ["Backend:ExchangeRoot"] = Path.Combine(directory, "exchange"), ["Backend:ExecutionRoot"] = Path.Combine(directory, "execution") }).Build();
         var settings = new StorageSettings(config); var content = new GameContent(settings);
         using var store = new FileAccountStore(settings);
         var sources = new FileSourceStore(Path.Combine(settings.DataRoot, "accounts/sources")); var exchange = new FileSourceStore(settings.ExchangeRoot);
