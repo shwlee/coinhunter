@@ -153,7 +153,7 @@ public sealed class AlgorithmValidationService(AccountService accounts, StorageS
                     var current = await accounts.Algorithm(job.Owner, job.Id);
                     if (current.Int("revision") != job.Revision || current.Text("sourceKey") != job.SourceKey.ToString() || current.Text("language", "javascript") != job.Language || current.Text("sourceHash") != job.Hash || current.Text("validationAttempt") != job.Attempt.ToString() || await accounts.User(job.Owner) is null) continue;
                     lease = Guid.NewGuid();
-                    copied = await CopySnapshot(job.SourceKey, lease.Value, stoppingToken);
+                    copied = await CopySnapshot(job.SourceKey, job.Language, lease.Value, stoppingToken);
                     if (!string.IsNullOrEmpty(job.Hash) && copied.Sha256 != job.Hash) throw new InvalidDataException("Saved source content changed.");
                     var result = await Check(new ExecutionScope { Kind = "user", SubjectId = Guid.Parse(job.Owner) }, copied, stoppingToken, job.Language, updateStored: false);
                     state = ResultState(result, copied.Sha256, job.Language, Guid.Parse(job.Owner));
@@ -194,11 +194,11 @@ public sealed class AlgorithmValidationService(AccountService accounts, StorageS
     }
     private string LeaseDirectory => Path.Combine(settings.DataRoot, "validation-leases");
     private string LeasePath(Guid key) => Path.Combine(LeaseDirectory, key.ToString("D") + ".json");
-    private async Task<SourceReference> CopySnapshot(Guid sourceKey, Guid key, CancellationToken token)
+    private async Task<SourceReference> CopySnapshot(Guid sourceKey, string language, Guid key, CancellationToken token)
     {
         // Persist ownership before creating bytes, so a crash at any copy stage is recoverable.
         await AtomicFile.Json(LeasePath(key), new JsonObject { ["sourceKey"] = key.ToString("D") });
-        await using var input = accounts.Sources.Open(sourceKey);
+        await using var input = accounts.Sources.Open(sourceKey, language);
         return await Exchange.PutReserved(input, key, token);
     }
     private void ReleaseSnapshot(Guid key)

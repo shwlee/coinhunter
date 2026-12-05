@@ -46,6 +46,8 @@ Windows 개발 환경의 테스트 DB 주소는 `127.0.0.1:5433`이고 데이터
 
 PostgreSQL 모드의 알고리즘 원문은 `Backend:DataRoot` 아래 `accounts/postgresql-sources/`에 있다. 기본 데이터 루트는 `backend/data/operations`이며 `backend/.env`에 `Backend__DataRoot`를 지정하면 그 경로를 사용한다.
 
+알고리즘 원문과 재대결용 코드 사본은 JavaScript를 `<GUID>.js`, C#을 `<GUID>.cs`로 저장한다. 기존 `.js` 이름으로 저장된 C# 파일도 언어 메타데이터를 기준으로 읽을 수 있다.
+
 ## 사내 배포 설정
 
 - 운영 API 프로세스에 `Backend__OperationsStore=postgresql`과 `ConnectionStrings__Operations`를 주입한다. 연결 문자열에는 운영 DB 주소·이름·계정·TLS 설정을 사용한다. 로컬 `appsettings.dev.json`은 Development 환경 전용이다.

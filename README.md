@@ -39,7 +39,7 @@ PostgreSQL로 게임 운영 데이터를 저장하려면 [운영 DB 사용 설�
 
 - [로컬 알고리즘 작업실](docs/local-authoring.md): `/editor`에서 프롬프트 생성·코드 가져오기·편집·검사·계정별 저장·테스트 플레이. 기본 인증은 로컬 목업이며 Google OAuth도 지원합니다. 프롬프트 생성에는 외부 AI 연결이나 API 키가 필요하지 않습니다.
 - [Google OAuth 설정](docs/google-auth-setup.md): `backend/.env`에 웹 클라이언트 설정을 입력하고 Google 로그인을 활성화합니다. 실제 Google 로그인 확인과 운영 네트워크 연결은 별도 검증합니다.
-- [계정 데이터 저장 어댑터](docs/storage-adapters.md): 메타데이터와 별도 `.js` 코드 파일, 단일 컨테이너 영구 볼륨, 이후 DB 교체 계약.
+- [레거시 Node 계정 저장 어댑터](docs/storage-adapters.md): 기존 계정 파일과 코드 원문을 불러오는 데 참고할 저장 구조.
 
 - 플레이어별 프로세스·QuickJS 인스턴스를 경기 동안 유지
 - 턴마다 500ms 실행 제한, 시간 초과 후 같은 인스턴스로 계속 진행

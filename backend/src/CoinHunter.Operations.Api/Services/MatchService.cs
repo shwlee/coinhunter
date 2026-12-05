@@ -40,7 +40,7 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
                 language = saved.Text("language", "javascript");
                 if (input.ContainsKey("language") && input.Text("language") != language) throw new ServiceFault(400, "저장 알고리즘의 언어가 일치하지 않습니다.");
                 languagePolicy.Require(language, true);
-                primary = await accounts.Sources.Copy(Guid.Parse(saved.Text("sourceKey")), Exchange);
+                primary = await accounts.Sources.Copy(Guid.Parse(saved.Text("sourceKey")), Exchange, language);
                 staged.Add(primary.SourceKey);
             }
             else primary = upload ?? throw new ServiceFault(400, "알고리즘 코드가 필요합니다.");
@@ -52,7 +52,7 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
                 var previous = await accounts.Algorithm(scope.SubjectId.ToString(), input.Text("opponentHistoryId"), true);
                 var previousLanguage = previous.Text("language", "javascript");
                 languagePolicy.Require(previousLanguage, true);
-                var copied = await accounts.Sources.Copy(Guid.Parse(previous.Text("sourceKey")), Exchange); staged.Add(copied.SourceKey); sources.Add(copied);
+                var copied = await accounts.Sources.Copy(Guid.Parse(previous.Text("sourceKey")), Exchange, previousLanguage); staged.Add(copied.SourceKey); sources.Add(copied);
                 languages.Add(previousLanguage);
             }
             else
@@ -229,7 +229,8 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
             if (!item.Bool("applied") && (!item.Bool("waitForStart") || item.Bool("startRequested")) && scope.Kind == "user" && !new[] { "prepare-expired", "server-shutdown", "account-ended", "runtime-failure", "execution-host-restarted", "recording-failure", "resource-memory-limit", "resource-cleanup-unconfirmed" }.Contains(reason) && snapshot?["game"]?["players"]?[0] is JsonObject)
             {
                 var request = item["request"]!.Deserialize<ExecutionRequest>(Protocol.JsonOptions)!;
-                historySource = (await Exchange.Copy(request.Participants[0].Source.SourceKey, accounts.Sources)).SourceKey;
+                var primary = request.Participants[0];
+                historySource = (await Exchange.Copy(primary.Source.SourceKey, accounts.Sources, primary.Language)).SourceKey;
             }
             await store.Change(data =>
             {

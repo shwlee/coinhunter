@@ -32,7 +32,7 @@ public sealed class AlgorithmsController(SessionService sessions, AccountService
             languages.Require(language, true);
             if (original is not null && original.Text("language", "javascript") != language) throw new ServiceFault(409, "언어를 변경한 코드는 새 알고리즘으로 저장하세요.");
             name = Request.Query["name"].ToString(); revision = int.TryParse(Request.Query["revision"], out var version) ? version : 0;
-            source = await input.Upload(Request, accounts.Sources);
+            source = await input.Upload(Request, accounts.Sources, language);
         }
         else
         {
@@ -40,7 +40,7 @@ public sealed class AlgorithmsController(SessionService sessions, AccountService
             language = json.Text("language", original?.Text("language", "javascript") ?? "javascript");
             languages.Require(language, true);
             if (original is not null && original.Text("language", "javascript") != language) throw new ServiceFault(409, "언어를 변경한 코드는 새 알고리즘으로 저장하세요.");
-            source = await RequestInput.Inline(json, accounts.Sources);
+            source = await RequestInput.Inline(json, accounts.Sources, language);
         }
         JsonObject result;
         try
@@ -49,7 +49,7 @@ public sealed class AlgorithmsController(SessionService sessions, AccountService
         }
         catch (Exception error) when (error is not ServiceFault { Code: ServiceFault.StorageCommitUncertain })
         {
-            await accounts.Sources.Delete(source.SourceKey);
+            await accounts.Sources.Delete(source.SourceKey, language);
             throw;
         }
         await validation.Queue(user.Text("id"), result, source.SourceKey);
@@ -61,7 +61,7 @@ public sealed class AlgorithmsController(SessionService sessions, AccountService
         var user = await sessions.Require(HttpContext); var item = await accounts.Algorithm(user.Text("id"), id.ToString()); var metadata = JsonData.Metadata(item);
         if (Request.Query["metadata"] != "1")
         {
-            await using var file = accounts.Sources.Open(Guid.Parse(item.Text("sourceKey")));
+            await using var file = accounts.Sources.Open(Guid.Parse(item.Text("sourceKey")), item.Text("language", "javascript"));
             if (file.Length > 2 * 1024 * 1024) throw new ServiceFault(413, "큰 코드는 코드 파일 다운로드 경로를 사용하세요.");
             using var reader = new StreamReader(file); metadata["source"] = await reader.ReadToEndAsync(HttpContext.RequestAborted);
         }
@@ -88,7 +88,7 @@ public sealed class AlgorithmsController(SessionService sessions, AccountService
             state.Remove("diagnostic");state.Remove("inspection");state.Remove("sampleFailures");
         }
         Response.Headers["X-Coinhunter-Metadata"] = Uri.EscapeDataString(metadata.ToJsonString());
-        return File(accounts.Sources.Open(Guid.Parse(item.Text("sourceKey"))), "text/plain; charset=utf-8");
+        return File(accounts.Sources.Open(Guid.Parse(item.Text("sourceKey")), item.Text("language", "javascript")), "text/plain; charset=utf-8");
     }
     [HttpPost("/api/algorithms/validate")]
     [HttpPost("/api/game/validate")]

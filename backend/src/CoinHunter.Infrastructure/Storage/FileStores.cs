@@ -125,16 +125,27 @@ internal sealed class FileStorageLease : IDisposable
     public void Dispose() => lease.Dispose();
 }
 
-public sealed class FileSourceStore(string root) : ISourceStore
+public sealed class FileSourceStore(string root, bool preserveLanguageExtension = false) : ISourceStore
 {
     public string Root { get; } = Path.GetFullPath(root);
-    public string PathFor(Guid key) => key == Guid.Empty ? throw new ServiceFault(400, "잘못된 코드 참조입니다.") : Path.Combine(Root, key.ToString("D") + ".js");
-    public Task<SourceReference> Put(Stream input, CancellationToken cancellationToken = default) => PutReserved(input, Guid.NewGuid(), cancellationToken);
+    public string PathFor(Guid key, string language = "javascript")
+    {
+        if (key == Guid.Empty) throw new ServiceFault(400, "잘못된 코드 참조입니다.");
+        return Path.Combine(Root, key.ToString("D") + (preserveLanguageExtension && language == "csharp" ? ".cs" : ".js"));
+    }
+    public string ResolvePath(Guid key, string language = "javascript")
+    {
+        var path = PathFor(key, language);
+        // Older persistent stores named C# originals and history snapshots with a .js suffix.
+        return preserveLanguageExtension && language == "csharp" && !File.Exists(path) ? PathFor(key) : path;
+    }
+    public Task<SourceReference> Put(Stream input, CancellationToken cancellationToken = default, string language = "javascript") =>
+        PutReserved(input, Guid.NewGuid(), cancellationToken, language);
     // Internal lifecycle callers reserve the key in an ownership receipt before copying.
-    public async Task<SourceReference> PutReserved(Stream input, Guid key, CancellationToken cancellationToken = default)
+    public async Task<SourceReference> PutReserved(Stream input, Guid key, CancellationToken cancellationToken = default, string language = "javascript")
     {
         Directory.CreateDirectory(Root);
-        var path = PathFor(key);
+        var path = PathFor(key, language);
         var temporary = path + ".tmp";
         var committed = false;
         var ownsTemporary = false;
@@ -162,22 +173,22 @@ public sealed class FileSourceStore(string root) : ISourceStore
             }
             File.Move(temporary, path);
             committed = true;
-            return await Describe(key);
+            return await Describe(key, language);
         }
         catch { if (committed) File.Delete(path); throw; }
         finally { if (ownsTemporary) File.Delete(temporary); }
     }
     // File handle is the read lease. Old immutable versions are retained until offline reconciliation.
-    public FileStream Open(Guid key) => new(PathFor(key), FileMode.Open, FileAccess.Read, FileShare.Read, 65536, FileOptions.Asynchronous | FileOptions.SequentialScan);
-    public async Task<SourceReference> Describe(Guid key)
+    public FileStream Open(Guid key, string language = "javascript") => new(ResolvePath(key, language), FileMode.Open, FileAccess.Read, FileShare.Read, 65536, FileOptions.Asynchronous | FileOptions.SequentialScan);
+    public async Task<SourceReference> Describe(Guid key, string language = "javascript")
     {
-        await using var stream = Open(key);
+        await using var stream = Open(key, language);
         return new SourceReference { SourceKey = key, ByteLength = stream.Length, Sha256 = Convert.ToHexString(await SHA256.HashDataAsync(stream)).ToLowerInvariant() };
     }
-    public async Task<SourceReference> Copy(Guid key, ISourceStore destination)
+    public async Task<SourceReference> Copy(Guid key, ISourceStore destination, string language = "javascript")
     {
-        await using var stream = Open(key);
-        return await destination.Put(stream);
+        await using var stream = Open(key, language);
+        return await destination.Put(stream, language: language);
     }
-    public Task Delete(Guid key) { File.Delete(PathFor(key)); return Task.CompletedTask; }
+    public Task Delete(Guid key, string language = "javascript") { File.Delete(PathFor(key, language)); return Task.CompletedTask; }
 }

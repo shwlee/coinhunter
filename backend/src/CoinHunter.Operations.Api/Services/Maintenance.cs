@@ -54,9 +54,15 @@ public static class Maintenance
         }
         if (args[0] is "inspect" or "reconcile")
         {
-            var referenced = await store.Read(data => JsonData.Array(data, "algorithms").Concat(JsonData.Array(data, "history")).OfType<JsonObject>().Select(item => Guid.Parse(item.Text("sourceKey"))).ToHashSet(), "algorithms", "history");
-            var missing = referenced.Where(key => !File.Exists(sources.PathFor(key))).ToArray();
-            var orphans = Directory.Exists(sources.Root) ? Directory.EnumerateFiles(sources.Root, "*.js").Where(path => Guid.TryParseExact(Path.GetFileNameWithoutExtension(path), "D", out var key) && !referenced.Contains(key)).ToArray() : [];
+            var referenced = await store.Read(data => JsonData.Array(data, "algorithms").Concat(JsonData.Array(data, "history")).OfType<JsonObject>()
+                .Select(item => sources.ResolvePath(Guid.Parse(item.Text("sourceKey")), item.Text("language", "javascript")))
+                .ToHashSet(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal), "algorithms", "history");
+            var missing = referenced.Where(path => !File.Exists(path)).ToArray();
+            var orphans = Directory.Exists(sources.Root)
+                ? Directory.EnumerateFiles(sources.Root)
+                    .Where(path => Path.GetExtension(path).ToLowerInvariant() is ".js" or ".cs"
+                        && Guid.TryParseExact(Path.GetFileNameWithoutExtension(path), "D", out _) && !referenced.Contains(path)).ToArray()
+                : [];
             Console.WriteLine($"Referenced sources: {referenced.Count}; missing: {missing.Length}; unreferenced: {orphans.Length}.");
             if (missing.Length > 0) throw new InvalidDataException("Missing referenced source files. Restore the coordinated backup before serving.");
             if (args[0] == "reconcile" && args.Length == 2 && args[1] == "--apply") foreach (var path in orphans) File.Delete(path);

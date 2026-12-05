@@ -23,5 +23,6 @@ public static class OperationsStorage
             : new FileAccountStore(settings);
 
     public static FileSourceStore Sources(IConfiguration configuration, StorageSettings settings) =>
-        new(Path.Combine(settings.DataRoot, "accounts", UsesPostgreSql(configuration) ? "postgresql-sources" : "sources"));
+        new(Path.Combine(settings.DataRoot, "accounts", UsesPostgreSql(configuration) ? "postgresql-sources" : "sources"),
+            preserveLanguageExtension: true);
 }

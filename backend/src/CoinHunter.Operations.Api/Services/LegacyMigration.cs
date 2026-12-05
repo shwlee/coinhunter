@@ -20,7 +20,9 @@ public static class LegacyMigration
             if (!Guid.TryParseExact(user.Text("id"), "D", out _) || !userIds.Add(user.Text("id")) || user.Text("role") is not ("user" or "admin") || user["active"] is not JsonValue) throw new InvalidDataException("Invalid user export.");
         var identities = JsonData.Array(data, "identities").OfType<JsonObject>().ToArray();
         if (identities.Any(link => !userIds.Contains(link.Text("userId")) || link.Text("provider") != "google" || string.IsNullOrEmpty(link.Text("subject"))) || identities.GroupBy(link => (link.Text("provider"), link.Text("subject"))).Any(group => group.Count() != 1)) throw new InvalidDataException("Invalid/duplicate identity links.");
-        var files = new Dictionary<Guid, string?>();
+        var sourceFiles = new FileSourceStore(Path.Combine(source, "accounts/sources"), preserveLanguageExtension: true);
+        var destinationFiles = new FileSourceStore(Path.Combine(destination, "accounts/sources"), preserveLanguageExtension: true);
+        var files = new Dictionary<(Guid Key, string Language), string?>();
         var inline = new Dictionary<Guid, string>();
         foreach (var collection in new[] { "algorithms", "history" })
         {
@@ -28,16 +30,17 @@ public static class LegacyMigration
             foreach (var item in data[collection]!.AsArray().OfType<JsonObject>())
             {
                 if (!Guid.TryParseExact(item.Text("id"), "D", out _) || !ids.Add(item.Text("id")) || !userIds.Contains(item.Text("ownerId"))) throw new InvalidDataException("Invalid ownership/identifier in export.");
+                var language = item.Text("language") == "csharp" ? "csharp" : "javascript";
                 if (item["source"] is JsonValue text)
                 {
-                    var key = Guid.NewGuid(); inline.Add(key, text.GetValue<string>()); files[key] = null; item["sourceKey"] = key.ToString(); item.Remove("source");
+                    var key = Guid.NewGuid(); inline.Add(key, text.GetValue<string>()); files[(key, language)] = null; item["sourceKey"] = key.ToString(); item.Remove("source");
                 }
                 else
                 {
                     if (!Guid.TryParseExact(item.Text("sourceKey"), "D", out var key)) throw new InvalidDataException("Invalid source reference.");
-                    var path = Path.Combine(source, "accounts/sources", key + ".js");
+                    var path = sourceFiles.ResolvePath(key, language);
                     if (!File.Exists(path)) throw new InvalidDataException("Missing source in export.");
-                    files[key] = path;
+                    files[(key, language)] = path;
                 }
             }
         }
@@ -62,9 +65,9 @@ public static class LegacyMigration
         // Source is an offline export. Original Node locks/writers cannot be made compatible by this importer.
         using var lease = new FileAccountStore(settings);
         var marker = Path.Combine(destination, ".migration.in-progress"); await File.WriteAllTextAsync(marker, "offline export import");
-        foreach (var (key, path) in files)
+        foreach (var ((key, language), path) in files)
         {
-            var target = Path.Combine(destination, "accounts/sources", key + ".js"); Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            var target = destinationFiles.PathFor(key, language); Directory.CreateDirectory(destinationFiles.Root);
             if (path is null) await File.WriteAllTextAsync(target, inline[key], new UTF8Encoding(false));
             else File.Copy(path, target, false);
         }

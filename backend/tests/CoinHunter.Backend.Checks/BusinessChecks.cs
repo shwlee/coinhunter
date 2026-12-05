@@ -150,8 +150,18 @@ internal static class BusinessChecks
             {
                 var export = Path.Combine(directory, "export"); Directory.CreateDirectory(Path.Combine(export, "accounts/sources"));
                 var snapshot = await store.Read(data => data.CloneObject()); snapshot.Remove("matches");
-                await AtomicFile.Json(Path.Combine(export, "accounts/store.json"), snapshot);
                 foreach (var path in Directory.EnumerateFiles(sources.Root, "*.js")) File.Copy(path, Path.Combine(export, "accounts/sources", Path.GetFileName(path)));
+                var exportSources = new FileSourceStore(Path.Combine(export, "accounts/sources"), preserveLanguageExtension: true);
+                foreach (var extensionLanguage in new[] { "javascript", "csharp" })
+                {
+                    var csharp = await exportSources.Put(new MemoryStream("public class Player {}"u8.ToArray()), language: extensionLanguage);
+                    snapshot["algorithms"]!.AsArray().Add(new JsonObject
+                    {
+                        ["id"] = Guid.NewGuid().ToString(), ["ownerId"] = mock.Text("id"), ["sourceKey"] = csharp.SourceKey.ToString(),
+                        ["language"] = "csharp", ["sourceHash"] = csharp.Sha256
+                    });
+                }
+                await AtomicFile.Json(Path.Combine(export, "accounts/store.json"), snapshot);
                 var importedRoot = Path.Combine(directory, "imported");
                 var importConfig = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
                 {
@@ -166,7 +176,13 @@ internal static class BusinessChecks
                 using var imported = new FileAccountStore(importSettings);
                 var restored = await imported.Read(data => data.CloneObject());
                 Require(JsonNode.DeepEquals(snapshot["users"], restored["users"])); Require(JsonNode.DeepEquals(snapshot["identities"], restored["identities"])); Require(JsonNode.DeepEquals(snapshot["algorithms"], restored["algorithms"]));
-                foreach (var item in restored["algorithms"]!.AsArray().OfType<JsonObject>()) Require(File.Exists(Path.Combine(importedRoot, "accounts/sources", item.Text("sourceKey") + ".js")));
+                var importedSources = new FileSourceStore(Path.Combine(importedRoot, "accounts/sources"), preserveLanguageExtension: true);
+                foreach (var item in restored["algorithms"]!.AsArray().OfType<JsonObject>())
+                {
+                    var key = Guid.Parse(item.Text("sourceKey")); var language = item.Text("language", "javascript");
+                    Require(File.Exists(importedSources.PathFor(key, language)));
+                    if (language == "csharp") Require((await importedSources.Describe(key, language)).Sha256 == item.Text("sourceHash"));
+                }
                 Require(restored["matches"]!.AsArray().Count == 0);
             });
             await Check("last administrator and stale expected user state are protected", async () =>

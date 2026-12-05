@@ -22,11 +22,11 @@ public interface IAccountStore
 
 public interface ISourceStore
 {
-    Task<SourceReference> Put(Stream input, CancellationToken cancellationToken = default);
-    FileStream Open(Guid key);
-    Task<SourceReference> Describe(Guid key);
-    Task<SourceReference> Copy(Guid key, ISourceStore destination);
-    Task Delete(Guid key);
+    Task<SourceReference> Put(Stream input, CancellationToken cancellationToken = default, string language = "javascript");
+    FileStream Open(Guid key, string language = "javascript");
+    Task<SourceReference> Describe(Guid key, string language = "javascript");
+    Task<SourceReference> Copy(Guid key, ISourceStore destination, string language = "javascript");
+    Task Delete(Guid key, string language = "javascript");
 }
 
 public interface IMapStore

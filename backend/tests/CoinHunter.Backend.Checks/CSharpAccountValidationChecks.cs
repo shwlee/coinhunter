@@ -38,7 +38,7 @@ internal static class CSharpAccountValidationChecks
             ["Backend:CSharpValidation:HostAssembly"] = host
         }).Build();
         var settings = new StorageSettings(config); var content = new GameContent(settings); var backend = BackendSettings.Read(config, new LocalEnvironment(), Protocol.OperationsService);
-        using var accountsStore = new FileAccountStore(settings); var sources = new FileSourceStore(Path.Combine(settings.DataRoot, "accounts/sources")); var accounts = new AccountService(accountsStore, sources);
+        using var accountsStore = new FileAccountStore(settings); var sources = OperationsStorage.Sources(config, settings); var accounts = new AccountService(accountsStore, sources);
         var user = await accounts.Login("c4c@company.test"); var owner = user.Text("id"); var scope = new ExecutionScope { Kind = "user", SubjectId = Guid.Parse(owner) };
         var resourceSettings = new ExecutionResourceSettings(config); var resources = new ExecutionResources(resourceSettings); var hostManager = new CSharpHostManager(resources); await hostManager.StartAsync(default);
         await using var candidate = new CSharpValidationService(settings, content, resources, hostManager, config);
@@ -47,7 +47,7 @@ internal static class CSharpAccountValidationChecks
         using var validation = new AlgorithmValidationService(accounts, settings, content, client); await validation.StartAsync(default);
         string Code(string body) => "public class Player{public void Initialize(int n,int c,int r){}public string GetName(){return \"account\";}public int MoveNext(int[] map,int p,int[] items){" + body + "}}";
         async Task<(JsonObject Item, SourceReference Source)> Save(string source, string name, string language = "csharp")
-        { var reference = await sources.Put(new MemoryStream(Encoding.UTF8.GetBytes(source))); return (await accounts.Save(owner, null, name, 0, reference.SourceKey, reference.Sha256, language), reference); }
+        { var reference = await sources.Put(new MemoryStream(Encoding.UTF8.GetBytes(source)), language: language); return (await accounts.Save(owner, null, name, 0, reference.SourceKey, reference.Sha256, language), reference); }
         async Task<JsonObject> Wait(JsonObject item)
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(45));
@@ -75,7 +75,10 @@ internal static class CSharpAccountValidationChecks
             Assert(receipt.Text("state") == "passed" && !receipt.Bool("executionAllowed"), "Real C# report not applied as candidate-only pass.");
             Assert(receipt["artifact"]?.Text("sourceHash") == good.Source.Sha256 && receipt["artifact"]?.Text("fixtureHash") == content.PreflightHash, "Artifact/source/fixture identity missing.");
             Assert(transport.LastLanguage == "csharp" && transport.LastClient == "execution-candidate-validation", "Language or preparation timeout transport not selected.");
-            Assert(!saved.ContainsKey("source") && File.Exists(sources.PathFor(good.Source.SourceKey)), "Account metadata contains code or original lost.");
+            Assert(!saved.ContainsKey("source")
+                && File.Exists(Path.Combine(sources.Root, good.Source.SourceKey + ".cs"))
+                && !File.Exists(Path.Combine(sources.Root, good.Source.SourceKey + ".js")),
+                "C# original was not stored as .cs or account metadata contains the code.");
             var key = receipt["artifact"]!.Text("key");
             var reportFiles = Directory.GetFiles(Path.Combine(settings.ExecutionRoot, "csharp", "reports"), "*.json", SearchOption.AllDirectories);
             Assert(reportFiles.Length == 1, "Execution-owned report not persisted.");
@@ -92,7 +95,7 @@ internal static class CSharpAccountValidationChecks
             var bad = await Save(Code("try{return 0;}catch{return -1;}"), "static failure");
             await Queue(bad.Item, bad.Source.SourceKey); var failed = await Wait(bad.Item);
             Assert(failed["validation"]?.Text("state") == "failed" && failed["validation"]?["diagnostic"]?.Text("stage") == "compile", "Static failure lost at account boundary.");
-            Assert(failed["validation"]?["artifact"] is null && File.Exists(sources.PathFor(bad.Source.SourceKey)), "Static failure discarded source or published artifact.");
+            Assert(failed["validation"]?["artifact"] is null && File.Exists(sources.PathFor(bad.Source.SourceKey, "csharp")), "Static failure discarded source or published artifact.");
             var slow = await Save(Code("while(true){}"), "timeout");
             await Queue(slow.Item, slow.Source.SourceKey); var timeout = await Wait(slow.Item);
             Assert(timeout["validation"]?.Text("state") == "failed" && timeout["validation"]?["diagnostic"]?.Text("code") == "AR012", "Runtime timeout lost at account boundary.");
@@ -104,14 +107,14 @@ internal static class CSharpAccountValidationChecks
             var many=await Save(Code(string.Concat(Enumerable.Range(0,500).Select(i=>$"int x{i}=System.Environment.TickCount;"))+"return 3;"),"many diagnostics");
             await Queue(many.Item,many.Source.SourceKey);var manyState=(await Wait(many.Item))["validation"]!;
             Assert(manyState.Text("state")=="failed"&&manyState["diagnostic"]?.Text("stage")=="compile"&&manyState["diagnostic"]?.Int("omittedDiagnostics")>0,"Many diagnostics became unverified infrastructure failure at account boundary.");
-            Assert(await File.ReadAllTextAsync(sources.PathFor(many.Source.SourceKey))==Code(string.Concat(Enumerable.Range(0,500).Select(i=>$"int x{i}=System.Environment.TickCount;"))+"return 3;"),"Large invalid original was modified.");
+            Assert(await File.ReadAllTextAsync(sources.PathFor(many.Source.SourceKey, "csharp"))==Code(string.Concat(Enumerable.Range(0,500).Select(i=>$"int x{i}=System.Environment.TickCount;"))+"return 3;"),"Large invalid original was modified.");
 
             // Same bytes in another language must not inherit this language's report.
-            var same = await accounts.Save(owner, null, "same bytes, JS", 0, good.Source.SourceKey, good.Source.Sha256, "javascript");
-            var exchange = new FileSourceStore(settings.ExchangeRoot); var copied = await sources.Copy(good.Source.SourceKey, exchange);
+            var same = await Save(await File.ReadAllTextAsync(sources.PathFor(good.Source.SourceKey, "csharp")), "same bytes, JS", "javascript");
+            var exchange = new FileSourceStore(settings.ExchangeRoot); var copied = await sources.Copy(good.Source.SourceKey, exchange, "csharp");
             var callsBefore = transport.Calls;
             var pass = await validation.Check(scope, copied, language: "csharp");
-            Assert((await accounts.Algorithm(owner, same.Text("id")))["validation"]?.Text("state") == "unverified", "C# result crossed a language boundary.");
+            Assert(same.Source.Sha256 == good.Source.Sha256 && (await accounts.Algorithm(owner, same.Item.Text("id")))["validation"]?.Text("state") == "unverified", "C# result crossed a language boundary.");
             Assert(pass.Bool("ok") && transport.Calls == callsBefore + 1, "Manual C# recheck did not execute.");
             foreach (var mutate in new Action<JsonObject>[]
             {
@@ -137,7 +140,7 @@ internal static class CSharpAccountValidationChecks
 
             var race = await Save(Code("return -1;"), "stale revision"); transport.Pause();
             await Queue(race.Item, race.Source.SourceKey); await transport.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            var replacement = await sources.Put(new MemoryStream(Encoding.UTF8.GetBytes(Code("return 0;"))));
+            var replacement = await sources.Put(new MemoryStream(Encoding.UTF8.GetBytes(Code("return 0;"))), language: "csharp");
             var current = await accounts.Save(owner, race.Item.Text("id"), "replacement", 1, replacement.SourceKey, replacement.Sha256, "csharp");
             transport.Release.TrySetResult(); await transport.Completed.Task.WaitAsync(TimeSpan.FromSeconds(45));
             // Stop drains the job's final account CAS before inspecting the replacement.
@@ -148,12 +151,14 @@ internal static class CSharpAccountValidationChecks
             Assert(!await accounts.SetValidation(owner, current.Text("id"), 2, replacement.SourceKey, new JsonObject { ["state"] = "passed" }, "csharp", good.Source.Sha256), "Wrong-hash CAS accepted.");
             Assert(!await accounts.SetValidation(Guid.NewGuid().ToString(), current.Text("id"), 2, replacement.SourceKey, new JsonObject { ["state"] = "passed" }, "csharp", replacement.Sha256), "Foreign owner CAS accepted.");
 
+            // Simulate an original from before language-specific storage, keeping the saved GUID and hash.
+            File.Move(sources.PathFor(good.Source.SourceKey, "csharp"), sources.PathFor(good.Source.SourceKey));
             using (var restarted = new AlgorithmValidationService(accounts, settings, content, client))
             {
                 callsBefore = transport.Calls; await restarted.StartAsync(default);
                 Assert((await accounts.Algorithm(owner, slow.Item.Text("id")))["validation"]?.Text("state") == "stale" && transport.Calls == callsBefore, "Restart silently reused candidate report.");
                 var reload = await accounts.Algorithm(owner, good.Item.Text("id")); await restarted.Queue(owner, reload, good.Source.SourceKey); var restored = await Wait(good.Item);
-                Assert(restored["validation"]?.Text("state") == "passed" && restored["validation"]?["artifact"]?.Text("key") == key, "Explicit recheck did not reuse immutable artifact.");
+                Assert(restored["validation"]?.Text("state") == "passed" && restored["validation"]?["artifact"]?.Text("key") == key, "Recheck could not read the legacy .js original or reuse its immutable artifact.");
                 transport.Pause(); var cancel = await accounts.Algorithm(owner, slow.Item.Text("id"));
                 await Queue(cancel, slow.Source.SourceKey, restarted); await transport.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
                 await restarted.StopAsync(default);
