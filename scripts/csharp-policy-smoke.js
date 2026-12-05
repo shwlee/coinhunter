@@ -179,7 +179,7 @@ try {
   const frame = page.frameLocator('#game');
   await frame.locator('#start-button:enabled').waitFor({ timeout: 60000 });
   const started = page.waitForResponse(
-    (r) => r.url().endsWith('/api/matches') && r.request().method() === 'POST',
+    (r) => r.url().endsWith('/api/matches/prepare') && r.request().method() === 'POST',
     { timeout: 60000 },
   );
   await frame.locator('#start-button').click();

@@ -90,12 +90,13 @@ try {
     await page.click('#position-next');
     const created = page.waitForResponse(
       (response) =>
-        response.url().endsWith('/api/matches') && response.request().method() === 'POST',
+        response.url().endsWith('/api/matches/prepare') && response.request().method() === 'POST',
     );
     await page.click('#start-button');
     const response = await created;
     assert.equal(response.status(), 201, await response.text());
     const id = (await response.json()).id;
+    await page.locator('#stop-button').waitFor();
     await page.waitForTimeout(6500);
     const trace = await page.evaluate(() => window.motionTrace);
     await page.request.delete(base + '/api/matches/' + id);

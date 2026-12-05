@@ -1630,6 +1630,9 @@ footer > span:last-child {
 .arena-overlay.counting-down > :not(.start-countdown) {
   display: none !important;
 }
+.arena-overlay.preparing-match > :not(#match-loading) {
+  display: none !important;
+}
 .arena-overlay.show-game-over {
   background: #0c142099;
   backdrop-filter: none;

@@ -78,7 +78,7 @@ export function createFrontendServer({ operationsUrl, publicUrl }) {
     // Each internal phase is bounded separately; preserve those server-owned waits.
     const path = new URL(req.url, external).pathname;
     const timeout =
-      req.method === 'POST' && path === '/api/matches'
+      req.method === 'POST' && ['/api/matches', '/api/matches/prepare'].includes(path)
         ? 360000
         : req.method === 'POST' && ['/api/algorithms/validate', '/api/game/validate'].includes(path)
           ? 150000

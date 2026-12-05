@@ -2,6 +2,42 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createGameServer } from '../backend/node/src/server.js';
 
+test('legacy server waits for a separate start request after preparing a match', async (t) => {
+  const { server, close } = createGameServer();
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(close);
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const mapsResponse = await fetch(base + '/api/maps');
+  const cookie = mapsResponse.headers.get('set-cookie').split(';')[0];
+  const { maps } = await mapsResponse.json();
+  const prepared = await fetch(base + '/api/matches/prepare', {
+    method: 'POST',
+    headers: { cookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      mapId: maps[0].id,
+      dummyCount: 0,
+      blackMatter: false,
+      destroyWalls: false,
+      source:
+        'module.exports = class { initialize() {} getName() { return "ready"; } moveNext() { return -1; } };',
+    }),
+  });
+  assert.equal(prepared.status, 201);
+  const { id, state } = await prepared.json();
+  assert.equal(state, 'prepared');
+  const matchUrl = `${base}/api/matches/${id}`;
+  assert.equal((await fetch(matchUrl, { headers: { cookie } })).status, 409);
+  assert.equal((await fetch(`${matchUrl}/start`, { method: 'POST' })).status, 404);
+  assert.equal(
+    (await fetch(`${matchUrl}/start`, { method: 'POST', headers: { cookie } })).status,
+    200,
+  );
+  assert.equal(
+    (await (await fetch(matchUrl, { headers: { cookie } })).json()).game.status,
+    'playing',
+  );
+});
+
 test(
   'guest upload/start, ownership, invalid origin, stop and cleanup',
   { timeout: 20000 },

@@ -182,7 +182,7 @@ try {
   await game.locator('#map-select').selectOption(map.id);
   await game.locator('input[name="start-slot"][value="3"]').check();
   const created = page.waitForResponse(
-    (r) => new URL(r.url()).pathname === '/api/matches' && r.request().method() === 'POST',
+    (r) => new URL(r.url()).pathname === '/api/matches/prepare' && r.request().method() === 'POST',
   );
   await game.locator('#start-button').click();
   const response = await created;
@@ -285,7 +285,7 @@ try {
   await game.locator('#map-select').selectOption(map.id);
   await game.locator('input[name="start-slot"][value="0"]').check();
   const secondCreated = page.waitForResponse(
-    (r) => new URL(r.url()).pathname === '/api/matches' && r.request().method() === 'POST',
+    (r) => new URL(r.url()).pathname === '/api/matches/prepare' && r.request().method() === 'POST',
   );
   await game.locator('#start-button').click();
   const secondResponse = await secondCreated;

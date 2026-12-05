@@ -146,7 +146,8 @@ try {
   await duelPage.click('#settings-next');
   await duelPage.click('#position-next');
   const duelCreated = duelPage.waitForResponse(
-    (response) => response.url().endsWith('/api/matches') && response.request().method() === 'POST',
+    (response) =>
+      response.url().endsWith('/api/matches/prepare') && response.request().method() === 'POST',
   );
   await duelPage.click('#start-button');
   const duelResponse = await duelCreated;
@@ -322,7 +323,10 @@ try {
   const preparedLayout = await arenaLayout(page);
   let startsDuringCountdown = 0;
   const countStarts = (request) => {
-    if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/matches')
+    if (
+      request.method() === 'POST' &&
+      /^\/api\/matches\/[^/]+\/start$/.test(new URL(request.url()).pathname)
+    )
       startsDuringCountdown++;
   };
   page.on('request', countStarts);

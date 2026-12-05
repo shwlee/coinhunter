@@ -42,6 +42,8 @@ public static class ApiCatalog
         new("PUT", "/api/admin/maps/{id}/draft", "admin", 5, "draft JSON + expectedRevision", "{map,state}"),
         new("POST", "/api/game/validate", "guest-or-user", 6, "text/plain + query:language; C# requires user-beta", "200/400 diagnostic"),
         new("POST", "/api/matches", "guest-or-user", 6, "text/plain + X-Coinhunter-Options:language; legacy JSON; history language resolved by server", "201 {id}"),
+        new("POST", "/api/matches/prepare", "guest-or-user", 6, "same input as POST /api/matches", "201 {id,state:prepared}"),
+        new("POST", "/api/matches/{id}/start", "match-owner", 6, "prepared match", "{ok}"),
         new("GET", "/api/matches/{id}", "match-owner", 6, "none", "{sequence,game,logs}"),
         new("GET", "/api/matches/{id}/events", "match-owner", 6, "SSE subscription", "event:snapshot; data:{sequence,game,logs}"),
         new("DELETE", "/api/matches/{id}", "match-owner", 6, "none", "{ok}"),

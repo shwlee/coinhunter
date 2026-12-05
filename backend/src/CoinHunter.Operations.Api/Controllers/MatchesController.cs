@@ -15,7 +15,10 @@ public sealed class MatchesController(SessionService sessions, MatchService matc
         return new ExecutionScope { Kind = user is null ? "guest" : "user", SubjectId = Guid.Parse(user?.Text("id") ?? sessions.Guest(HttpContext)) };
     }
     [HttpPost("/api/matches")]
-    public async Task<IActionResult> Create()
+    public Task<IActionResult> Create() => CreateMatch(waitForStart: false);
+    [HttpPost("/api/matches/prepare")]
+    public Task<IActionResult> Prepare() => CreateMatch(waitForStart: true);
+    private async Task<IActionResult> CreateMatch(bool waitForStart)
     {
         var scope = await Scope(); JsonObject options; SourceReference? source = null;
         if (RequestInput.IsSource(Request))
@@ -33,7 +36,14 @@ public sealed class MatchesController(SessionService sessions, MatchService matc
         }
         var key = Request.Headers["Idempotency-Key"];
         if (key.Count > 1) throw new ServiceFault(400, "요청 ID는 하나만 지정하세요.");
-        return StatusCode(201, new { id = await matches.Create(scope, options, source, key.Count == 0 ? null : key[0]) });
+        var id = await matches.Create(scope, options, source, key.Count == 0 ? null : key[0], waitForStart);
+        return waitForStart ? StatusCode(201, new { id, state = "prepared" }) : StatusCode(201, new { id });
+    }
+    [HttpPost("/api/matches/{id:guid}/start")]
+    public async Task<IActionResult> Start(Guid id)
+    {
+        await matches.StartPrepared(id.ToString(), await Scope());
+        return Ok(new { ok = true });
     }
     [HttpGet("/api/matches/{id:guid}")]
     public async Task<IActionResult> Get(Guid id) => Ok(await matches.View(id.ToString(), await Scope()));

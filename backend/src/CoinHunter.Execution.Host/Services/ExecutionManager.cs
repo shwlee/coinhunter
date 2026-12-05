@@ -332,7 +332,12 @@ public sealed class ExecutionManager : IHostedService, IDisposable
     private async Task ExpirePreparation(ExecutionRecord record)
     {
         await Task.Delay(TimeSpan.FromSeconds(30));
-        if (record.State == "prepared" && !record.Closed.Task.IsCompleted) await Stop(record, "prepare-expired");
+        lock (record.Gate)
+        {
+            if (record.State != "prepared" || record.Closed.Task.IsCompleted || record.StopReason is not null) return;
+            record.StopReason = "prepare-expired";
+        }
+        await Stop(record, "prepare-expired");
     }
     private static async Task Send(ExecutionRecord record, string type, JsonElement payload)
     {
@@ -400,7 +405,7 @@ public sealed class ExecutionManager : IHostedService, IDisposable
         lock (record.Gate)
         {
             if (record.State == "running") return;
-            if (record.State != "prepared") throw new ServiceFault(409, "준비된 실행만 시작할 수 있습니다.");
+            if (record.State != "prepared" || record.StopReason is not null) throw new ServiceFault(409, "준비된 실행만 시작할 수 있습니다.");
             record.State = "running";
         }
         try { await Send(record, "start", JsonSerializer.SerializeToElement(new StartPayload(Guid.NewGuid()), Protocol.JsonOptions)); }
@@ -409,7 +414,7 @@ public sealed class ExecutionManager : IHostedService, IDisposable
     public async Task Stop(ExecutionRecord record, string reason)
     {
         if (record.Closed.Task.IsCompleted) return;
-        record.StopReason = reason;
+        lock (record.Gate) reason = record.StopReason ??= reason;
         record.Preparation.Cancel();
         try { if (record.Process is { HasExited: false }) await Send(record, "stop", JsonSerializer.SerializeToElement(new StopPayload(Guid.NewGuid(), reason), Protocol.JsonOptions)); }
         catch (Exception error) when (error is IOException or InvalidOperationException or OperationCanceledException) { }

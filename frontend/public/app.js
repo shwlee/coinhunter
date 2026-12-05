@@ -392,19 +392,12 @@ $('setup-form').addEventListener('submit', async (event) => {
   controls();
   setError('');
   events?.close();
+  const overlay = $('arena-overlay');
+  overlay.classList.add('preparing-match');
+  $('match-loading').hidden = false;
+  let preparedId;
   try {
-    if (!testMode) {
-      $('arena-overlay').classList.add('counting-down');
-      drawBoard();
-    }
-    $('start-countdown').hidden = testMode;
-    for (const number of testMode ? [] : [3, 2, 1]) {
-      $('countdown-number').textContent = String(number);
-      await new Promise((resolve) => setTimeout(resolve, 1000));
-    }
-    $('countdown-number').textContent = '시작!';
-    if (!testMode) await new Promise((resolve) => setTimeout(resolve, 1000));
-    const response = await fetch('/api/matches', {
+    const prepared = await api('/api/matches/prepare', {
       method: 'POST',
       headers: {
         'Content-Type': 'text/plain; charset=utf-8',
@@ -422,16 +415,34 @@ $('setup-form').addEventListener('submit', async (event) => {
       },
       body: source,
     });
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.error);
-    matchId = data.id;
+    preparedId = prepared.id;
+    if (prepared.state !== 'prepared' || !preparedId)
+      throw new Error('게임 준비 상태를 확인할 수 없습니다.');
+    overlay.classList.remove('preparing-match');
+    $('match-loading').hidden = true;
+    if (!testMode) {
+      overlay.classList.add('counting-down');
+      drawBoard();
+      $('start-countdown').hidden = false;
+      for (const label of ['3', '2', '1', '시작!']) {
+        $('countdown-number').textContent = label;
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+      }
+    }
+    $('start-countdown').hidden = true;
+    overlay.hidden = true;
+    await api(`/api/matches/${preparedId}/start`, { method: 'POST' });
+    matchId = preparedId;
     sessionStorage.setItem(matchStorageKey, matchId);
     connect();
   } catch (error) {
+    overlay.hidden = false;
     setError(error.message);
+    if (preparedId) void fetch(`/api/matches/${preparedId}`, { method: 'DELETE' }).catch(() => {});
   } finally {
+    $('match-loading').hidden = true;
     $('start-countdown').hidden = true;
-    $('arena-overlay').classList.remove('counting-down');
+    overlay.classList.remove('preparing-match', 'counting-down');
     busy = false;
     controls();
   }

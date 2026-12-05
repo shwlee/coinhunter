@@ -16,7 +16,7 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
     private readonly SemaphoreSlim applying = new(1);
     private FileSourceStore Exchange => new(storage.ExchangeRoot);
     private static string Owner(ExecutionScope scope) => scope.Kind + ":" + scope.SubjectId;
-    public async Task<string> Create(ExecutionScope scope, JsonObject input, SourceReference? upload, string? idempotencyKey)
+    public async Task<string> Create(ExecutionScope scope, JsonObject input, SourceReference? upload, string? idempotencyKey, bool waitForStart = false)
     {
         await creation.WaitAsync();
         var staged = new HashSet<Guid>(); if (upload is not null) staged.Add(upload.SourceKey);
@@ -69,7 +69,13 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
             var existing = await store.Read(data => JsonData.Array(data, "matches").OfType<JsonObject>().SingleOrDefault(item => item.Text("owner") == owner && item.Text("requestKey") == requestKey.ToString())?.CloneObject());
             if (existing is not null)
             {
-                if (existing.Text("fingerprint") != fingerprint) throw new ServiceFault(409, "요청 ID의 내용이 이전과 다릅니다.");
+                if (existing.Text("fingerprint") != fingerprint || existing.Bool("waitForStart") != waitForStart) throw new ServiceFault(409, "요청 ID의 내용이 이전과 다릅니다.");
+                if (waitForStart)
+                {
+                    var prepared = await execution.Call(HttpMethod.Get, $"/internal/v1/matches/{existing.Text("id")}");
+                    if (prepared.Text("state") != "prepared" || existing.Bool("startRequested") || existing.Text("stopReason").Length > 0)
+                        throw new ServiceFault(409, "준비가 끝난 대기 중 경기만 다시 확인할 수 있습니다.");
+                }
                 return existing.Text("id");
             }
             var active = await store.Read(data => JsonData.Array(data, "matches").OfType<JsonObject>().Any(item => item.Text("owner") == owner && !item.Bool("completed")));
@@ -94,10 +100,19 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
                 if (scope.Kind == "user" && !JsonData.Array(data, "users").OfType<JsonObject>().Any(user => user.Text("id") == scope.SubjectId.ToString() && user.Bool("active")))
                     throw new ServiceFault(403, "이용할 수 없는 계정입니다.");
                 JsonData.Array(data, "matches").Add(new JsonObject { ["id"] = id.ToString(), ["owner"] = owner, ["scope"] = JsonSerializer.SerializeToNode(scope, Protocol.JsonOptions), ["requestKey"] = requestKey.ToString(), ["fingerprint"] = fingerprint, ["request"] = JsonSerializer.SerializeToNode(request, Protocol.JsonOptions), ["mapName"] = map.Text("name"), ["createdAt"] = DateTimeOffset.UtcNow.ToString("O"), ["completed"] = false, ["applied"] = false });
+                if (waitForStart) JsonData.Find(data, "matches", id.ToString())["waitForStart"] = true;
                 return Task.FromResult(true);
             });
             committed = true;
-            try { await EnsureStarted(request); }
+            try
+            {
+                var view = await PrepareExecution(request);
+                if (waitForStart)
+                {
+                    if (view.Text("state") != "prepared") throw new ServiceFault(409, "경기 준비가 끝나지 않았습니다.");
+                }
+                else if (view.Text("state") == "prepared") await SendStart(id);
+            }
             catch (ServiceFault fault) when (fault.Code == Protocol.AdmissionRejectedCode)
             {
                 // Only a confirmed pre-registration rejection can roll back. An
@@ -113,7 +128,7 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
             finally { creation.Release(); }
         }
     }
-    private async Task EnsureStarted(ExecutionRequest request)
+    private async Task<JsonObject> PrepareExecution(ExecutionRequest request)
     {
         var view = await execution.Call(HttpMethod.Post, "/internal/v1/matches", request, candidateValidation: request.Participants.Any(player => player.Language == "csharp"));
         for (var attempt = 0; view.Text("state") == "accepted" && attempt < 200; attempt++)
@@ -123,7 +138,27 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
         }
         if (view.Text("state") == "accepted") throw new ServiceFault(503, "게임 준비가 지연되고 있습니다. 같은 요청 ID로 다시 확인하세요.");
         if (view.Text("state") == "failed" || view["result"] is JsonObject result && result["snapshot"] is null) throw new ServiceFault(400, "알고리즘을 실행하지 못했습니다. 코드 검사를 실행하세요.");
-        if (view.Text("state") == "prepared") await execution.Call(HttpMethod.Post, $"/internal/v1/matches/{request.MatchId}/start", new StartPayload(Guid.NewGuid()));
+        return view;
+    }
+    private Task<JsonObject> SendStart(Guid matchId) =>
+        execution.Call(HttpMethod.Post, $"/internal/v1/matches/{matchId}/start", new StartPayload(Guid.NewGuid()));
+    public async Task StartPrepared(string id, ExecutionScope scope)
+    {
+        var match = await Owned(id, scope);
+        if (!match.Bool("waitForStart")) throw new ServiceFault(409, "준비 단계에서 만든 경기만 시작할 수 있습니다.");
+        var view = await execution.Call(HttpMethod.Get, $"/internal/v1/matches/{id}");
+        if (view.Text("state") == "running" && match.Bool("startRequested")) return;
+        if (view.Text("state") != "prepared") throw new ServiceFault(409, "준비 대기 시간이 지났거나 종료된 경기입니다. 다시 준비하세요.");
+        await store.Change(data =>
+        {
+            var item = JsonData.Find(data, "matches", id);
+            if (item.Bool("completed") || item.Text("stopReason").Length > 0 ||
+                scope.Kind == "user" && !JsonData.Array(data, "users").OfType<JsonObject>().Any(user => user.Text("id") == scope.SubjectId.ToString() && user.Bool("active")))
+                throw new ServiceFault(409, "이미 종료됐거나 시작할 수 없는 경기입니다.");
+            item["startRequested"] = true;
+            return Task.FromResult(true);
+        });
+        await SendStart(Guid.Parse(id));
     }
     private static JsonNode? Canonical(JsonNode? value) => value switch
     {
@@ -186,7 +221,7 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
             var scope = item["scope"]!.Deserialize<ExecutionScope>(Protocol.JsonOptions)!;
             // Copy once before the metadata transaction. Losing this race leaves an offline-GC orphan, never a broken reference.
             Guid? historySource = null;
-            if (!item.Bool("applied") && scope.Kind == "user" && !new[] { "server-shutdown", "account-ended", "runtime-failure", "execution-host-restarted", "recording-failure", "resource-memory-limit", "resource-cleanup-unconfirmed" }.Contains(reason) && snapshot?["game"]?["players"]?[0] is JsonObject)
+            if (!item.Bool("applied") && (!item.Bool("waitForStart") || item.Bool("startRequested")) && scope.Kind == "user" && !new[] { "prepare-expired", "server-shutdown", "account-ended", "runtime-failure", "execution-host-restarted", "recording-failure", "resource-memory-limit", "resource-cleanup-unconfirmed" }.Contains(reason) && snapshot?["game"]?["players"]?[0] is JsonObject)
             {
                 var request = item["request"]!.Deserialize<ExecutionRequest>(Protocol.JsonOptions)!;
                 historySource = (await Exchange.Copy(request.Participants[0].Source.SourceKey, accounts.Sources)).SourceKey;
@@ -254,7 +289,7 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
         catch (ServiceFault fault) when (fault.Status == 404) { }
         if (view is null && ended.Length == 0)
         {
-            if (request.Participants.Any(player => player.Language == "csharp") && !languagePolicy.CSharpEnabled) ended = "prepare-failed";
+            if (item.Bool("waitForStart") || request.Participants.Any(player => player.Language == "csharp") && !languagePolicy.CSharpEnabled) ended = "prepare-failed";
             else
             {
                 try { view = await execution.Call(HttpMethod.Post, "/internal/v1/matches", request, candidateValidation: request.Participants.Any(player => player.Language == "csharp")); }
@@ -268,6 +303,6 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
             view = await execution.Call(HttpMethod.Get, $"/internal/v1/matches/{request.MatchId}");
             await Apply(item, view);
         }
-        else if (view?.Text("state") == "prepared") await execution.Call(HttpMethod.Post, $"/internal/v1/matches/{request.MatchId}/start", new StartPayload(Guid.NewGuid()));
+        else if (view?.Text("state") == "prepared" && (!item.Bool("waitForStart") || item.Bool("startRequested"))) await SendStart(request.MatchId);
     }
 }

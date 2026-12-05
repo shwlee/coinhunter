@@ -250,7 +250,11 @@ export function createGameServer({
         response.end(sampleSource);
         return;
       }
-      if (request.method === 'POST' && url.pathname === '/api/matches') {
+      if (
+        request.method === 'POST' &&
+        ['/api/matches', '/api/matches/prepare'].includes(url.pathname)
+      ) {
+        const waitForStart = url.pathname.endsWith('/prepare');
         if (closing) {
           json(response, 503, { error: '서버 종료 중입니다.' });
           return;
@@ -367,6 +371,8 @@ export function createGameServer({
             owner,
             match,
             initializing: true,
+            started: false,
+            prepareExpiry: null,
             createdAt: Date.now(),
             streams: new Set(),
           };
@@ -374,9 +380,11 @@ export function createGameServer({
           pendingOwners.delete(owner);
           sourceOwnedByMatch = true;
           match.once('closed', () => {
+            clearTimeout(record.prepareExpiry);
             record.finishedAt = Date.now();
             if (
               user &&
+              record.started &&
               match.state &&
               !['server-shutdown', 'account-ended', 'runtime-failure'].includes(match.state.reason)
             ) {
@@ -402,7 +410,11 @@ export function createGameServer({
             }
           });
           try {
-            await match.start();
+            if (waitForStart) await match.prepare();
+            else {
+              record.started = true;
+              await match.start();
+            }
           } catch (error) {
             matches.delete(id);
             if (sourcePath) await unlink(sourcePath).catch(() => {});
@@ -414,18 +426,39 @@ export function createGameServer({
             json(response, 503, { error: '서버 종료 중입니다.' });
             return;
           }
-          json(response, 201, { id });
+          if (waitForStart) {
+            record.prepareExpiry = setTimeout(() => match.stopDetached('prepare-expired'), 30000);
+            record.prepareExpiry.unref();
+          }
+          json(response, 201, waitForStart ? { id, state: 'prepared' } : { id });
           return;
         } finally {
           pendingOwners.delete(owner);
           if (sourcePath && !sourceOwnedByMatch) await unlink(sourcePath).catch(() => {});
         }
       }
-      const route = url.pathname.match(/^\/api\/matches\/([a-f0-9-]+)(?:\/(events))?$/);
+      const route = url.pathname.match(/^\/api\/matches\/([a-f0-9-]+)(?:\/(events|start))?$/);
       if (route) {
         const record = matches.get(route[1]);
         if (!record || record.owner !== owner) {
           json(response, 404, { error: '경기를 찾을 수 없습니다.' });
+          return;
+        }
+        if (request.method === 'POST' && route[2] === 'start') {
+          if (record.match.running) {
+            json(response, 200, { ok: true });
+            return;
+          }
+          if (record.initializing || record.match.phase !== 'ready') {
+            json(response, 409, {
+              error: '준비 대기 시간이 지났거나 종료된 경기입니다. 다시 준비하세요.',
+            });
+            return;
+          }
+          clearTimeout(record.prepareExpiry);
+          record.match.run();
+          record.started = true;
+          json(response, 200, { ok: true });
           return;
         }
         if (request.method === 'GET' && route[2] === 'events') {
@@ -477,6 +510,10 @@ export function createGameServer({
           return;
         }
         if (request.method === 'GET' && !route[2]) {
+          if (!record.match.latest) {
+            json(response, 409, { error: '게임을 준비 중입니다.' });
+            return;
+          }
           json(response, 200, record.match.latest);
           return;
         }

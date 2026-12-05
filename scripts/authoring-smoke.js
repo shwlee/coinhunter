@@ -717,13 +717,13 @@ try {
   ])
     assert.equal(await game.locator(selector).isVisible(), false);
   await game.locator('input[name="start-slot"][value="3"]').check();
-  await page.route('**/api/matches', async (route) => {
+  await page.route('**/api/matches/prepare', async (route) => {
     if (route.request().method() === 'POST')
       await new Promise((resolve) => setTimeout(resolve, 500));
     await route.continue();
   });
   const created = page.waitForResponse(
-    (r) => r.url().endsWith('/api/matches') && r.request().method() === 'POST',
+    (r) => r.url().endsWith('/api/matches/prepare') && r.request().method() === 'POST',
   );
   await game.locator('#start-button').click();
   assert.deepEqual(
@@ -745,6 +745,7 @@ try {
   assert.equal(input.destroyWalls, false);
   assert.ok(['pengko', 'nyangtami', 'dino', 'lumi'].includes(input.characterId));
   const { id } = await response.json();
+  await game.locator('#stop-button').waitFor({ state: 'visible' });
   await page
     .locator('#testing-view[aria-label="진행 중 테스트 보기"]')
     .waitFor({ state: 'attached' });
@@ -760,7 +761,6 @@ try {
     id,
     'Returning to the test keeps the same running match',
   );
-  await game.locator('#stop-button').waitFor({ state: 'visible' });
   await game.locator('#debug-output').filter({ hasText: '목표' }).waitFor();
   await game.locator('#log-autoscroll').uncheck();
   assert.equal(await game.locator('#log-autoscroll').isChecked(), false);
