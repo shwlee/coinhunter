@@ -20,6 +20,7 @@ npm start
 
 - 다른 포트는 `PORT` 환경 변수로 지정합니다.
 - [지원 언어·언어별 프롬프트 설정](docs/language-prompts.md): `.env`의 `Backend__Languages__JavaScriptEnabled`와 `Backend__Languages__CSharpBetaEnabled`로 선택 가능한 언어를 관리합니다. 기본값은 JavaScript 활성/C# 비활성이며, C#은 Windows·로그인 베타입니다. 작업실 프롬프트는 선택 언어의 규약을 포함합니다.
+- C#의 생성자·속성·보조 클래스·동기 콜백·예외 처리와 실패 후 리셋을 시험하려면 운영/실행 서비스 모두 `Backend__Languages__CSharpBetaEnabled=true`, `Backend__Languages__CSharpPolicyEnabled=true`로 설정하고 다시 빌드·시작합니다. 새 정책은 경고가 있는 샘플 호출도 실행할 수 있지만 초기화/필수 규약/지원 미완료/격리 오류는 차단합니다. 기존 원문은 유지하고 실행 직전에 현재 정책으로 재검사합니다. 두 옵션의 기본값은 false이며 실제 사용자 `.env`는 자동 변경하지 않습니다.
 - 서버는 로컬 검증용으로 `127.0.0.1`에만 바인딩됩니다. 사내/Azure 배포는 아직 구성하지 않았습니다.
 - 로컬 검증 환경: Windows, Node.js 18.20.2, npm 10.9.0. CI 구성은 Node.js 22 기준이며 원격 CI 실행 여부는 별도 확인이 필요합니다.
 

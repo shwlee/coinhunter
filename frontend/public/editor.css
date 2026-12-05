@@ -103,6 +103,10 @@ main,
 #validation-status[data-state='error'] {
   color: #ffbf99;
 }
+#validation-status[data-state='warning'] {
+  color: #ffe09a;
+  border-color: #a3833a;
+}
 #validation-details {
   min-width: 0;
   margin: 0 0 12px;

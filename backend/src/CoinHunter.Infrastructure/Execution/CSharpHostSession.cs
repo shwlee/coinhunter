@@ -59,7 +59,7 @@ public sealed class CSharpHostSession : IAsyncDisposable
     internal CSharpHostSession(CSharpHostLaunch launch,ExecutionResources ledger,Action<CSharpHostSession> released)
     {
         launch.Watchdogs.Validate();launch.Resources.Validate();
-        if(!CSharpProfiles.Known(launch.CompilationProfile)||launch.CompilationProfile!=CSharpProfiles.Restricted&&(launch.ExperimentalGcWindow||launch.GameChannel is not null&&!launch.ResetCandidate)||launch.ResetCandidate&&(launch.CompilationProfile!=CSharpProfiles.Foundations||launch.ExperimentalGcWindow||launch.GameChannel is null))throw new ArgumentException("Candidate game requires the private reset controller.");
+        if(!CSharpProfiles.Known(launch.CompilationProfile)||launch.CompilationProfile!=CSharpProfiles.Restricted&&(launch.ExperimentalGcWindow||launch.GameChannel is not null&&!launch.ResetCandidate)||launch.ResetCandidate&&(!CSharpProfiles.Resettable(launch.CompilationProfile)||launch.ExperimentalGcWindow||launch.GameChannel is null))throw new ArgumentException("Policy game requires the reset controller.");
         lastLogicalCall=(launch.GameChannel?.FirstCallId??1)-1;
         if(lastLogicalCall<0)throw new ArgumentException("Invalid logical call origin.");
         if(!Path.IsPathFullyQualified(launch.HostAssembly)||!File.Exists(launch.HostAssembly)||!Path.IsPathFullyQualified(launch.SourcePath)||!File.Exists(launch.SourcePath)||
@@ -294,7 +294,7 @@ public sealed class CSharpHostSession : IAsyncDisposable
             else if(memory is not null)throw new IOException("Unexpected memory policy.");
             var observation=data["Resources"]?.Deserialize<CSharpCallResources>();
             if(observation is null||observation.ManagedAllocatedBytes<0||observation.ProcessAllocatedBytes<0||observation.PeakCallDepth<0||observation.PeakCallDepth>observation.MaximumCallDepth)throw new IOException("Invalid call resource observation.");
-            if(launch.CompilationProfile==CSharpProfiles.Foundations&&(observation.SoftWarningBytes!=CSharpCallResourcePolicy.Foundations.SoftWarningBytes||observation.HardAllocationBytes!=CSharpCallResourcePolicy.Foundations.HardAllocationBytes||observation.MaximumCallDepth!=CSharpCallResourcePolicy.Foundations.MaximumCallDepth||observation.AllocationWarning!=(observation.ManagedAllocatedBytes>=observation.SoftWarningBytes)))throw new IOException("Candidate resource policy mismatch.");
+            if(CSharpProfiles.Resettable(launch.CompilationProfile)&&(observation.SoftWarningBytes!=CSharpCallResourcePolicy.Foundations.SoftWarningBytes||observation.HardAllocationBytes!=CSharpCallResourcePolicy.Foundations.HardAllocationBytes||observation.MaximumCallDepth!=CSharpCallResourcePolicy.Foundations.MaximumCallDepth||observation.AllocationWarning!=(observation.ManagedAllocatedBytes>=observation.SoftWarningBytes)))throw new IOException("Candidate resource policy mismatch.");
             var result=new CSharpParentCall(gen,identityId,call,process.Id,status,direction,expired,true,500,elapsed,(string?)data["LimitCode"],(int?)data["Line"],(int?)data["Column"]){ExperimentalMemory=memory,Resources=observation,Runtime=ReadRuntime(data),LogicalCallId=pending.LogicalCall};
             lastSettlement=result;if(status=="ok")successfulCalls++;
             var completed=pending;pending=null;lastCall=call;if(closing is null)state=status is "exception" or "operation-limit"?"failed":"ready";

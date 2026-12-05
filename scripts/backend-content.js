@@ -25,7 +25,10 @@ export async function buildBackendContent() {
     defaults: DEFAULT_MAP_SETTINGS,
     limits: MAP_SETTING_LIMITS,
     contract: await loadAlgorithmContract(),
-    contracts: { csharp: await loadAlgorithmContract('csharp') },
+    contracts: {
+      csharp: await loadAlgorithmContract('csharp'),
+      csharpPolicy: await loadAlgorithmContract('csharp', 'csharp-policy-reset-v1'),
+    },
     samples,
     example: await readFile(new URL('backend/node/examples/nearest-coin.js', root), 'utf8'),
   };

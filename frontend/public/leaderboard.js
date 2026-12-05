@@ -60,10 +60,20 @@ export function renderLeaderboard(container, players, { colors, effectNames, res
       '.detail',
       reset
         ? '대기 중'
-        : player.effect
-          ? `${effectNames[player.effect.type]} · ${player.effect.remaining} 남음`
-          : `TURN ${String(player.turn).padStart(3, '0')}`,
+        : player.executionState === 'resetting'
+          ? '실행기 재준비 중'
+          : player.executionState === 'disabled'
+            ? '실행 중단 · 코드 확인'
+            : player.effect
+              ? `${effectNames[player.effect.type]} · ${player.effect.remaining} 남음`
+              : `TURN ${String(player.turn).padStart(3, '0')}`,
     );
+    card.querySelector('.detail').title =
+      player.executionState === 'disabled'
+        ? `실행 중단: ${player.executionReason || '반복 실패'}`
+        : player.executionState === 'resetting'
+          ? '다른 플레이어는 계속 진행합니다. 재준비 후 현재 위치에서 재개합니다.'
+          : '';
     const portraitKey = `${player.characterId}:${player.effect?.type === 1}`;
     if (card.dataset.portrait !== portraitKey) {
       const portrait = card.querySelector('canvas'),

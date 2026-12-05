@@ -6,6 +6,13 @@ namespace CoinHunter.Execution.Host.Services;
 internal sealed record CSharpResetPolicy(int MaxResets,int MaxConsecutiveFailures,int MaxWindowResets,int WindowMs,int PreparationMs,
     ResourceProfile Game,ResourceProfile Engine,ResourceProfile Member)
 {
+    internal string CompilationProfile {get;init;}=CoinHunter.Contracts.CSharpProfiles.Foundations;
+    internal static CSharpResetPolicy Public(IConfiguration config)
+    {
+        var values=new ConfigurationBuilder().AddConfiguration(config).AddInMemoryCollection(new Dictionary<string,string?>{["Backend:CSharpResetCandidate:Enabled"]="true"}).Build();
+        var policy=Read(values)!;
+        return policy with{CompilationProfile=CoinHunter.Contracts.CSharpProfiles.Policy,Game=policy.Game with{MemoryBytes=checked(config.GetValue("Backend:Languages:CSharpGameMemoryMiB",2304)*1024L*1024),CpuRate=config.GetValue("Backend:Languages:CSharpGameCpuRate",10000)}};
+    }
     internal int FirstHostProbe {get;init;}
     internal static CSharpResetPolicy? Read(IConfiguration config)
     {

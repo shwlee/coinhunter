@@ -18,7 +18,7 @@ public sealed class LanguagesController(AlgorithmLanguages languages, ExecutionC
                 using var deadline = CancellationTokenSource.CreateLinkedTokenSource(HttpContext.RequestAborted);
                 deadline.CancelAfter(TimeSpan.FromSeconds(2));
                 var status = await execution.Call(HttpMethod.Get, "/internal/v1/languages", token: deadline.Token);
-                ready = status["languages"]!.AsArray().Any(item => item!.Text("id") == "csharp" && item.Bool("enabled"));
+                ready = status["languages"]!.AsArray().Any(item => item!.Text("id") == "csharp" && item.Bool("enabled")&&item.Text("profile")==languages.ActiveCSharpProfile&&item.Text("policy")==languages.ActiveCSharpPolicy&&item.Text("validationProfile")==languages.ActivePreflight);
                 javascriptReady = status["languages"]!.AsArray().Any(item => item!.Text("id") == "javascript" && item.Bool("enabled"));
             }
             catch (Exception error) when (error is ServiceFault or IOException or InvalidOperationException or System.Text.Json.JsonException || error is OperationCanceledException && !HttpContext.RequestAborted.IsCancellationRequested) { /* Do not advertise a language without an execution capability. */ }

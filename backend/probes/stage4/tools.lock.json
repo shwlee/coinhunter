@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "scope": "Stage-4 trusted synthetic experiments only; not production dependencies",
+  "wasiSdk": {
+    "version": "34.0",
+    "url": "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/wasi-sdk-34.0-x86_64-windows.tar.gz",
+    "sha256": "cccb5c323a9b34f0349a9b09e8804a0a7632c68c3310f4b5f437ed57d7e71d8f",
+    "directory": "wasi-sdk-34.0-x86_64-windows"
+  },
+  "wasmtimePython": {
+    "version": "50.0.1",
+    "url": "https://files.pythonhosted.org/packages/df/3a/e14287689ed571c9a001201a0349299d50bf6251ee09f4f6e467b4b1212b/wasmtime-50.0.1-py3-none-win_amd64.whl",
+    "sha256": "a8999581230471f4ff62073b1111eff3a01d45ccec0a908da3f2ae3a499d459c"
+  }
+}

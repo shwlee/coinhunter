@@ -9,6 +9,7 @@ using Microsoft.Extensions.Hosting;
 
 if (args.Length < 1) throw new ArgumentException("Repository root is required.");
 var root = Path.GetFullPath(args[0]);
+if(args.Length==2&&args[1]=="csharp-policy-acceptance"){try{await CSharpPolicyAcceptanceChecks.Run(root);}catch(Exception e){Console.Error.WriteLine(e);Environment.ExitCode=1;}return;}
 if(args.Length==2&&args[1]=="csharp-reset"){try{await CSharpResetChecks.Run(root);}catch(Exception e){Console.Error.WriteLine(e);Environment.ExitCode=1;}return;}
 if(args.Length==2&&args[1]=="csharp-policy-foundations"){try{await CSharpPolicyFoundationChecks.Run(root);}catch(Exception e){Console.Error.WriteLine(e);Environment.ExitCode=1;}return;}
 if(args.Length==2&&args[1]=="csharp-policy-foundations-child"){try{CSharpPolicyFoundationChecks.Child(root);}catch(Exception e){Console.Error.WriteLine(e);Environment.ExitCode=1;}return;}

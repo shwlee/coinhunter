@@ -135,6 +135,7 @@ public sealed class ExecutionManager : IHostedService, IDisposable
                 record.State = "failed";
                 record.Result = Failure(record, "execution-host-restarted", await JournalRecovery.Recover(settings.ExecutionRoot, request.MatchId));
             }
+            if(record.Result?["recording"]?.Text("status")!="complete")record.Result!["recording"]=await JournalRecovery.Recover(settings.ExecutionRoot,request.MatchId);
             record.Closed.TrySetResult(); records[request.MatchId] = record;
             TryPrivateCleanup(record);
             await Persist(record);
@@ -164,7 +165,7 @@ public sealed class ExecutionManager : IHostedService, IDisposable
             if (candidate && (csharp?.GameCandidateEnabled != true || !request.Participants!.Any(p => p.Language == "csharp"))) throw new ServiceFault(503, "C# 게임 후보 실행은 비활성입니다.");
             if (beta && (csharp?.PublicBetaEnabled != true || request.Scope.Kind != "user")) throw new ServiceFault(503, "C# 베타 지원이 활성화되지 않았습니다.");
             if (beta && request.Participants!.Count(p => p.Language == "csharp") > 2) throw new ServiceFault(400, "C# 베타는 게임당 최대 두 실행기를 지원합니다.");
-            var reset=candidate&&!beta?csharp?.ResetPolicy?.ForGame(request.Participants!.Count(p=>p.Language=="csharp"),request.Participants!.Count(p=>p.Language=="javascript")):null;
+            var reset=(beta?csharp?.PublicResetPolicy:candidate?csharp?.ResetPolicy:null)?.ForGame(request.Participants!.Count(p=>p.Language=="csharp"),request.Participants!.Count(p=>p.Language=="javascript"));
             var limits = reset?.Game??(beta ? resourceSettings.CSharpBetaGame : resourceSettings.Game);
             candidate |= beta;
             var map = JsonSerializer.SerializeToNode(request.Map, Protocol.JsonOptions)!.AsObject(); map["schemaVersion"] = 1; map["name"] = "Execution snapshot"; map["description"] = "";
@@ -379,14 +380,15 @@ public sealed class ExecutionManager : IHostedService, IDisposable
         await Stop(record, reason);
         return record;
     }
-    public JsonObject View(ExecutionRecord record)
+    public JsonObject View(ExecutionRecord record,bool finalizedOnly=true)
     {
         lock (record.Gate) return new JsonObject
         {
             ["id"] = record.Request.MatchId.ToString(),
             ["state"] = record.State,
             ["snapshot"] = record.Snapshot?.DeepClone(),
-            ["result"] = record.Result?.DeepClone(),
+            ["result"] = !finalizedOnly||record.Closed.Task.IsCompletedSuccessfully?record.Result?.DeepClone():null,
+            ["resultFinalized"] = record.Closed.Task.IsCompletedSuccessfully,
             ["acknowledged"] = record.Acknowledged,
             ["enginePid"] = record.EnginePid,
             ["privateCleanupPending"] = record.PrivateCleanupPending,
@@ -426,7 +428,7 @@ public sealed class ExecutionManager : IHostedService, IDisposable
     private async Task Persist(ExecutionRecord record)
     {
         await record.Persistence.WaitAsync();
-        try { await AtomicFile.Json(Path.Combine(DirectoryFor(record.Request.MatchId), "status.json"), View(record)); }
+        try { await AtomicFile.Json(Path.Combine(DirectoryFor(record.Request.MatchId), "status.json"), View(record,finalizedOnly:false)); }
         finally { record.Persistence.Release(); }
     }
     private void MarkPrivateCleanup(ExecutionRecord record, bool pending)

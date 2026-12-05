@@ -1,0 +1,34 @@
+{
+  "profile": "csharp-policy-reset-v1",
+  "analyzerVersion": "c1-9",
+  "guardVersion": "c2-policy-reset-v1",
+  "adapterVersion": "csharp-reset-pipe-v3",
+  "userCallBudgetMs": 500,
+  "maxArrayElements": 1048576,
+  "maxCollectionCount": 65536,
+  "maxStringCharacters": 65536,
+  "resourcePolicy": {
+    "softWarningBytes": 8388608,
+    "hardAllocationBytes": 33554432,
+    "maximumCallDepth": 128
+  },
+  "dataShapes": {
+    "tupleMaxElements": 7,
+    "structMaxFields": 32,
+    "arrayMaxRank": 4,
+    "arrayMaxDepth": 8
+  },
+  "authoringRules": [
+    "C# 단일 파일로 작성합니다. 전역 public class Player의 public 인스턴스 메서드 void Initialize(int myNumber, int column, int row), string GetName(), int MoveNext(int[] map, int myPosition, int[] items)가 필수입니다. GetName은 40자 이내 이름을 반환합니다.",
+    "Initialize는 새 인스턴스 준비 시 호출합니다. myNumber는 플레이어 식별자이며 시작 모서리가 아닙니다. 현재 위치는 매 MoveNext의 myPosition으로 확인합니다. 정상 호출과 정착된 timeout 사이에는 멤버 상태가 유지되며 timeout 전 변경은 되돌리지 않습니다.",
+    "map은 행 우선 1차원 int[]이며 위치는 y*column+x입니다. -1=벽, 0=빈칸, 10/30/100/200/500=코인 점수입니다. 방향 반환은 0=왼쪽, 1=위, 2=오른쪽, 3=아래, -1=제자리입니다. 행 경계 넘어 좌우 이동은 금지입니다. 플레이어 겹침은 허용됩니다.",
+    "items는 map과 별도의 int[4]입니다. 신발/망치/x2/랜덤점프 순서의 위치이며 없으면 -1입니다. 신발은 3턴 액션 시간 절반, 망치는 내부 벽을 최대 3개 파괴하되 그 턴에는 이동하지 않음, x2는 다음 3개 코인 점수 두 배입니다. 새 아이템은 기존 효과를 교체합니다. 랜덤점프 3턴은 엔진이 이동하며 알고리즘을 호출하지 않습니다. 실제 횟수는 맵 설정에 따릅니다.",
+    "동기 일반 C#을 사용합니다. 기본 타입, tuple(2~7 기본 값 요소), 단순 struct(기본 타입 필드 1~32개), 최대 4차원/중첩 8의 값 배열, 인스턴스 필드와 캐시를 지원합니다. 상속/제네릭/primary constructor가 없는 보조 클래스, 명시적 생성자, 자동/계산 속성, 정적 필드/정적 보조 메서드, 동기 Func/Action(타입 인자 최대 4개), 람다, 지역 함수, goto와 재귀, 선택한 예외/try/catch/filter/finally를 사용할 수 있습니다. static도 이 플레이어 호스트 안에서만 유지되고 리셋 시 사라집니다.",
+    "지원 컬렉션은 List<T>, Queue<T>, Dictionary<int,T>, PriorityQueue<T,int>, HashSet<int>입니다. T는 기본 값/tuple/단순 struct입니다. Count/읽기 Item, Add/Remove/Clear/Contains, List의 RemoveAt/IndexOf, Queue의 Enqueue/Dequeue/Peek, Dictionary의 ContainsKey, PriorityQueue의 Enqueue/Dequeue/Peek 중 해당 타입에서 지원하는 메서드를 사용합니다. 비-int 값의 Contains/IndexOf/Remove와 Dictionary 인덱서 쓰기, TryGetValue, LINQ, 임의 comparer/해시는 아직 미지원입니다.",
+    "Math.Abs/Min/Max/Clamp/Sqrt/Pow/Floor/Ceiling, 배열 Length/GetLength, 문자열 Length와 기본 값 연결, Debug.Print(기본 값 하나)를 사용합니다. 디버그 메시지가 여러 값이면 기본 값 문자열 연결로 작성합니다. 외부 메서드 그룹 대신 동기 람다 내부에서 지원 API를 직접 호출합니다.",
+    "Exception/InvalidOperationException/ArgumentException/ArgumentOutOfRangeException/IndexOutOfRangeException과 Message를 지원합니다. 사용자 catch는 호스트 중단을 삼키지 못합니다. finally가 중단되거나 정적 초기화가 실패하면 같은 인스턴스를 재사용하지 않습니다. 상속/가상 호출/사용자 finalizer/사용자 struct 메서드·생성자·속성, 임의 표준 API는 현재 지원하지 않습니다.",
+    "필수 금지: 외부 라이브러리, 파일·네트워크·프로세스·환경 접근, reflection·dynamic 실행·unsafe·native, async/Task/스레드/병렬/타이머/sleep/대기와 호출 밖에 남는 작업. __ch_ 접두어와 타입 이름 System/CoinHunter/Debug는 예약 이름입니다. 미지원 진단을 경고로 우회하지 않습니다.",
+    "한 호출의 결과 채택 제한은 500ms입니다. 누적 관리 할당 8MiB는 경고, 32MiB는 강제 실패, 사용자 호출 깊이는 128입니다. 배열 1,048,576요소/컬렉션 65,536개/문자열 65,536자를 넘지 마세요. 원문 파일 크기 제한은 없습니다. OS 메모리 제한과 외부 감시는 별도로 적용하며 정확한 물리적 500ms 선점을 보장하지 않습니다.",
+    "코드 컴파일/필수 규약/변환/초기화가 성공하고 샘플 MoveNext만 실패하면 경고 후 실행할 수 있습니다. 실패한 턴은 제자리 패널티입니다. 복구 불가 예외·메모리 실패는 확인된 회수 후 같은 DLL로 새 객체와 Initialize를 준비하므로 멤버 상태는 초기화됩니다. 게임의 최신 위치/점수/맵은 유지됩니다. 반복 실패/재초기화 실패는 해당 플레이어 실행을 중단합니다. 인프라 장애는 사용자 패널티와 구별합니다. 가능한 한 오류 원인을 수정하세요. 샘플 통과는 모든 입력의 성공 보장이 아닙니다."
+  ]
+}

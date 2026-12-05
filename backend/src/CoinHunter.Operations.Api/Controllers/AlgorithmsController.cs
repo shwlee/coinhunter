@@ -15,7 +15,7 @@ public sealed class AlgorithmsController(SessionService sessions, AccountService
     {
         await sessions.Require(HttpContext);
         languages.Require(language, true);
-        return Ok(content.ContractFor(language));
+        return Ok(content.ContractFor(language,languages.PolicySelected));
     }
     [HttpGet("/api/algorithms")]
     public async Task<IActionResult> List() { var user = await sessions.Require(HttpContext); return Ok(new { algorithms = await accounts.Algorithms(user.Text("id")) }); }
@@ -78,7 +78,11 @@ public sealed class AlgorithmsController(SessionService sessions, AccountService
         var user = await sessions.Require(HttpContext); var item = await accounts.Algorithm(user.Text("id"), id.ToString());
         var metadata = JsonData.Metadata(item);
         // Debug logs/diagnostics belong in the JSON endpoint, never in HTTP headers.
-        if (metadata["validation"] is JsonObject state) state.Remove("diagnostic");
+        if (metadata["validation"] is JsonObject state)
+        {
+            state["detailsAvailable"]=state["diagnostic"] is not null||state["inspection"] is not null||state["sampleFailures"] is not null;
+            state.Remove("diagnostic");state.Remove("inspection");state.Remove("sampleFailures");
+        }
         Response.Headers["X-Coinhunter-Metadata"] = Uri.EscapeDataString(metadata.ToJsonString());
         return File(accounts.Sources.Open(Guid.Parse(item.Text("sourceKey"))), "text/plain; charset=utf-8");
     }

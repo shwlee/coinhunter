@@ -115,7 +115,7 @@ public sealed class AccountService(IAccountStore store, ISourceStore sources)
             var validation = item["validation"] as JsonObject;
             if (validation?.Text("state") == "pending") { item["validation"] = new JsonObject { ["state"] = "unverified", ["message"] = "검사가 중단됐습니다. 다시 검사하세요." }; item.Remove("validationAttempt"); }
             else if (validation is null || validation.Text("version") != (item.Text("language", "javascript") == "javascript" ? version : csharpVersion ?? "")) { item["validation"] = new JsonObject { ["state"] = "stale", ["message"] = "현재 규약으로 다시 검사해야 합니다." }; item.Remove("validationAttempt"); }
-            if (item.Text("language") == "csharp") item["validation"]!["executionAllowed"] = csharpEnabled && item["validation"]!.Text("state") == "passed";
+            if (item.Text("language") == "csharp") item["validation"]!["executionAllowed"] = csharpEnabled && item["validation"]!.Text("state") is "passed" or "warning";
         }
         return Task.FromResult(true);
     });

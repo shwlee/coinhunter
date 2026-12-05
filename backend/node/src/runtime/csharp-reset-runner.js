@@ -24,7 +24,9 @@ export class CSharpResetRunner extends EventEmitter {
       d.runId !== context.runId ||
       !isDeepStrictEqual(d.artifact, context.artifact) ||
       context.artifact.adapterVersion !== 'csharp-reset-pipe-v3' ||
-      context.artifact.profileId !== 'csharp-policy-foundations-v1' ||
+      !['csharp-policy-foundations-v1', 'csharp-policy-reset-v1'].includes(
+        context.artifact.profileId,
+      ) ||
       d.reset?.version !== 1 ||
       !Number.isSafeInteger(d.reset.maxResets) ||
       d.reset.maxResets < 1 ||

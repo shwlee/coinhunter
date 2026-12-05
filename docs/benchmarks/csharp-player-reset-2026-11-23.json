@@ -2,7 +2,7 @@
   "date": "2026-11-23",
   "stage": 5,
   "baselineCommit": "061917c",
-  "status": "private player reset implemented; local focused and regression checks passed; stage 5 uncommitted",
+  "status": "private player reset implemented and verified; committed as 3124c81",
   "profile": "csharp-policy-foundations-v1",
   "adapterVersion": "csharp-reset-pipe-v3",
   "publicProfile": "csharp-restricted-c1-v5",

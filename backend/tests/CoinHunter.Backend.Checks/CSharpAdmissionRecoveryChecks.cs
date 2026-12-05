@@ -92,6 +92,28 @@ internal static class CSharpAdmissionRecoveryChecks
         Check(File.Exists(exchange.PathFor(uncertainSource.SourceKey)), "Ambiguous failure discarded a possibly active source.");
         await operations.Stop(uncertain.Text("id"), scope);
         Check(await Completed(Guid.Parse(uncertain.Text("id"))), "Ambiguous admission could not be cancelled safely.");
+        var missingFence=Request();await Add(missingFence);var legacyView=RecoveryTransport.Closed("runtime-failure");legacyView.Remove("resultFinalized");transport.Views[missingFence.MatchId]=legacyView;
+        await Fault(()=>operations.View(missingFence.MatchId.ToString(),scope),503);Check(!await Completed(missingFence.MatchId),"R1: an old result without a finalization contract was applied.");legacyView["resultFinalized"]=true;
+        var provisional=Request();await Add(provisional);var pendingView=RecoveryTransport.Closed("runtime-failure");pendingView["resultFinalized"]=false;pendingView["result"]!["recording"]!["durableThroughSeq"]=0;transport.Views[provisional.MatchId]=pendingView;
+        await operations.Refresh();Check(!await Completed(provisional.MatchId),"R1: provisional failure summary was applied before finalization.");
+        pendingView["resultFinalized"]=true;pendingView["result"]!["recording"]!["durableThroughSeq"]=23;await operations.Refresh();
+        var final=await store.Read(data=>JsonData.Find(data,"matches",provisional.MatchId.ToString()).CloneObject());
+        Check(final.Bool("completed")&&final.Bool("acknowledged")&&final["recording"]!.Int("durableThroughSeq")==23,"R1: finalized recovered recording was not persisted.");
+        await operations.Refresh();Check((await store.Read(data=>JsonData.Find(data,"matches",provisional.MatchId.ToString()).CloneObject())).Text("resultHash")==final.Text("resultHash"),"R1: finalized result hash changed on repeat reconciliation.");
+        var restartConfig=new ConfigurationBuilder().AddConfiguration(config).AddInMemoryCollection(new Dictionary<string,string?>{["Backend:ExecutionRoot"]=Path.Combine(directory,"r1-restart")}).Build();
+        var restartSettings=new StorageSettings(restartConfig);var restartLimits=new ExecutionResourceSettings(restartConfig);var restartResources=new ExecutionResources(restartLimits);var interrupted=Request("javascript");
+        var interruptedDirectory=Path.Combine(restartSettings.ExecutionRoot,"games",interrupted.MatchId.ToString());Directory.CreateDirectory(interruptedDirectory);
+        await AtomicFile.Json(Path.Combine(interruptedDirectory,"request.json"),JsonSerializer.SerializeToNode(interrupted,Protocol.JsonOptions)!.AsObject());
+        await AtomicFile.Json(Path.Combine(interruptedDirectory,"status.json"),new JsonObject{["state"]="failed",["result"]=new JsonObject{["reason"]="runtime-failure",["recording"]=new JsonObject{["status"]="partial",["key"]=interrupted.MatchId.ToString(),["durableThroughSeq"]=0}}});
+        Directory.CreateDirectory(Path.Combine(restartSettings.ExecutionRoot,"journals"));await File.WriteAllTextAsync(Path.Combine(restartSettings.ExecutionRoot,"journals",interrupted.MatchId+".partial.jsonl"),string.Join("\n",Enumerable.Range(1,23).Select(seq=>JsonSerializer.Serialize(new{seq})))+"\n");
+        using(var recovering=new ExecutionManager(restartSettings,content,restartResources,restartLimits))
+        {
+            await recovering.StartAsync(default);var recovered=recovering.View(recovering.Get(interrupted.MatchId));
+            Check(recovered.Bool("resultFinalized")&&recovered["result"]!["recording"]!["durableThroughSeq"]!.GetValue<long>()==23,"R1: startup published stale partial-log metadata.");
+            var persisted=await AtomicFile.Read(Path.Combine(interruptedDirectory,"status.json"),new JsonObject());Check(persisted["result"]!["recording"]!["durableThroughSeq"]!.GetValue<long>()==23,"R1: corrected startup result was hidden from persistence.");
+            await recovering.StopAsync(default);
+        }
+        Check(JsonSerializer.SerializeToNode(restartResources.Status)!["reservedProcesses"]!.GetValue<int>()==0,"R1 startup recovery retained reservations.");
         await File.WriteAllTextAsync(Path.Combine(root, "artifacts/csharp-recovery-fixes-components.json"), JsonSerializer.Serialize(new { checks, passed = true, directory, actualCancellationFence = true, operationsTransport = "test-double" }, Protocol.JsonOptions));
         Console.WriteLine($"C# admission/recovery fix checks: {checks} passed; durable cancellation, immutable identity, error isolation, rejection versus uncertain reply.");
     }
@@ -106,7 +128,7 @@ internal static class CSharpAdmissionRecoveryChecks
         internal HashSet<Guid> Cancelled { get; } = [];
         internal Dictionary<Guid, ExecutionRequest> CancellationRequests { get; } = [];
         public HttpClient CreateClient(string name) => new(this, false);
-        internal static JsonObject Closed(string reason) => new() { ["state"] = "closed", ["result"] = new JsonObject { ["reason"] = reason, ["snapshot"] = null, ["recording"] = new JsonObject { ["status"] = "failed" } } };
+        internal static JsonObject Closed(string reason) => new() { ["state"] = "closed",["resultFinalized"]=true, ["result"] = new JsonObject { ["reason"] = reason, ["snapshot"] = null, ["recording"] = new JsonObject { ["status"] = "failed" } } };
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
         {
             var path = request.RequestUri!.AbsolutePath;

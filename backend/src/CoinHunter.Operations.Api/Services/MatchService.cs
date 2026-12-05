@@ -169,6 +169,8 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
     private async Task Apply(JsonObject item, JsonObject view)
     {
         if (view["result"] is not JsonObject result) return;
+        if(view["resultFinalized"] is null)throw new ServiceFault(503,"실행 서비스의 결과 확정 계약이 일치하지 않습니다. 운영·실행 서비스를 함께 업데이트하세요.");
+        if(!view["resultFinalized"]!.GetValue<bool>())return;
         await applying.WaitAsync();
         try
         {
@@ -199,7 +201,7 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
                     var primary = item["request"]!["participants"]![0]!;
                     JsonData.Array(data, "history").Add(new JsonObject { ["id"] = id, ["matchId"] = id, ["ownerId"] = scope.SubjectId.ToString(), ["playedAt"] = DateTimeOffset.UtcNow.ToString("O"), ["mapId"] = item["request"]!["map"]!.Text("id"), ["mapName"] = item.Text("mapName"), ["algorithmName"] = player.Text("name"), ["characterId"] = player.Text("characterId"), ["score"] = player.Int("score"), ["reason"] = reason, ["mode"] = item["request"]!["options"]!.Text("mode"), ["sourceKey"] = key.ToString(), ["language"] = primary.Text("language", "javascript"), ["sourceHash"] = primary["source"]!.Text("sha256") });
                 }
-                current["resultHash"] = hash; current["completed"] = true; current["applied"] = true; current["finalSnapshot"] = snapshot?.DeepClone(); current["recording"] = result["recording"]?.DeepClone();
+                current["resultHash"] = hash; current["resultFinalized"] = true; current["completed"] = true; current["applied"] = true; current["finalSnapshot"] = snapshot?.DeepClone(); current["recording"] = result["recording"]?.DeepClone();
                 return Task.FromResult(true);
             });
             await Acknowledge(id);

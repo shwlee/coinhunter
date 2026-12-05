@@ -1,10 +1,10 @@
 {
   "version": 1,
-  "scope": "private-development-candidate-only",
+  "scope": "opt-in-policy-and-private-foundation-candidate",
   "profile": "csharp-policy-foundations-v1",
   "adapterVersion": "csharp-reset-pipe-v3",
   "publicEnabled": false,
-  "activation": "Trusted internal game admission and Backend:CSharpResetCandidate:Enabled are both required. Public beta continues to use its existing profile and adapter.",
+  "activation": "Public policy requires matching operation/execution CSharpBetaEnabled and CSharpPolicyEnabled, Windows and authenticated users. Foundation profile remains a trusted private candidate.",
   "owner": "One CSharpResetPlayer per player/run pins an immutable artifact for the entire game. Per-generation host leases are released only after confirmed process-group drain.",
   "transport": {
     "turn": "Dedicated authenticated direct Node-to-CSharpHost pipe; one hop for ordinary calls",
@@ -67,10 +67,6 @@
     "operationalApproval": false,
     "admission": "Check aggregate engine and member memory/process budgets before admission; JS child processes are included in the engine scope"
   },
-  "remaining": [
-    "public-feature-admission-and-warning-policy",
-    "full-user-reset-ui-and-prompts",
-    "R1-result-log-finalization",
-    "production-and-Linux-acceptance"
-  ]
+  "remaining": ["production-and-Linux-acceptance", "operational-resource-and-retention-approval"],
+  "profiles": ["csharp-policy-foundations-v1", "csharp-policy-reset-v1"]
 }

@@ -49,7 +49,7 @@ public sealed class CSharpCandidate : IDisposable
     private CSharpCandidate(CandidateImage image)
     {
         Analysis=image.Analysis;GuardSites=image.GuardSites.Select(s=>new GuardSite(s.Kind,s.Line,s.Column)).ToArray();
-        if(Analysis.Profile==CSharpProfiles.Foundations)ResourcePolicy=CSharpCallResourcePolicy.Foundations;
+        if(CSharpProfiles.Resettable(Analysis.Profile))ResourcePolicy=CSharpCallResourcePolicy.Foundations;
         context = new AssemblyLoadContext("candidate-" + InstanceId, isCollectible: true);
         try { using var bytes=new MemoryStream(image.Dll,writable:false);type = context.LoadFromStream(bytes).GetType("Player", throwOnError: true)!; }
         catch { context.Unload(); throw; }

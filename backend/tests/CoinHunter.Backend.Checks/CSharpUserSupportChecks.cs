@@ -121,7 +121,7 @@ internal static class CSharpUserSupportChecks
             else if (request.Method == HttpMethod.Get && Closed)
             {
                 var snapshot = new JsonObject { ["sequence"] = 1, ["game"] = new JsonObject { ["status"] = "finished", ["reason"] = "user-stopped", ["players"] = new JsonArray(new JsonObject { ["name"] = "component", ["characterId"] = "pengko", ["score"] = 100 }) } };
-                response = new() { ["result"] = new JsonObject { ["reason"] = "user-stopped", ["snapshot"] = snapshot, ["recording"] = new JsonObject { ["status"] = "complete" } } };
+                response = new() { ["resultFinalized"]=true,["result"] = new JsonObject { ["reason"] = "user-stopped", ["snapshot"] = snapshot, ["recording"] = new JsonObject { ["status"] = "complete" } } };
             }
             else response = new() { ["ok"] = true };
             return new(HttpStatusCode.OK) { Content = new StringContent(response.ToJsonString(), Encoding.UTF8, "application/json") };

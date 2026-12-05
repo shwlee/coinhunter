@@ -43,7 +43,7 @@ internal sealed class CSharpResetPlayer:ICSharpGamePlayer
     public CSharpResetPlayer(ExecutionRequest game,ParticipantRequest player,CSharpArtifactLease lease,CSharpPreparationStore store,CSharpHostManager manager,CSharpPreparedLaunch launch,CSharpResetPolicy policy)
     {
         this.game=game;this.player=player;this.lease=lease;this.store=store;this.manager=manager;this.launch=launch;this.policy=policy;
-        if(launch.CompilationProfile!=CSharpProfiles.Foundations||launch.ExperimentalGcWindow||!launch.ResetCandidate)throw new ArgumentException("Private reset launch required.");
+        if(!CSharpProfiles.Resettable(launch.CompilationProfile)||launch.ExperimentalGcWindow||!launch.ResetCandidate)throw new ArgumentException("Reset launch required.");
         if(game.Scope.Kind!="user"||launch.Owner!=game.Scope.SubjectId||lease.Manifest.Owner!=launch.Owner||lease.Manifest.Key!=launch.Key||lease.Manifest.SourceHash!=player.Source.Sha256||launch.PlayerNumber!=player.PlayerId||launch.Columns!=game.Map.Columns||launch.Rows!=game.Map.Rows)
             throw new InvalidDataException("Reset artifact/source/game binding mismatch.");
         var name=NewPipe();pipe=new(name,PipeDirection.InOut,1,PipeTransmissionMode.Byte,PipeOptions.Asynchronous|PipeOptions.CurrentUserOnly);

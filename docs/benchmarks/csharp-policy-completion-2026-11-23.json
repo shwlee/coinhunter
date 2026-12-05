@@ -1,0 +1,209 @@
+{
+  "date": "2026-11-23",
+  "baselineCommit": "3124c81",
+  "status": "stages 6-8 local Windows opt-in implementation and acceptance complete; production activation not approved",
+  "publicDefaultEnabled": false,
+  "activeProfile": "csharp-policy-reset-v1",
+  "legacyProfile": "csharp-restricted-c1-v5",
+  "analyzer": "c1-9",
+  "guard": "c2-policy-reset-v1",
+  "adapter": "csharp-reset-pipe-v3",
+  "preflight": "csharp-artifact-preflight-reset-v2",
+  "environment": {
+    "node": "v18.20.2",
+    "platform": "win32",
+    "buildRoot": "artifacts/csharp-policy-final-build",
+    "configuration": "Debug",
+    "buildWarnings": 0,
+    "buildErrors": 0
+  },
+  "checks": {
+    "policyAcceptance": {
+      "passed": 31,
+      "labels": [
+        "required Player signature is an essential contract error",
+        "unimplemented inheritance is unsupported rather than a security violation",
+        "constructors-properties-helper admitted under reset profile",
+        "constructors-properties-helper source analysis aligned",
+        "callback-local-recursion admitted under reset profile",
+        "callback-local-recursion source analysis aligned",
+        "goto-catch-filter-finally admitted under reset profile",
+        "goto-catch-filter-finally source analysis aligned",
+        "static-and-instance-state admitted under reset profile",
+        "static-and-instance-state source analysis aligned",
+        "tuple-struct-multidimensional admitted under reset profile",
+        "tuple-struct-multidimensional source analysis aligned",
+        "exception is a warning after confirmed sample cleanup",
+        "exception retains bounded actionable sample diagnostics",
+        "timeout is a warning after confirmed sample cleanup",
+        "timeout retains bounded actionable sample diagnostics",
+        "invalid-result is a warning after confirmed sample cleanup",
+        "invalid-result retains bounded actionable sample diagnostics",
+        "allocation-limit is a warning after confirmed sample cleanup",
+        "allocation-limit retains bounded actionable sample diagnostics",
+        "soft allocation observation warns without turning a successful call into a failure",
+        "warning samples never skip preparation checks on later fixtures",
+        "essential/unsupported/syntax/preparation failure stays blocked 22",
+        "essential/unsupported/syntax/preparation failure stays blocked 23",
+        "essential/unsupported/syntax/preparation failure stays blocked 24",
+        "essential/unsupported/syntax/preparation failure stays blocked 25",
+        "public opt-in uses reset owner without legacy GC policy",
+        "warning-admitted failure disables only its player while JS continues",
+        "public result appears only after cleanup and recording finalize",
+        "R1 public view hides provisional result without hiding persistent recovery data",
+        "all policy hosts and reservations released"
+      ]
+    },
+    "admissionRecovery": {
+      "passed": 31,
+      "includes": "provisional/public fence, missing contract, finalized operations summary, partial-log startup recovery and persistent result"
+    },
+    "realServicesAndBrowser": {
+      "passed": 29,
+      "labels": [
+        "matching operation/execution capabilities expose reset policy",
+        "prompt and manual authoring receive the active supported feature/reset rules",
+        "real API keeps actionable exception diagnostics while admitting warning code",
+        "saved code retains warning execution permission separately from source persistence",
+        "download preserves exact original source and keeps diagnostics out of headers",
+        "another account cannot read source or warning metadata",
+        "warning-admitted algorithm performs bounded resets and ends when every player is disabled",
+        "finished C# history is visible immediately without manual refresh",
+        "real log has one penalty per failed call and exactly one approved replacement",
+        "browser prompt uses selected policy rather than legacy restrictions",
+        "browser warning explains the actual failure without blocking test play",
+        "test iframe displays execution disposition and score",
+        "warning editor has no horizontal overflow at 1440px",
+        "warning editor has no horizontal overflow at 768px",
+        "warning editor has no horizontal overflow at 390px",
+        "real browser has no uncaught errors",
+        "idle JS algorithm becomes a private historical opponent",
+        "idle JS algorithm becomes a private historical opponent",
+        "concurrent policy game makes sustained progress and finalizes its full journal",
+        "public policy reuses the exact instance and member state after a settled timeout",
+        "concurrent policy game makes sustained progress and finalizes its full journal",
+        "public policy reuses the exact instance and member state after a settled timeout",
+        "R1 actual engine crash applies only finalized recovered log sequence",
+        "operation/execution profile mismatch closes C# capability",
+        "policy-version change invalidates stored execution admission without changing source",
+        "profile mismatch also blocks backend admission independently of browser capability",
+        "matching policy capability recovers after restart",
+        "restart and policy transition keep original editable bytes",
+        "all acceptance games and host generations release global reservations"
+      ]
+    },
+    "nodeSerial": {
+      "passed": 327,
+      "failed": 0
+    },
+    "legacyEditorComponent": {
+      "scenarios": 15
+    },
+    "legacySplitBrowser": "passed with real services at three viewport widths",
+    "foundation": {
+      "guards": 65,
+      "preparation": 24,
+      "osResources": 7
+    },
+    "staticAnalysis": 66,
+    "legacyAccountValidation": 48,
+    "legacyUserComponents": 22,
+    "legacyGame": 39,
+    "privateReset": 28,
+    "preflight": 53,
+    "preparation": 37,
+    "budget": 293,
+    "valueShapes": 68,
+    "manager": 42
+  },
+  "soak": {
+    "elapsedMs": 120999,
+    "games": 2,
+    "samples": 119,
+    "results": [
+      {
+        "calls": 1183,
+        "timeouts": 1,
+        "instances": 1,
+        "recording": "complete"
+      },
+      {
+        "calls": 982,
+        "timeouts": 1,
+        "instances": 1,
+        "recording": "complete"
+      }
+    ],
+    "note": "This long-soak section passed. The original harness then stopped at an expected session invalidation after service restart; the harness was corrected to reauthenticate. Final complete workflow passed separately below."
+  },
+  "finalWorkflowSoak": {
+    "elapsedMs": 10164,
+    "games": 2,
+    "samples": 10,
+    "results": [
+      {
+        "calls": 275,
+        "timeouts": 1,
+        "instances": 1,
+        "executionP50Ms": 0.0084,
+        "executionP95Ms": 0.0171,
+        "roundTripP95Ms": 2.5507001876831055
+      },
+      {
+        "calls": 79,
+        "timeouts": 1,
+        "instances": 1,
+        "executionP50Ms": 0.0101,
+        "executionP95Ms": 0.0202,
+        "roundTripP95Ms": 2.6389999389648438
+      }
+    ]
+  },
+  "engineCrash": {
+    "recording": {
+      "status": "partial",
+      "key": "73304661-9b24-412a-a752-6d55acbae0d0",
+      "durableThroughSeq": 81
+    }
+  },
+  "resourceSettlement": {
+    "reservedMemoryBytes": 0,
+    "reservedProcesses": 0
+  },
+  "review": [
+    {
+      "finding": "source response headers could contain large warning diagnostics",
+      "status": "fixed",
+      "verification": "bounded header plus source/revision/hash-matched metadata JSON"
+    },
+    {
+      "finding": "operation and execution could expose different active profiles",
+      "status": "fixed",
+      "verification": "capability closed and backend admission rejected after deliberate mismatch"
+    },
+    {
+      "finding": "status repaint cleared warning detail",
+      "status": "fixed",
+      "verification": "actual browser retains exception type and supports test play"
+    },
+    {
+      "finding": "required signatures and unsupported early syntax were conflated",
+      "status": "fixed",
+      "verification": "essential signature and unsupported inheritance checks"
+    },
+    {
+      "finding": "provisional or missing-finalization execution result could be applied",
+      "status": "fixed",
+      "verification": "strict finalization fence, real crash recording comparison and startup persistence checks"
+    }
+  ],
+  "knownResiduals": [
+    "Parallel full Node regression twice reproduced existing legacy multi-process account-lock EPERM; isolated 9 cases and serial full 327 passed; lock code unchanged",
+    "production CPU/memory/concurrency/reset/retention approval",
+    "Linux cgroup/filesystem/network sandbox acceptance",
+    "strict physical interruption across native/GC boundaries",
+    "new-profile long-duration production load (this is two games for two minutes, not the old v5 30-minute result)",
+    "offline audit/correction of historical pre-fix R1 summaries",
+    "default C# activation and privacy/deployment operations"
+  ]
+}

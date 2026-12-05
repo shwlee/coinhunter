@@ -514,6 +514,15 @@ function renderInfo() {
   if (testMode) {
     const score = (game.players[0]?.score ?? 0).toLocaleString('ko-KR');
     if ($('test-score-value').textContent !== score) $('test-score-value').textContent = score;
+    const execution = game.players[0]?.executionState;
+    $('test-execution-state').textContent =
+      execution === 'resetting' ? ' · 재준비 중' : execution === 'disabled' ? ' · 실행 중단' : '';
+    $('test-execution-state').title =
+      execution === 'disabled'
+        ? '반복 실패나 재초기화 실패로 실행을 중단했습니다. 작업실에서 코드 검사와 출력 정보를 확인하세요.'
+        : execution === 'resetting'
+          ? '멤버 상태를 초기화하고 현재 게임 위치에서 재개합니다.'
+          : '';
   }
   const overlay = $('arena-overlay');
   overlay.hidden = active();
@@ -559,8 +568,14 @@ function renderInfo() {
     title.textContent = game.reason === 'user-stopped' ? '경기를 종료했습니다' : '최종 경기 결과';
     const detail = document.createElement('p');
     detail.textContent =
-      game.reason === 'runtime-failure' ? '실행 환경 오류로 경기가 종료되었습니다.' : '';
-    detail.hidden = game.reason !== 'runtime-failure';
+      {
+        'runtime-failure': '실행 환경 오류로 경기가 종료되었습니다.',
+        'all-players-disabled':
+          '모든 알고리즘의 실행이 중단되었습니다. 작업실에서 실패 원인과 코드를 확인하세요.',
+        'runner-cleanup-unconfirmed':
+          '실행기 자원 회수를 확인하지 못해 게임을 종료했습니다. 운영자 확인이 필요합니다.',
+      }[game.reason] || '';
+    detail.hidden = !detail.textContent;
     message.append(title, detail);
   }
   const players = game.players.length

@@ -154,6 +154,43 @@ function validationStatus(state, message) {
   $('validation-status').dataset.state = state;
   $('validation-status').textContent = message;
 }
+function validationWarnings(result) {
+  const inspection = result.inspection;
+  const warnings = inspection?.diagnostics?.filter((d) => d.severity === 'warning') || [];
+  if (!warnings.length) return false;
+  const lines = [
+    '경고가 있지만 실행할 수 있습니다. 실패한 턴은 패널티이며 복구 불가 실패는 인스턴스를 재초기화합니다.',
+    '',
+  ];
+  for (const warning of warnings)
+    lines.push(
+      `${warning.code}${warning.line ? ` · ${warning.line}줄 ${warning.column}열` : ''}: ${warning.message}`,
+    );
+  if (inspection.omittedDiagnostics)
+    lines.push(`진단 ${inspection.omittedDiagnostics}개가 생략되었습니다.`);
+  const report = result.report || result;
+  for (const failure of report.sampleFailures || []) {
+    const runtime = failure.runtime;
+    lines.push(
+      '',
+      `샘플 ${failure.scenario} · P${failure.player + 1} · ${failure.phase} · ${failure.status}`,
+      `호출 ${failure.callId ?? '-'} · ${failure.elapsedMs?.toFixed(1) ?? '-'}ms`,
+    );
+    if (runtime?.errorType) lines.push(`예외 종류: ${runtime.errorType}`);
+    if (runtime?.message) lines.push(runtime.message);
+    if (runtime?.lastGuardLine)
+      lines.push(
+        `마지막 검사 위치: ${runtime.lastGuardLine}줄 ${runtime.lastGuardColumn}열 (정확한 예외 위치가 아닐 수 있음)`,
+      );
+    for (const log of runtime?.logs || []) lines.push(`[출력] ${log}`);
+  }
+  const omitted = (report.sampleFailureCount || 0) - (report.sampleFailures?.length || 0);
+  if (omitted > 0) lines.push(`샘플 실패 상세 ${omitted}개 생략`);
+  $('validation-report').value = lines.join('\n');
+  $('validation-details').hidden = false;
+  $('validation-details').open = true;
+  return true;
+}
 function validationDetails(error) {
   const diagnostic = error.diagnostic;
   const position = diagnosticPosition(diagnostic, $('code').value);
@@ -562,17 +599,20 @@ async function followSavedValidation(item, source) {
       return;
     const state = item.validation || { state: 'stale', message: '현재 규약으로 다시 검사하세요.' };
     validationStatus(
-      state.state === 'passed'
-        ? 'success'
-        : state.state === 'failed'
-          ? 'error'
-          : state.state === 'pending'
-            ? 'pending'
-            : 'changed',
+      state.state === 'warning'
+        ? 'warning'
+        : state.state === 'passed'
+          ? 'success'
+          : state.state === 'failed'
+            ? 'error'
+            : state.state === 'pending'
+              ? 'pending'
+              : 'changed',
       state.message,
     );
     if (state.diagnostic)
       validationDetails({ message: state.message, diagnostic: state.diagnostic });
+    else if (state.inspection) validationWarnings(state);
     if (state.state !== 'pending') return;
     await new Promise((resolve) => setTimeout(resolve, 1000));
     if (
@@ -719,6 +759,15 @@ async function loadSavedAlgorithm(id) {
   if (!encodedMetadata) throw new Error('저장된 코드 정보를 불러오지 못했습니다.');
   const metadata = JSON.parse(decodeURIComponent(encodedMetadata));
   const source = await response.text();
+  if (metadata.validation?.detailsAvailable) {
+    try {
+      const latest = await api(`/api/algorithms/${id}?metadata=1`);
+      if (latest.revision === metadata.revision && latest.sourceHash === metadata.sourceHash)
+        metadata.validation = latest.validation;
+    } catch {
+      /* Source remains usable; explicit validation can reload diagnostics. */
+    }
+  }
   if (version !== documentLoadVersion || previous !== contents())
     throw new Error('불러오는 동안 문서가 변경되었습니다. 현재 코드를 확인한 뒤 다시 불러오세요.');
   reset({ ...metadata, source });
@@ -775,7 +824,7 @@ async function validateEditorSource() {
   validationStatus('pending', '변수·사용 제한과 초기화·이름 조회·이동 실행을 검사하고 있습니다…');
   try {
     editor.clearError();
-    await api(`/api/algorithms/validate?language=${language}`, {
+    const result = await api(`/api/algorithms/validate?language=${language}`, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain; charset=utf-8' },
       body: source,
@@ -786,10 +835,14 @@ async function validateEditorSource() {
       language !== documentLanguage
     )
       throw new Error('검사 중 코드가 변경되었습니다. 다시 검사하세요.');
+    const warnings = result.inspection?.diagnostics?.some((d) => d.severity === 'warning');
     validationStatus(
-      'success',
-      '실행 전 검사 통과 · 변수·필수 메서드·샘플 이동 36회 확인. 모든 맵과 실행 분기를 보장하지는 않습니다.',
+      warnings ? 'warning' : 'success',
+      warnings
+        ? `경고 있음 · 실행 가능 · 샘플 ${result.calls ?? 36}회 확인. 아래 진단에서 원인과 수정 방법을 확인하세요.`
+        : '실행 전 검사 통과 · 변수·필수 메서드·샘플 이동 36회 확인. 모든 맵과 실행 분기를 보장하지는 않습니다.',
     );
+    if (warnings) validationWarnings(result);
   } catch (error) {
     if (requestId !== validationRequestId) throw error;
     validationStatus(
@@ -816,7 +869,7 @@ async function validateEditorSource() {
 }
 $('validate').onclick = run(async () => {
   await validateEditorSource();
-  notice('실행 전 검사를 통과했습니다. 실제 전략과 장시간 동작은 테스트 플레이에서 확인하세요.');
+  notice('검사 결과를 확인하세요. 실제 전략과 장시간 동작은 테스트 플레이에서 확인하세요.');
 });
 function testPreparation(message = '', busy = Boolean(message)) {
   $('test-preparing').textContent = message;

@@ -17,14 +17,14 @@ public sealed record AnalysisResult(string SourceHash, string Profile, bool Stat
     public bool CompilationChecked { get; init; }
     public bool PolicyChecked { get; init; }
     public string PolicyVersion => "authoring-policy-v1";
-    public string AnalyzerVersion => "c1-8";
+    public string AnalyzerVersion => "c1-9";
     public string RuntimeVersion => Environment.Version.ToString();
     public string RoslynVersion => typeof(CSharpCompilation).Assembly.GetName().Version!.ToString();
     public CSharpInspectionReport Inspection => new CSharpInspectionReport(CSharpProfiles.InspectionVersion, Profile,
         Diagnostics.Any(d => d.Code == "AX001") ? "failed" : CompilationChecked ? "passed" : "not-run",
         Diagnostics.Any(d => d.Category == "essential" && d.Severity == "error") ? "failed" : !PolicyChecked ? "not-run" : "passed",
-        StaticPassed ? "supported" : PolicyChecked ? "unsupported" : "not-run", "not-run",
-        !StaticPassed ? "blocked" : Profile == CSharpProfiles.Foundations ? "requires-reset-support" : "current-policy-required",
+        StaticPassed ? "supported" : PolicyChecked||Diagnostics.Any(d=>d.Category=="unsupported") ? "unsupported" : "not-run", "not-run",
+        !StaticPassed ? "blocked" : Profile==CSharpProfiles.Policy ? "requires-preflight" : Profile == CSharpProfiles.Foundations ? "requires-reset-support" : "current-policy-required",
         Diagnostics.Select(d => new CSharpInspectionDiagnostic(d.Code, d.Severity, d.Category, d.Message, d.Line, d.Column)).ToArray()).Bounded();
 }
 
@@ -106,14 +106,14 @@ public static class PlayerAnalyzer
     public static AnalysisResult Analyze(string source, CancellationToken cancellationToken = default, string profile = Profile)
     {
         if (!CSharpProfiles.Known(profile)) throw new ArgumentException("Unknown C# analysis profile.");
-        bool foundations = profile == CSharpProfiles.Foundations;
+        bool foundations = CSharpProfiles.Resettable(profile);
         bool compilationChecked = false;
         bool policyChecked = false;
         var diagnostics = new List<PolicyDiagnostic>();
         void Add(string code, string message, Location location, string? category = null, string severity = "error")
         {
             var p = location.GetLineSpan().StartLinePosition;
-            diagnostics.Add(new(code, message, p.Line + 1, p.Character + 1) { Severity = severity, Category = category ?? (code == "AX001" ? "syntax" : code is "AR004" or "AR005" or "AR006" or "AR007" or "AR008" ? "essential" : "unsupported") });
+            diagnostics.Add(new(code, message, p.Line + 1, p.Character + 1) { Severity = severity, Category = category ?? (code == "AX001" ? "syntax" : code is "AR004" or "AR005" or "AR006" or "AR007" or "AR008" or "AR013" ? "essential" : "unsupported") });
         }
         bool HasErrors() => diagnostics.Any(d => d.Severity == "error");
         AnalysisResult Result() => new(Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(source))).ToLowerInvariant(), profile,
@@ -140,7 +140,7 @@ public static class PlayerAnalyzer
         var classes = root.DescendantNodes().OfType<ClassDeclarationSyntax>().ToArray();
         var playerSyntax = classes.FirstOrDefault(declaration => declaration.Identifier.ValueText == "Player" && declaration.Parent == root);
         if (playerSyntax is null || classes.Count(declaration => declaration.Identifier.ValueText == "Player" && declaration.Parent == root) != 1 || !foundations && classes.Length != 1 || classes.Any(declaration => declaration.TypeParameterList is not null || declaration.BaseList is not null || declaration.ParameterList is not null))
-            Add("AR013", "전역 Player 클래스 하나가 필요하며 상속/제네릭 클래스는 지원하지 않습니다.", root.GetLocation());
+            Add("AR013", "전역 Player 클래스 하나가 필요하며 상속/제네릭 클래스는 지원하지 않습니다.", root.GetLocation(),playerSyntax is null||classes.Count(declaration=>declaration.Identifier.ValueText=="Player"&&declaration.Parent==root)!=1?"essential":"unsupported");
         foreach (var declaration in root.DescendantNodes().OfType<BaseTypeDeclarationSyntax>())
             if (declaration.Identifier.ValueText is "CoinHunter" or "System") Add("AR007", "타입 이름 "+declaration.Identifier.ValueText+"은 실행기 예약 이름입니다. 다른 타입 이름을 사용하세요.", declaration.Identifier.GetLocation());
         if (diagnostics.Count != 0) return Result();
@@ -248,7 +248,7 @@ public static class PlayerAnalyzer
                 if (seen.Add(next) && edges.TryGetValue(next, out var children)) foreach (var child in children) queue.Enqueue(child);
             }
         }
-        if (foundations && !HasErrors()) Add("AW002", "내부 검사 후보입니다. 플레이어 리셋 연결 전에는 게임 실행을 허가하지 않습니다.", root.GetLocation(), "candidate", "warning");
+        if (profile==CSharpProfiles.Foundations && !HasErrors()) Add("AW002", "내부 검사 후보입니다. 공개 실행 허가는 별도입니다.", root.GetLocation(), "candidate", "warning");
         return Result();
     }
 }

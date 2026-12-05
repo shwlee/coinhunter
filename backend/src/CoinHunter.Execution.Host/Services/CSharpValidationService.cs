@@ -16,6 +16,9 @@ public sealed class CSharpValidationService(StorageSettings settings, GameConten
     private readonly CancellationTokenSource stopping = new();
     private CSharpPreparationStore? preparations;
     private CSharpPreparationStore? resetPreparations;
+    private CSharpPreparationStore? policyPreparations;
+    private AlgorithmLanguages Languages=>new(configuration);
+    internal CSharpResetPolicy? PublicResetPolicy=>Languages.PolicyEnabled?CSharpResetPolicy.Public(configuration):null;
     private ICSharpPreflightReportStore? reports;
     private string? host;
     private ResourceProfile? profile;
@@ -25,13 +28,19 @@ public sealed class CSharpValidationService(StorageSettings settings, GameConten
     {
         get
         {
-            var reset=ResetPolicy;
-            return runtime.Readiness(GameCandidateEnabled,manager.Status,PublicBetaEnabled || configuration.GetValue("Backend:CSharpGameCandidate:ExperimentalGcWindow",false),PublicBetaEnabled || configuration.GetValue("Backend:CSharpGameCandidate:GcEntryCollection",false),PublicBetaEnabled,
-                reset is null?null:new{enabled=resetPreparations is not null&&!closed,profile=CSharpProfiles.Foundations,adapter="csharp-reset-pipe-v3",publicEnabled=false,reset.MaxResets,reset.MaxConsecutiveFailures,reset.MaxWindowResets,reset.WindowMs,reset.PreparationMs});
+            var reset=PublicResetPolicy??ResetPolicy;
+            return runtime.Readiness(GameCandidateEnabled,manager.Status,!Languages.PolicySelected&&(PublicBetaEnabled || configuration.GetValue("Backend:CSharpGameCandidate:ExperimentalGcWindow",false)),!Languages.PolicySelected&&(PublicBetaEnabled || configuration.GetValue("Backend:CSharpGameCandidate:GcEntryCollection",false)),PublicBetaEnabled,
+                reset is null?null:new{enabled=(reset.CompilationProfile==CSharpProfiles.Policy?policyPreparations:resetPreparations) is not null&&!closed,profile=reset.CompilationProfile,adapter="csharp-reset-pipe-v3",publicEnabled=reset.CompilationProfile==CSharpProfiles.Policy&&PublicBetaEnabled,reset.MaxResets,reset.MaxConsecutiveFailures,reset.MaxWindowResets,reset.WindowMs,reset.PreparationMs},Languages.ActiveCSharpProfile);
         }
     }
-    public Task<CSharpCacheMaintenance> MaintainCache(bool dryRun,CancellationToken token)=>preparations is null?throw new ServiceFault(503,"C# 후보 캐시는 비활성입니다."):preparations.MaintainAsync(runtime.ArtifactRetention,dryRun,token);
-    public bool PublicBetaEnabled => new AlgorithmLanguages(configuration).CSharpEnabled && preparations is not null && !closed;
+    public async Task<CSharpCacheMaintenance> MaintainCache(bool dryRun,CancellationToken token)
+    {
+        if(preparations is null)throw new ServiceFault(503,"C# 캐시는 비활성입니다.");
+        var results=new List<CSharpCacheMaintenance>();
+        foreach(var store in new[]{preparations,resetPreparations,policyPreparations}.OfType<CSharpPreparationStore>())results.Add(await store.MaintainAsync(runtime.ArtifactRetention,dryRun,token));
+        return new(results.Sum(r=>r.Examined),results.Sum(r=>r.Removed),results.Sum(r=>r.Retained),results.Sum(r=>r.RemovedBytes),dryRun);
+    }
+    public bool PublicBetaEnabled => Languages.CSharpEnabled && preparations is not null && (!Languages.PolicySelected||policyPreparations is not null) && !closed;
     internal bool GameCandidateEnabled => (configuration.GetValue("Backend:CSharpGameCandidate:Enabled", false) || PublicBetaEnabled || ResetPolicy is not null) && preparations is not null && !closed;
     internal CSharpResetPolicy? ResetPolicy=>CSharpResetPolicy.Read(configuration);
     internal CSharpGcGameLaunch? PlanGcGame(ExecutionRequest game,IExecutionResourceGroup scope,ResourceProfile limits)=>CSharpGcGameLaunch.Create(configuration,game,scope,limits);
@@ -40,17 +49,18 @@ public sealed class CSharpValidationService(StorageSettings settings, GameConten
         if (!GameCandidateEnabled || game.Scope.Kind != "user") throw new ServiceFault(503, "C# 게임 후보 실행은 비활성입니다.");
         if(reset is not null)
         {
-            if(resetPreparations is null||gc is not null)throw new ServiceFault(503,"리셋 후보 준비 저장소가 비활성입니다.");
-            var prepared=await resetPreparations.PrepareAsync(game.Scope.SubjectId,snapshot,player.Source.Sha256,token);
+            var store=reset.CompilationProfile==CSharpProfiles.Policy?policyPreparations:resetPreparations;
+            if(store is null||gc is not null)throw new ServiceFault(503,"리셋 준비 저장소가 비활성입니다.");
+            var prepared=await store.PrepareAsync(game.Scope.SubjectId,snapshot,player.Source.Sha256,token);
             if(prepared.Status!="prepared")throw new ServiceFault(400,"리셋 후보 코드의 컴파일·규약 검사를 통과하지 못했습니다.");
             var resetLaunch=new CSharpPreparedLaunch(host!,game.Scope.SubjectId,prepared.Key!,player.PlayerId,game.Map.Columns,game.Map.Rows,reset.Member,runtime.Watchdogs)
-                {ParentResources=gameScope,CompilationProfile=CSharpProfiles.Foundations,ResetCandidate=true};
+                {ParentResources=gameScope,CompilationProfile=reset.CompilationProfile,ResetCandidate=true};
             // Warning-based admission belongs to stage 6. Stage 5 internal
             // games still require the finite fixtures to pass before starting.
-            var preflight=await new CSharpArtifactPreflight(resetPreparations,manager).CheckAsync(resetLaunch with{ResetCandidate=false},Path.Combine(settings.RepositoryRoot,"backend/contracts/generated/algorithm-preflight.json"),token);
-            if(preflight.Status!="passed")throw new ServiceFault(400,"리셋 후보 코드의 사전 실행 검사를 통과하지 못했습니다.");
-            var pinned=await resetPreparations.AcquireAsync(game.Scope.SubjectId,prepared.Key!,token);
-            try{return new CSharpResetPlayer(game,player,pinned,resetPreparations,manager,resetLaunch,reset);}catch{pinned.Dispose();throw;}
+            var preflight=await new CSharpArtifactPreflight(store,manager).CheckAsync(resetLaunch with{ResetCandidate=false},Path.Combine(settings.RepositoryRoot,"backend/contracts/generated/algorithm-preflight.json"),token);
+            if(reset.CompilationProfile==CSharpProfiles.Policy?!preflight.ExecutionAllowed:preflight.Status!="passed")throw new ServiceFault(400,"C# 사전 실행 검사에서 실행 준비를 확인하지 못했습니다.");
+            var pinned=await store.AcquireAsync(game.Scope.SubjectId,prepared.Key!,token);
+            try{return new CSharpResetPlayer(game,player,pinned,store,manager,resetLaunch,reset);}catch{pinned.Dispose();throw;}
         }
         var result = await Validate(game.Scope, player.Source, snapshot, token);
         if (!result.Bool("ok")) throw new ServiceFault(400, "C# 후보 코드가 실행 검사를 통과하지 못했습니다.");
@@ -76,21 +86,23 @@ public sealed class CSharpValidationService(StorageSettings settings, GameConten
         preparations = new CSharpPreparationStore(Path.Combine(settings.ExecutionRoot, "csharp", "artifacts"), host, resources, new(profile, TimeSpan.FromSeconds(30), 16L * 1024 * 1024, 1024 * 1024, 256L * 1024 * 1024){MinimumFreeDiskBytes=runtime.MinimumFreeDiskBytes});
         reports = new FileCSharpPreflightReportStore(Path.Combine(settings.ExecutionRoot, "csharp", "reports"));
         if(ResetPolicy is not null)resetPreparations=new CSharpPreparationStore(Path.Combine(settings.ExecutionRoot,"csharp","reset-candidate","artifacts"),host,resources,new(profile,TimeSpan.FromSeconds(30),16L*1024*1024,1024*1024,256L*1024*1024){MinimumFreeDiskBytes=runtime.MinimumFreeDiskBytes,CompilationProfile=CSharpProfiles.Foundations});
+        if(Languages.PolicySelected)policyPreparations=new CSharpPreparationStore(Path.Combine(settings.ExecutionRoot,"csharp","policy","artifacts"),host,resources,new(profile,TimeSpan.FromSeconds(30),16L*1024*1024,1024*1024,256L*1024*1024){MinimumFreeDiskBytes=runtime.MinimumFreeDiskBytes,CompilationProfile=CSharpProfiles.Policy});
         return Recover(token);
     }
     private async Task Recover(CancellationToken token)
-    { var result = await preparations!.RecoverAsync(token); if (result.Retained != 0) throw new IOException("C# preparation recovery requires operator inspection.");if(resetPreparations is not null&&(await resetPreparations.RecoverAsync(token)).Retained!=0)throw new IOException("Reset preparation requires recovery."); }
+    { foreach(var store in new[]{preparations,resetPreparations,policyPreparations}.OfType<CSharpPreparationStore>())if((await store.RecoverAsync(token)).Retained!=0)throw new IOException("C# preparation recovery requires operator inspection."); }
 
     public async Task<JsonObject> Validate(ExecutionScope scope, SourceReference source, string snapshot, CancellationToken token)
     {
-        if (preparations is null || scope.Kind != "user") throw new ServiceFault(503, "C# 후보 검사가 활성화되지 않았습니다.");
+        var policy=Languages.PolicySelected;var store=policy?policyPreparations:preparations;
+        if (store is null || scope.Kind != "user") throw new ServiceFault(503, "C# 검사가 활성화되지 않았습니다.");
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token, stopping.Token); deadline.CancelAfter(TimeSpan.FromSeconds(110));
         await gate.WaitAsync(deadline.Token);
         try
         {
             ObjectDisposedException.ThrowIf(closed, this);
             runtime.EnsureDiskSpace(settings.ExecutionRoot);
-            var prepared = await preparations.PrepareAsync(scope.SubjectId, snapshot, source.Sha256, deadline.Token);
+            var prepared = await store.PrepareAsync(scope.SubjectId, snapshot, source.Sha256, deadline.Token);
             if (prepared.Status != "prepared")
             {
                 var codeFailure = prepared.Status == "failed";
@@ -101,7 +113,7 @@ public sealed class CSharpValidationService(StorageSettings settings, GameConten
                     ["ok"] = false,
                     ["executionAllowed"] = false,
                     ["inspection"] = JsonSerializer.SerializeToNode(prepared.Inspection,Protocol.JsonOptions),
-                    ["profileVersion"] = CSharpArtifactPreflight.Profile,
+                    ["profileVersion"] = Languages.ActivePreflight,
                     ["fixtureVersion"] = "2.0.0",
                     ["fixtureHash"] = content.PreflightHash,
                     ["error"] = codeFailure ? "C# 작성 규약 또는 컴파일 검사에 실패했습니다." : "C# 준비를 완료하지 못했습니다. 다시 검사하세요.",
@@ -109,16 +121,17 @@ public sealed class CSharpValidationService(StorageSettings settings, GameConten
                 };
             }
             var watchdogs = runtime.Watchdogs;
-            var launch = new CSharpPreparedLaunch(host!, scope.SubjectId, prepared.Key!, 0, 1, 1, profile!, watchdogs);
-            var result = await new CSharpArtifactPreflight(preparations, manager).CheckAsync(launch, Path.Combine(settings.RepositoryRoot, "backend/contracts/generated/algorithm-preflight.json"), deadline.Token);
+            var launch = new CSharpPreparedLaunch(host!, scope.SubjectId, prepared.Key!, 0, 1, 1, profile!, watchdogs){CompilationProfile=policy?CSharpProfiles.Policy:CSharpProfiles.Restricted};
+            var result = await new CSharpArtifactPreflight(store, manager).CheckAsync(launch, Path.Combine(settings.RepositoryRoot, "backend/contracts/generated/algorithm-preflight.json"), deadline.Token);
             if (result.FixtureHash != content.PreflightHash) throw new InvalidDataException("Preflight fixture changed during service lifetime.");
             await reports!.WriteAsync(result, deadline.Token);
             var response = new JsonObject
             {
                 ["language"] = "csharp",
                 ["sourceHash"] = source.Sha256,
-                ["ok"] = result.Status == "passed",
-                ["executionAllowed"] = false,
+                ["ok"] = result.Status == "passed"||result.ExecutionAllowed,
+                ["executionAllowed"] = result.ExecutionAllowed,
+                ["hasWarnings"] = result.Inspection?.Diagnostics.Any(d=>d.Severity=="warning")==true,
                 ["inspection"] = JsonSerializer.SerializeToNode(result.Inspection,Protocol.JsonOptions),
                 ["profileVersion"] = result.Profile,
                 ["fixtureVersion"] = result.FixtureVersion,
@@ -126,7 +139,7 @@ public sealed class CSharpValidationService(StorageSettings settings, GameConten
                 ["calls"] = result.CheckedCalls,
                 ["report"] = JsonSerializer.SerializeToNode(result, Protocol.JsonOptions)
             };
-            if (result.Status != "passed")
+            if (result.Status is not ("passed" or "warning"))
             {
                 response["error"] = result.Status == "unverified" ? "검사 환경 문제로 C# 검사를 완료하지 못했습니다." : result.Diagnostic?.Runtime?.Message??"C# 실행 검사에 실패했습니다.";
                 response["diagnostic"] = new JsonObject { ["stage"] = result.Status == "unverified" ? "environment" : result.Diagnostic!.Phase, ["code"] = result.Diagnostic?.Code, ["detail"] = JsonSerializer.SerializeToNode(result.Diagnostic, Protocol.JsonOptions) };
@@ -143,5 +156,5 @@ public sealed class CSharpValidationService(StorageSettings settings, GameConten
         try { if (closed) return; closed = true; }
         finally { gate.Release(); }
     }
-    public async ValueTask DisposeAsync() { await StopAsync(default); if (preparations is not null) await preparations.DisposeAsync();if(resetPreparations is not null)await resetPreparations.DisposeAsync(); }
+    public async ValueTask DisposeAsync() { await StopAsync(default);foreach(var store in new[]{preparations,resetPreparations,policyPreparations}.OfType<CSharpPreparationStore>())await store.DisposeAsync(); }
 }

@@ -5,7 +5,7 @@
 - 기계 판독 원본: [authoring-policy-v1.json](../backend/contracts/authoring-policy-v1.json).
 - 인수 사례: [authoring-policy-v1.cases.json](../backend/contracts/authoring-policy-v1.cases.json). 아래 사례는 요구 명세이며 실행 통과 결과가 아니다.
 - 연결: [작업 계획](restricted-language-runners-plan.md), [기존 실행 계약](algorithm-runner-contract.md). 기존 JS 작성/실행 규약과 새 공통 정책의 활성 버전을 혼동하지 않는다.
-- 2026-11-23 후속: [새 C# 정책 1~4단계](csharp-policy-foundations-2026-11-23.md)는 내부 후보에서 필수 제한·지원 미완료·성능 경고와 실행 허가를 구분한다. 이 문서의 static·예외 처리·재귀·goto 일괄 금지 규칙은 현재 공개 프로필의 기준이며, 내부 후보의 검증 기능과 구분한다. 인스턴스 멤버/캐시는 정상 호출과 정착된 timeout 사이에 유지한다. 리셋 시 상태 손실과 사용자 허용 확대는 후속 단계다.
+- 2026-11-23 후속: [새 C# 정책과 리셋](csharp-execution-policy-reset-plan.md)의 `csharp-policy-reset-v1`은 검증한 생성자/속성/보조 클래스·동기 콜백·static·재귀·goto·예외 처리를 허용한다. 아래 초기 일괄 금지는 JS/기존 C# v5의 기준이며 새 C# 프로필의 기능 지원을 금지하는 공통 보안 규칙으로 해석하지 않는다. 새 프로필의 실제 기준은 [활성 정책 정의](../backend/contracts/csharp-policy-reset-v1.json)다. 비동기/대기·외부 접근·격리 우회는 계속 금지하고 미지원 보호 경로는 실행하지 않는다. 정상 호출과 정착된 timeout에는 멤버/캐시를 유지하고 리셋에는 새 Initialize를 적용한다. 새 정책은 Windows 로그인 베타의 명시적 opt-in이며 기본 활성화는 아니다.
 
 ## 1. 적용 범위와 검사 단계
 

@@ -50,3 +50,13 @@ Backend__Languages__CSharpBetaEnabled=false
 재현 명령은 `node --test test/prompt-builder.test.js test/prompt-contract.test.js test/algorithm-languages.test.js test/language-prompts.test.js`, `node scripts/csharp-editor-component-smoke.js`, `node scripts/prompt-assistant-smoke.js`다. 실제 서비스 검사는 먼저 `COINHUNTER_BUILD_ROOT=artifacts/language-prompts-build` 환경 변수로 BE를 빌드한 뒤 `node scripts/language-prompts-smoke.js`를 실행한다. 서버·데이터·포트는 별도로 격리하며 사용자 설정은 건드리지 않는다. 실행 결과는 `artifacts/language-prompts-smoke.json`에 보관한다.
 
 이 검증은 외부 AI의 실제 C# 출력 품질 평가나 C# 전체 최종 인수가 아니다. 기존 중간 R1(비정상 종료의 잠정 로그 정보 반영), 교차 언어/장애·포화 최종 인수, 엄격한 중단·Linux/운영 부하 관문은 남아 있다. C# 기본 설정은 계속 false다.
+
+## 2026-11-23 새 C# 정책 연결
+
+위 내용은 v5 당시 기록이다. 이후 `Backend__Languages__CSharpPolicyEnabled=true`와 `Backend__Languages__CSharpBetaEnabled=true`를 **운영·실행 서비스에 동일하게** 적용하면 `csharp-policy-reset-v1`을 사용한다. 두 옵션은 기본 false이며 실제 `.env`는 변경하지 않았다. `npm run build` 후 `npm start`로 실행하고 작업실의 C# 선택/작성 규약에서 활성 프로필을 확인한다. 둘 중 한 서비스의 프로필이 다르면 capability를 닫고 실행 검사/경기 입장에서도 차단한다.
+
+새 프롬프트의 기준은 [정책 정의](../backend/contracts/csharp-policy-reset-v1.json)의 authoringRules다. 같은 내용으로 신규/후속 프롬프트와 작업실 작성 규약을 생성한다. 생성자·자동/계산 속성·비상속 보조 클래스·동기 람다/지역 함수·재귀/goto·선택 예외 처리를 사용할 수 있으며, 기존 v5 규약과 혼용하지 않는다. 상속·가상 호출·사용자 비교/해시·임의 BCL API·비동기/외부 접근은 허용하지 않는다.
+
+샘플 MoveNext의 예외/시간 초과/잘못된 방향/할당 강제 한도는 확인된 중단·회수 뒤 경고로 보고 실행을 허가한다. 초기화/이름 조회 실패, 컴파일/필수 규약/지원 미완료, 감시 종료나 회수 미확인은 차단한다. 경고 상세에는 예외 종류·안전한 수정 안내·디버그 출력·마지막 검사 위치를 표시한다. 검사 상태는 저장 성공과 별개이며 경고 상태도 계정에서 보관·복원한다.
+
+원문 파일은 계속 편집·다운로드의 기준이다. 소스 응답 헤더에는 작은 메타데이터만 싣고 큰 진단은 revision/hash가 같은 별도 JSON에서 읽는다. 정책 변경 시 저장된 실행 허가는 stale로 전환하며 새 검사를 거친다. [전체 단계 결과](csharp-execution-policy-reset-plan.md)와 [검증 집계](benchmarks/csharp-policy-completion-2026-11-23.json)를 참고한다. R1의 후속 수정은 [재리뷰 문서](csharp-user-support-fixes-rereview-2026-11-21.md)에 추가했다. 운영 격리·엄격한 물리적 500ms 중단·배포 사양 승인·개인정보 운영 준비는 별도 관문이다.

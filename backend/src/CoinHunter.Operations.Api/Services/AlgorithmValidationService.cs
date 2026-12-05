@@ -24,7 +24,7 @@ public sealed class AlgorithmValidationService(AccountService accounts, StorageS
     private readonly object gatesLock = new();
     private readonly Dictionary<string, (SemaphoreSlim Gate, int Users)> gates = new();
     public string Version => "javascript-preflight-v2/fixture-2.0.0/500ms/32MiB/" + content.Contract.Text("contentVersion");
-    public string VersionFor(string language) => language == "javascript" ? Version : CSharpArtifactPreflight.Profile + "/" + content.PreflightHash + "/500ms/" + (languages.CSharpEnabled ? AlgorithmLanguages.CSharpPolicy + "/" + AlgorithmLanguages.CSharpProfile : "candidate-only");
+    public string VersionFor(string language) => language == "javascript" ? Version : languages.ActivePreflight + "/" + content.PreflightHash + "/500ms/" + (languages.CSharpEnabled ? languages.ActiveCSharpPolicy + "/" + languages.ActiveCSharpProfile : "candidate-only/"+languages.ActiveCSharpProfile);
     private FileSourceStore Exchange => new(settings.ExchangeRoot);
 
     public async Task Queue(string owner, JsonObject saved, Guid sourceKey)
@@ -125,7 +125,7 @@ public sealed class AlgorithmValidationService(AccountService accounts, StorageS
         if (language == "csharp")
         {
             var state = CSharpResultState(result, source.Sha256, scope.SubjectId);
-            if (state.Text("state") != "passed" || !state.Bool("executionAllowed")) throw new ServiceFault(503, state.Text("message"));
+            if (state.Text("state") is not ("passed" or "warning") || !state.Bool("executionAllowed")) throw new ServiceFault(503, state.Text("message"));
             return;
         }
         if (result.Text("profileVersion") != "javascript-preflight-v2" || result.Text("fixtureVersion") != "2.0.0")
@@ -225,13 +225,14 @@ public sealed class AlgorithmValidationService(AccountService accounts, StorageS
     }
     private JsonObject CSharpResultState(JsonObject result, string hash, Guid owner)
     {
-        bool bound = result.Text("language") == "csharp" && result.Text("sourceHash") == hash && result.Text("profileVersion") == CSharpArtifactPreflight.Profile && result.Text("fixtureVersion") == "2.0.0" && result.Text("fixtureHash") == content.PreflightHash && result["executionAllowed"] is not null && !result.Bool("executionAllowed");
+        bool policy=languages.PolicySelected;
+        bool bound = result.Text("language") == "csharp" && result.Text("sourceHash") == hash && result.Text("profileVersion") == languages.ActivePreflight && result.Text("fixtureVersion") == "2.0.0" && result.Text("fixtureHash") == content.PreflightHash && result["executionAllowed"] is not null && (policy||!result.Bool("executionAllowed"));
         CSharpPreflightReport? report = null;
         try
         {
             if (result["report"] is JsonObject value)
             {
-                bound &= value["executionAllowed"] is not null && !value.Bool("executionAllowed");
+                bound &= value["executionAllowed"] is not null && (policy||!value.Bool("executionAllowed"));
                 report = value.Deserialize<CSharpPreflightReport>(Protocol.JsonOptions);
             }
         }
@@ -239,17 +240,21 @@ public sealed class AlgorithmValidationService(AccountService accounts, StorageS
         if (report is not null)
         {
             bound &= report.Owner == owner && report.SourceHash == hash && report.FixtureHash == content.PreflightHash
-                && report.Profile == CSharpArtifactPreflight.Profile && report.FixtureVersion == "2.0.0"
+                && report.Profile == languages.ActivePreflight && report.FixtureVersion == "2.0.0"
                 && CSharpArtifactKeys.Valid(report.ToolchainKey) && report.Key == CSharpArtifactKeys.Build(hash, report.ToolchainKey)
                 && report.CheckedCalls is >= 0 and <= 36 && result.Int("calls", -1) == report.CheckedCalls
-                && (report.Status == "passed" ? report.CheckedCalls == 36 && report.Diagnostic is null : report.Status is "failed" or "unverified" && report.Diagnostic is not null)
-                && result.Bool("ok") == (report.Status == "passed");
+                && (report.Status == "passed" ? report.CheckedCalls == 36 && report.Diagnostic is null : policy&&report.Status=="warning"?report.CheckedCalls>0&&report.Diagnostic is null:report.Status is "failed" or "unverified" && report.Diagnostic is not null)
+                && result.Bool("ok") == (report.Status is "passed" or "warning")
+                && (!policy || report.Inspection is {Valid:true,Profile:CSharpProfiles.Policy} inspection&&inspection.SampleExecution==report.Status&&report.ExecutionAllowed==result.Bool("executionAllowed")&&report.ExecutionAllowed==result.Bool("ok"));
         }
         else if (result.Bool("ok") || result["diagnostic"]?.Text("stage") is not ("compile" or "environment")) bound = false;
         bool infrastructure = result["diagnostic"]?.Text("stage") == "environment" || report?.Status == "unverified";
-        var state = State(!bound || infrastructure ? "unverified" : result.Bool("ok") ? "passed" : "failed", !bound ? "검사 결과의 코드·소유자·버전이 일치하지 않습니다." : result.Bool("ok") ? "저장됨 · C# 후보 검사 통과 · 게임 지원 대기" : result.Text("error", "C# 코드 검사 실패"), "csharp");
+        bool warnings=bound&&report?.Inspection?.Diagnostics.Any(d=>d.Severity=="warning")==true;
+        var state = State(!bound || infrastructure ? "unverified" : result.Bool("ok") ? warnings?"warning":"passed" : "failed", !bound ? "검사 결과의 코드·소유자·버전이 일치하지 않습니다." : result.Bool("ok") ? "저장됨 · C# 후보 검사 통과 · 게임 지원 대기" : result.Text("error", "C# 코드 검사 실패"), "csharp");
         state["executionAllowed"] = bound && !infrastructure && result.Bool("ok") && languages.CSharpEnabled;
-        if (state.Bool("executionAllowed")) state["message"] = "저장됨 · C# 코드 검사 통과 · 베타 실행 가능";
+        if (state.Bool("executionAllowed")) state["message"] = warnings?"저장됨 · 경고 있음 · 실행 가능 (실패 턴 패널티·필요 시 리셋)":"저장됨 · C# 코드 검사 통과 · 베타 실행 가능";
+        if(bound&&report?.Inspection is not null)state["inspection"]=JsonSerializer.SerializeToNode(report.Inspection,Protocol.JsonOptions);
+        if(bound&&report is not null){state["sampleFailures"]=JsonSerializer.SerializeToNode(report.SampleFailures,Protocol.JsonOptions);state["sampleFailureCount"]=report.SampleFailureCount;}
         state["sourceHash"] = hash;
         if (bound && report is not null)
         {

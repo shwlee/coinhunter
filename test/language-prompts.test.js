@@ -12,6 +12,38 @@ const strategy = {
   priorities: ['avoidJump', 'double', 'valuableCoin'],
 };
 
+test('reset-policy prompts preserve active features, input rules, limits and recovery guidance in both conversation modes', async () => {
+  const legacy = await loadAlgorithmContract('csharp');
+  const policy = await loadAlgorithmContract('csharp', 'csharp-policy-reset-v1');
+  validatePromptContract(policy, 'csharp');
+  assert.notEqual(policy.contentVersion, legacy.contentVersion);
+  assert.equal(policy.limits.profile, 'csharp-policy-reset-v1');
+  assert.equal(policy.limits.callAllocationBytes, 32 * 1024 * 1024);
+  for (const mode of ['new', 'continue']) {
+    const text = buildCopyablePrompt(policy, strategy, undefined, { conversationMode: mode }).text;
+    for (const expected of [
+      'int[] map',
+      '0=왼쪽',
+      '신발/망치/x2/랜덤점프',
+      '500ms',
+      '32MiB',
+      '재초기화',
+      '파일·네트워크',
+      '__ch_',
+    ])
+      assert.ok(text.includes(expected), `${mode}: ${expected}`);
+    assert.equal(text.includes('static·try/catch/finally·재귀·goto'), false);
+  }
+  for (const feature of [
+    '자동/계산 속성',
+    '보조 클래스',
+    '동기 Func/Action',
+    'try/catch/filter/finally',
+  ])
+    assert.ok(policy.promptContext.fullRules.includes(feature));
+  await assert.rejects(loadAlgorithmContract('csharp', 'arbitrary-profile'), /프로필/);
+});
+
 test('each implemented language has its own full/continuation rules, output and content identity', async () => {
   const js = await loadAlgorithmContract(),
     cs = await loadAlgorithmContract('csharp');

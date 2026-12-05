@@ -1,7 +1,7 @@
 {
   "profile": "csharp-policy-foundations-v1",
   "guardVersion": "c2-policy-foundations-v1",
-  "analyzerVersion": "c1-8",
+  "analyzerVersion": "c1-9",
   "inspectionVersion": "csharp-inspection-v1",
   "mappingVersion": "csharp-origin-map-v1",
   "artifactSchema": 2,
@@ -13,7 +13,7 @@
     "omissionAndTruncationCounts": true,
     "sourceFileSizeLimit": null
   },
-  "visibility": "internal-inspection-only",
+  "visibility": "internal-candidate",
   "executionAllowed": false,
   "admission": "requires-reset-support",
   "publicProfile": "csharp-restricted-c1-v5",
@@ -54,9 +54,7 @@
     "exceptionLocation": "known original guard/limit location or unmapped error plus separate last-guard location"
   },
   "remainingActivationGates": [
-    "player-generation reset",
-    "feature admission review",
-    "UI/prompt alignment",
-    "integration acceptance"
+    "public profile is separate: csharp-policy-reset-v1",
+    "production-resource-and-isolation-acceptance"
   ]
 }
