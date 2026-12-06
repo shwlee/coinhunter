@@ -1,5 +1,6 @@
 import { api, loadAccountList } from './account.js';
-import { algorithmLanguage } from './algorithm-languages.js';
+import { algorithmLanguage, DEFAULT_CAPABILITIES } from './algorithm-languages.js';
+import { createAlgorithm, createNewAlgorithmDialog } from './new-algorithm-dialog.js';
 import { drawCharacter, loadPortraits } from './character-renderer.js';
 import { renderResultAnalysis } from './result-analysis.js';
 import { CHARACTERS } from './shared/characters.js';
@@ -40,6 +41,14 @@ function link(href, text, className = '', arrow = false) {
   anchor.href = href;
   if (arrow) anchor.append(icon('chevron'));
   return anchor;
+}
+
+function newAlgorithmButton(className) {
+  const button = element('button', className, '새 알고리즘');
+  button.type = 'button';
+  button.dataset.newAlgorithm = '';
+  button.setAttribute('aria-haspopup', 'dialog');
+  return button;
 }
 
 function date(value, formatter = shortDate) {
@@ -135,7 +144,7 @@ function notice(kind) {
   } else {
     wrapper.append(
       element('div', '', isCodes ? '저장된 알고리즘이 없습니다.' : '완료한 경기 기록이 없습니다.'),
-      link(isCodes ? '/editor' : '/game', isCodes ? '새 알고리즘' : '첫 경기 시작', 'button'),
+      isCodes ? newAlgorithmButton('button') : link('/game', '첫 경기 시작', 'button'),
     );
   }
   return wrapper;
@@ -206,7 +215,7 @@ function renderTable(kind) {
   const isCodes = kind === 'codes';
   if (isCodes) {
     const tools = element('div', 'list-tools');
-    tools.append(link('/editor', '새 알고리즘', 'button primary'));
+    tools.append(newAlgorithmButton('button primary'));
     panel.append(tools);
   }
   const items = stores[kind].items;
@@ -516,6 +525,15 @@ async function start() {
   }
   user = session.user;
   configureProfile();
+  const languages = api('/api/languages').catch(() => DEFAULT_CAPABILITIES);
+  const openNewAlgorithm = createNewAlgorithmDialog($('new-dialog'), async (details) => {
+    const item = await createAlgorithm(details);
+    location.assign(codeHref(item));
+    return true;
+  });
+  $('home-shell').addEventListener('click', (event) => {
+    if (event.target.closest('[data-new-algorithm]')) void openNewAlgorithm(languages);
+  });
   $('entry-status').hidden = true;
   $('home-shell').hidden = false;
   for (const button of document.querySelectorAll('.nav-toggle')) {

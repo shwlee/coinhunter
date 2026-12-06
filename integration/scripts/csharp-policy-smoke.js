@@ -159,7 +159,10 @@ try {
   await page.waitForURL(base + '/');
   await page.goto(base + '/editor');
   await page.locator('#workbench').waitFor({ state: 'visible' });
-  await page.selectOption('#algorithm-language', 'csharp');
+  await page.click('#new');
+  await page.selectOption('#new-language', 'csharp');
+  await page.fill('#new-name', 'C# 정책 검사');
+  await page.click('#confirm-new');
   await page.locator('.cm-content[aria-label="C# 알고리즘 코드"]').waitFor();
   await page.check('input[name=strategy-template][value=valuableCoin]');
   await page.locator('#generate-prompt:enabled').waitFor();

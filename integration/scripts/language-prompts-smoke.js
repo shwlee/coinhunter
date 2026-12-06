@@ -106,13 +106,15 @@ try {
   await page.waitForURL(base + '/');
   await page.goto(base + '/editor');
   await page.locator('#workbench').waitFor({ state: 'visible' });
-  assert.equal(await page.locator('#algorithm-language').inputValue(), 'csharp');
+  assert.equal(await page.locator('#algorithm-language').textContent(), 'C#');
+  await page.click('#new');
   assert.equal(
     await page
-      .locator('#algorithm-language option[value=javascript]')
+      .locator('#new-language option[value=javascript]')
       .evaluate((option) => option.disabled),
     true,
   );
+  await page.click('#cancel-new');
   await page.check('input[name=strategy-template][value=nearestCoin]');
   await page.click('#generate-prompt');
   const prompt = await page.locator('#prompt-preview-text').inputValue();

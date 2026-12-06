@@ -10,7 +10,7 @@ export const DEFAULT_CAPABILITIES = {
       id: 'csharp',
       enabled: false,
       requiresLogin: true,
-      reason: 'C# 베타가 활성화되지 않았습니다.',
+      reason: 'C# 지원이 서버 설정에서 비활성화되었습니다.',
     },
   ],
 };
@@ -28,7 +28,7 @@ export function languageFromFilename(name) {
 export function unavailableLanguage(capabilities, id, authenticated) {
   algorithmLanguage(id);
   const language = capabilities.languages?.find((item) => item.id === id);
-  if (language?.requiresLogin && !authenticated) return 'C# 베타는 로그인 후 사용할 수 있습니다.';
+  if (language?.requiresLogin && !authenticated) return 'C#은 로그인 후 사용할 수 있습니다.';
   return language?.enabled === true ? '' : language?.reason || '이 언어의 지원이 비활성입니다.';
 }
 export function emptyAlgorithmFor(id) {
@@ -51,9 +51,11 @@ export function emptyAlgorithmFor(id) {
   }
 
   getName() {
+    return '새 알고리즘';
   }
 
   moveNext(map, myPosition, items) {
+    return -1;
   }
 };`;
 }

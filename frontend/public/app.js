@@ -29,6 +29,9 @@ const requestedOpponent = new URLSearchParams(location.search).get('opponentHist
 if (testMode) {
   document.body.classList.add('test-game', 'embedded-game');
   $('dummy-count').value = '0';
+  $('test-editor-back').hidden = false;
+  $('test-editor-back').onclick = () =>
+    window.parent.postMessage({ type: 'editor-back' }, location.origin);
 }
 let selectedCharacter = DEFAULT_CHARACTER;
 let charactersReady = false;

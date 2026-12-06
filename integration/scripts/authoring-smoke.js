@@ -108,7 +108,7 @@ try {
   await page.screenshot({ path: 'artifacts/signup-desktop.png', fullPage: true });
   await page.click('#authenticate');
   await page.waitForURL(base + '/');
-  await page.locator('#go-editor[href="/editor"]').waitFor();
+  await page.locator('button#go-editor').waitFor();
   await page.locator('#profile-menu summary').click();
   await page.locator('#go-admin').waitFor({ state: 'visible' });
   await page.click('#go-admin');
@@ -217,6 +217,8 @@ try {
     );
   await page.screenshot({ path: 'artifacts/entry-desktop.png', fullPage: true });
   await page.click('#go-editor');
+  await page.fill('#new-name', '새 알고리즘');
+  await page.click('#confirm-new');
   await page.waitForSelector('#workbench', { state: 'visible' });
   assert.deepEqual(aiRequests, [], 'Offline workbench entry does not initialize API connections');
   assert.equal(await page.locator('#assistant-prompt-panel').isVisible(), true);
@@ -233,13 +235,13 @@ try {
   assert.equal(await warnsOnExit(), false, 'The new document does not warn on exit');
   assert.equal(
     await page.locator('#document-origin').textContent(),
-    '새 문서 · 아직 저장하지 않음',
+    '내 저장 코드에서 불러옴 · 새 알고리즘',
   );
   const initialBlank = await page.locator('#code').inputValue();
   assert.match(initialBlank, /initialize\(myNumber, column, row\) \{\s*\}/);
-  assert.match(initialBlank, /getName\(\) \{\s*\}/);
-  assert.match(initialBlank, /moveNext\(map, myPosition, items\) \{\s*\}/);
-  assert.equal(await page.locator('#save-state').textContent(), '미저장');
+  assert.match(initialBlank, /getName\(\) \{\s*return '새 알고리즘';/);
+  assert.match(initialBlank, /moveNext\(map, myPosition, items\) \{\s*return -1;/);
+  assert.equal(await page.locator('#save-state').textContent(), '저장됨');
   for (const [href, label] of [
     ['/', '시작 화면'],
     ['/game', '게임 플레이'],
@@ -298,12 +300,12 @@ try {
   );
   await page.click('#save');
   await page.locator('#save-dialog').waitFor({ state: 'visible' });
-  assert.equal(await page.locator('#save-options').isVisible(), false);
-  assert.equal(await page.locator('#overwrite-option').isVisible(), false);
-  assert.match(await page.locator('#save-source').textContent(), /새 문서/);
+  assert.equal(await page.locator('#save-options').isVisible(), true);
+  assert.equal(await page.locator('#overwrite-option').isVisible(), true);
+  assert.match(await page.locator('#save-source').textContent(), /내 저장 코드에서 불러옴/);
   await page.click('#cancel-save');
   await page.locator('#save-dialog').waitFor({ state: 'hidden' });
-  assert.equal(await page.locator('#save-state').textContent(), '미저장');
+  assert.equal(await page.locator('#save-state').textContent(), '저장됨');
   await page
     .locator('.cm-content')
     .fill(await (await page.request.get(base + '/api/example')).text());
@@ -614,13 +616,13 @@ try {
   assert.equal(await page.locator('#document-title').textContent(), '브라우저 저장 테스트 복사본');
   await page.click('#load-mode');
   await page.locator('#load-panel').waitFor({ state: 'visible' });
-  await page.click('#open');
-  await page.locator('#load-error').filter({ hasText: '선택하세요' }).waitFor({ state: 'visible' });
+  assert.equal(await page.locator('#open').isDisabled(), true);
   await page.locator('#import').setInputFiles({
     name: 'local-test.js',
     mimeType: 'text/javascript',
     buffer: Buffer.from(original),
   });
+  await page.click('#open');
   await page.locator('#load-panel').waitFor({ state: 'hidden' });
   assert.equal(await page.locator('#document-title').textContent(), 'local-test');
   assert.equal(
@@ -809,8 +811,8 @@ try {
       .locator('#new')
       .evaluate(
         (button) =>
-          Math.round(button.getBoundingClientRect().top) ===
-          Math.round(document.querySelector('#load-mode').getBoundingClientRect().top),
+          button.getBoundingClientRect().bottom <
+          document.querySelector('#load-mode').getBoundingClientRect().top,
       ),
     true,
   );
@@ -858,30 +860,36 @@ try {
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   await page.screenshot({ path: 'artifacts/editor-mobile.png', fullPage: true });
   await page.locator('#prompt').fill('이전 요청 내용');
-  await page.click('#new');
+  async function createDocument() {
+    await page.click('#new');
+    await page.fill('#new-name', '새 알고리즘');
+    await page.click('#confirm-new');
+    await page.locator('#new-dialog').waitFor({ state: 'hidden' });
+  }
+  await createDocument();
   assert.equal(await page.locator('#document-title').textContent(), '새 알고리즘');
-  assert.equal(await warnsOnExit(), false, 'An unsaved new document does not warn on exit');
+  assert.equal(await warnsOnExit(), false, 'A newly saved document does not warn on exit');
   const blank = await page.locator('#code').inputValue();
   assert.match(blank, /initialize\(myNumber, column, row\) \{\s*\}/);
-  assert.match(blank, /getName\(\) \{\s*\}/);
-  assert.match(blank, /moveNext\(map, myPosition, items\) \{\s*\}/);
+  assert.match(blank, /getName\(\) \{\s*return '새 알고리즘';/);
+  assert.match(blank, /moveNext\(map, myPosition, items\) \{\s*return -1;/);
   assert.equal(await page.locator('#prompt').inputValue(), '');
   assert.equal(await page.locator('#template-count').textContent(), '0 / 3');
   assert.equal(await page.locator('#generate-prompt').isDisabled(), true);
   assert.equal(await page.locator('#test-code-state').isVisible(), false);
-  await expectNoDialog(() => page.click('#new'));
+  await expectNoDialog(createDocument);
   assert.equal(await page.locator('#code').inputValue(), blank);
   await page.locator('.cm-content').fill(blank + '\n// modified');
   page.once('dialog', (dialog) => {
     assert.match(dialog.message(), /미저장 변경/);
     void dialog.accept('버리기');
   });
-  await page.click('#new');
+  await createDocument();
   assert.equal(await page.locator('#code').inputValue(), blank);
   await page.click('#undo');
   assert.equal(await page.locator('#code').inputValue(), blank);
   await page.click('#save');
-  assert.equal(await page.locator('#overwrite-option').isVisible(), false);
+  assert.equal(await page.locator('#overwrite-option').isVisible(), true);
   await page.click('#cancel-save');
   const second = await browser.newPage();
   await second.goto(base + '/editor');
@@ -936,7 +944,7 @@ try {
   );
   await guest.click('#authenticate');
   await guest.waitForURL(base + '/');
-  await guest.locator('#go-editor[href="/editor"]').waitFor();
+  await guest.locator('button#go-editor').waitFor();
   await guest.screenshot({ path: 'artifacts/entry-mobile.png', fullPage: true });
   guest.once('dialog', (dialog) => dialog.accept());
   await guest.click('#account-bar button');

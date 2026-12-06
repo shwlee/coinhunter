@@ -140,6 +140,7 @@ try {
     mimeType: 'text/javascript',
     buffer: Buffer.from(matrixFile),
   });
+  await page.locator('#open').click();
   await page.locator('#document-origin').filter({ hasText: 'matrix-source.js' }).waitFor();
   const matrixSource = await page.locator('#code').inputValue();
   assert.ok(matrixSource.length > 100000);
@@ -202,6 +203,9 @@ try {
         }
   assert.equal(matrixCases, 18);
   await page.locator('#new').click();
+  await page.fill('#new-name', '새 알고리즘');
+  await page.click('#confirm-new');
+  await page.locator('#new-dialog').waitFor({ state: 'hidden' });
   assert.equal(await page.locator('#prompt-preview-text').inputValue(), '');
   await page.locator('[name="strategy-template"][value="nearestCoin"]').check();
   assert.equal(await page.locator('#generate-prompt').isEnabled(), true);
@@ -574,6 +578,9 @@ try {
   await wait(page, () => !!window.__releaseCopy);
   page.once('dialog', (dialog) => dialog.accept('버리기'));
   await page.locator('#new').click();
+  await page.fill('#new-name', '새 알고리즘');
+  await page.click('#confirm-new');
+  await page.locator('#new-dialog').waitFor({ state: 'hidden' });
   await page.evaluate(async () => {
     window.__releaseCopy();
     await new Promise((resolve) => setTimeout(resolve, 20));
@@ -592,6 +599,7 @@ try {
   await page
     .locator('#import')
     .setInputFiles({ name: 'external.js', mimeType: 'text/javascript', buffer: Buffer.from(code) });
+  await page.locator('#open').click();
   await page.locator('#document-origin').filter({ hasText: 'external.js' }).waitFor();
   assert.equal(await page.locator('#code').inputValue(), code);
   assert.equal(await page.locator('#prompt-mode-new').isChecked(), true);
@@ -599,8 +607,8 @@ try {
   assert.deepEqual(aiRequests, []);
   assert.deepEqual(
     sourceRequests,
-    [],
-    'Copying a prompt must never upload source or create AI work',
+    ['/api/algorithms', '/api/algorithms'],
+    'Only the two explicit new algorithm actions write to the server',
   );
   assert.deepEqual(errors, []);
   console.log(

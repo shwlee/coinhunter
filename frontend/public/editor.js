@@ -1,7 +1,12 @@
-import { api, accountBar, loadAccountList } from './account.js';
+import { api, accountBar, loadAccountList, writeAlgorithm } from './account.js';
 import { createCodeEditor } from '/code-editor.js';
 import { PRIORITY_WEIGHTS, STRATEGY_TEMPLATES } from './shared/strategy-templates.js';
 import { initializePromptAssistant } from './prompt-assistant.js';
+import {
+  createNewAlgorithmDialog,
+  createAlgorithm,
+  readAlgorithmName,
+} from './new-algorithm-dialog.js';
 import {
   ALGORITHM_LANGUAGES,
   DEFAULT_CAPABILITIES,
@@ -21,7 +26,7 @@ let documentId = null,
   revision = null,
   documentName = '새 알고리즘',
   documentOrigin = '새 문서 · 아직 저장하지 않음',
-  saved = '',
+  saved = null,
   saving = false,
   testing = false,
   testReady = false,
@@ -32,6 +37,8 @@ let documentId = null,
 let validationRequestId = 0;
 let savedValidationRequestId = 0;
 let documentLoadVersion = 0;
+let applyingLoadVersion = null;
+let leavingWorkbench = false;
 let promptAssistant = null;
 const templateControls = new Map();
 const priorityIds = [];
@@ -265,13 +272,27 @@ function setValidationBusy(busy) {
   button.setAttribute('aria-busy', String(busy));
   button.dataset.tooltip = label;
 }
-const contents = () =>
-  JSON.stringify({ name: documentName, language: documentLanguage, source: $('code').value });
-const dirty = () => contents() !== saved;
+const contents = () => ({
+  name: documentName,
+  language: documentLanguage,
+  source: $('code').value,
+});
+const hasChanged = (snapshot) =>
+  !snapshot ||
+  snapshot.name !== documentName ||
+  snapshot.language !== documentLanguage ||
+  snapshot.source !== $('code').value;
+const dirty = () => hasChanged(saved);
+function hasUnsavedChanges() {
+  const input = $('rename-name');
+  const name = input.value.trim();
+  return saved && (dirty() || (!input.hidden && name && name !== documentName));
+}
 const notice = (text) => {
   $('notice').textContent = text;
 };
 const refreshState = () => {
+  $('document-name-changed').hidden = !saved || saved.name === documentName;
   $('save-state').textContent = !documentId ? '미저장' : dirty() ? '미저장 변경 있음' : '저장됨';
   refreshTestCodeState();
 };
@@ -285,6 +306,12 @@ function setDocumentOrigin(kind, detail = '') {
           ? `내 계정에 저장됨 · ${detail}`
           : '새 문서 · 아직 저장하지 않음';
   $('document-origin').textContent = documentOrigin;
+}
+function updateDocumentUrl() {
+  const url = new URL(location.href);
+  if (documentId) url.searchParams.set('algorithmId', documentId);
+  else url.searchParams.delete('algorithmId');
+  if (url.href !== location.href) history.replaceState(history.state, '', url);
 }
 function refreshTestCodeState() {
   const changed =
@@ -303,23 +330,12 @@ const run = (operation) => async () => {
 };
 function refreshLanguageUi() {
   const language = algorithmLanguage(documentLanguage);
-  $('algorithm-language').replaceChildren();
-  for (const item of ALGORITHM_LANGUAGES) {
-    const reason = unavailableLanguage(languageCapabilities, item.id, authenticated);
-    const option = new Option(
-      `${item.name}${item.id === 'csharp' ? ' · 베타' : ''}${reason ? ' · 사용 불가' : ''}`,
-      item.id,
-    );
-    option.disabled = Boolean(reason);
-    option.title = reason;
-    $('algorithm-language').add(option);
-  }
-  $('algorithm-language').value = documentLanguage;
+  $('algorithm-language').textContent = language.name;
   const reason = unavailableLanguage(languageCapabilities, documentLanguage, authenticated);
   $('language-status').hidden = !reason && documentLanguage !== 'csharp';
   $('language-status').textContent =
     reason ||
-    'C# 베타 · 사용 제한과 실행 한도를 작성 규약에서 확인하세요. 제한 위반은 승인 검사 실패 또는 게임 실행 오류로 처리됩니다.';
+    '사용 제한과 실행 한도를 작성 규약에서 확인하세요. 제한 위반은 승인 검사 실패 또는 게임 실행 오류로 처리됩니다.';
   $('code-language-label').textContent = `${language.name} · 단일 파일`;
   $('code').setAttribute('aria-label', `${language.name} 알고리즘 코드`);
   $('import').accept = ALGORITHM_LANGUAGES.filter(
@@ -361,20 +377,6 @@ function renderCSharpGuidance(contract, language, status) {
   $('csharp-full-rules').textContent = contract?.promptContext.fullRules || '';
   $('language-rules').dataset.profile = contract?.limits.profile || '';
 }
-$('algorithm-language').onchange = run(async () => {
-  const selected = $('algorithm-language').value;
-  $('algorithm-language').value = documentLanguage;
-  if (selected === documentLanguage) return;
-  if (saving || testing) throw new Error('저장 또는 테스트가 끝난 뒤 언어를 변경하세요.');
-  const reason = unavailableLanguage(languageCapabilities, selected, authenticated);
-  if (reason) throw new Error(reason);
-  if (!(await mayDiscard())) return;
-  reset({ language: selected, source: emptyAlgorithmFor(selected) });
-  showPanel('writing');
-  notice(
-    `${algorithmLanguage(selected).name} 새 문서를 만들었습니다. 다른 언어로 변경한 문서는 새 알고리즘으로 저장합니다.`,
-  );
-});
 $('language-rules-button').onclick = () => {
   $('language-rules').hidden = !$('language-rules').hidden;
   $('language-rules').open = !$('language-rules').hidden;
@@ -384,27 +386,47 @@ function showPanel(panel) {
   document.body.dataset.panel = panel;
   if (panel === 'writing') editor.refresh();
 }
-$('back-to-editor').onclick = () => showPanel('writing');
+const returnToEditor = () => showPanel('writing');
+$('back-to-editor').onclick = returnToEditor;
 function loadError(message) {
   $('load-error').textContent = message;
   $('load-error').hidden = false;
 }
-$('load-mode').onclick = async () => {
+function updateLoadAction() {
+  $('open').disabled =
+    applyingLoadVersion === documentLoadVersion ||
+    (!$('library').value && !$('import').files.length);
+}
+function loadSelectionChanged() {
+  documentLoadVersion++;
   $('load-error').hidden = true;
-  $('load-panel').showModal();
+  updateLoadAction();
+}
+$('load-mode').onclick = async () => {
+  const dialog = $('load-panel');
+  if (!dialog.open) $('import').value = '';
+  loadSelectionChanged();
+  dialog.showModal();
   try {
     await library();
   } catch (error) {
-    loadError(error.message);
+    if (dialog.open) loadError(error.message);
   }
 };
 $('cancel-load').onclick = () => $('load-panel').close();
 $('load-panel').addEventListener('close', () => {
+  if ($('load-panel').open) return;
   documentLoadVersion++;
   $('import').value = '';
+  updateLoadAction();
 });
 $('library').onchange = () => {
-  $('load-error').hidden = true;
+  if ($('library').value) $('import').value = '';
+  loadSelectionChanged();
+};
+$('import').onchange = () => {
+  if ($('import').files.length) $('library').value = '';
+  loadSelectionChanged();
 };
 const aiLayout = document.querySelector('.editing-layout');
 const aiGripper = $('resize-ai');
@@ -509,6 +531,47 @@ function setCodeMaximized(maximized) {
   button.querySelector('use').setAttribute('href', maximized ? '#icon-collapse' : '#icon-expand');
   queueEditorRefresh();
 }
+function setDocumentName(name) {
+  documentName = name;
+  $('document-title').textContent = name;
+  $('edit-document-name').title = `${name} · 알고리즘 이름 편집`;
+}
+function closeRename() {
+  $('rename-name').hidden = true;
+  $('rename-error').hidden = true;
+  $('edit-document-name').hidden = false;
+}
+function applyDocumentName() {
+  const input = $('rename-name');
+  if (input.hidden) return;
+  closeRename();
+  try {
+    setDocumentName(readAlgorithmName(input.value));
+    refreshState();
+  } catch (error) {
+    $('rename-error').textContent = error.message;
+    $('rename-error').hidden = false;
+  }
+}
+$('edit-document-name').onclick = () => {
+  const input = $('rename-name');
+  input.value = documentName;
+  $('rename-error').hidden = true;
+  $('edit-document-name').hidden = true;
+  input.hidden = false;
+  input.focus();
+  input.select();
+};
+$('rename-name').onblur = applyDocumentName;
+$('rename-name').onkeydown = (event) => {
+  if (event.key !== 'Enter' && event.key !== 'Escape') return;
+  if (event.isComposing) return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (event.key === 'Enter') applyDocumentName();
+  else closeRename();
+  $('edit-document-name').focus();
+};
 $('maximize-code').onclick = () =>
   setCodeMaximized(!document.body.classList.contains('code-maximized'));
 document.addEventListener('keydown', (event) => {
@@ -522,12 +585,12 @@ function reset(item, origin = item?.id ? 'library' : 'new', detail = item?.name 
   validationRequestId++;
   documentId = item?.id || null;
   revision = item?.revision || null;
-  documentName = item?.name || '새 알고리즘';
+  setDocumentName(item?.name || '새 알고리즘');
+  closeRename();
   documentLanguage = item?.language || 'javascript';
   algorithmLanguage(documentLanguage);
   editor.setLanguage(documentLanguage);
   refreshLanguageUi();
-  $('document-title').textContent = documentName;
   setDocumentOrigin(origin, detail);
   $('code').value = item?.source || '';
   $('code-error').hidden = true;
@@ -545,6 +608,7 @@ function reset(item, origin = item?.id ? 'library' : 'new', detail = item?.name 
   if (item?.validation) followSavedValidation(item, $('code').value);
 }
 async function mayDiscard() {
+  applyDocumentName();
   if (!dirty()) return true;
   const choice = prompt(
     '미저장 변경이 있습니다. 저장하려면 "저장", 버리려면 "버리기"를 입력하세요. 취소하면 현재 작업을 유지합니다.',
@@ -574,6 +638,16 @@ async function library() {
       new Option(`${item.name} · ${algorithmLanguage(item.language).name}`, item.id),
     );
   $('library').value = algorithms.some((item) => item.id === selected) ? selected : '';
+  if (selected && !$('library').value) documentLoadVersion++;
+  updateLoadAction();
+}
+async function refreshLibraryAfterSave(message) {
+  try {
+    await library();
+    notice(message);
+  } catch {
+    notice('저장했습니다. 목록 갱신은 불러오기 화면에서 다시 시도하세요.');
+  }
 }
 async function save(copy, name) {
   if (saving) return false;
@@ -584,29 +658,23 @@ async function save(copy, name) {
   saving = true;
   $('confirm-save').disabled = $('cancel-save').disabled = true;
   try {
-    const target = documentId && !copy ? `/api/algorithms/${documentId}` : '/api/algorithms';
-    const query = new URLSearchParams({ name, language });
-    if (documentId && !copy) query.set('revision', String(revision));
-    const item = await api(`${target}?${query}`, {
-      method: documentId && !copy ? 'PUT' : 'POST',
-      headers: { 'Content-Type': 'text/plain; charset=utf-8' },
-      body: source,
+    const item = await writeAlgorithm({
+      id: copy ? null : documentId,
+      revision,
+      name,
+      language,
+      source,
     });
     documentId = item.id;
     revision = item.revision;
-    documentName = item.name;
-    $('document-title').textContent = item.name;
+    updateDocumentUrl();
+    setDocumentName(item.name);
+    closeRename();
     setDocumentOrigin('saved', item.name);
-    saved = JSON.stringify({ name: item.name, language, source });
+    saved = { name: item.name, language, source };
     refreshState();
     followSavedValidation(item, source);
-    try {
-      await library();
-    } catch {
-      notice('저장했습니다. 목록 갱신은 불러오기 화면에서 다시 시도하세요.');
-      return true;
-    }
-    notice('저장했습니다. 코드 검사 결과는 별도로 표시됩니다.');
+    await refreshLibraryAfterSave('저장했습니다. 코드 검사 결과는 별도로 표시됩니다.');
     return true;
   } finally {
     saving = false;
@@ -670,7 +738,7 @@ function requestSave() {
   saveOutcome = false;
   $('name').value = documentName;
   $('save-source').textContent = `현재 코드의 출처: ${documentOrigin}`;
-  $('overwrite-label').textContent = `원본 “${documentName}”에 덮어쓰기`;
+  if (documentId) $('overwrite-label').textContent = `원본 “${saved.name}”에 덮어쓰기`;
   $('save-error').hidden = true;
   $('save-feedback').hidden = true;
   $('save-options').hidden = !documentId;
@@ -686,13 +754,8 @@ function requestSave() {
 }
 $('save-form').onsubmit = async (event) => {
   event.preventDefault();
-  const name = $('name').value.trim();
-  if (!name) {
-    $('save-error').textContent = '알고리즘 이름을 입력하세요.';
-    $('save-error').hidden = false;
-    return;
-  }
   try {
+    const name = readAlgorithmName($('name').value);
     const copy = !documentId || $('save-form').elements['save-kind'].value === 'copy';
     if (await save(copy, name)) {
       saveOutcome = true;
@@ -744,37 +807,81 @@ $('find').onclick = () => {
   $('code').focus();
   $('code').setSelectionRange(at, at + query.length);
 };
+$('search').onkeydown = (event) => {
+  if (event.key !== 'Enter' || event.isComposing) return;
+  event.preventDefault();
+  $('find').click();
+};
 $('save').onclick = () => requestSave();
-$('new').onclick = run(async () => {
-  if (saving || !(await mayDiscard())) return;
-  clearTemplates();
-  $('prompt').value = '';
-  $('search').value = '';
-  reset({ language: documentLanguage, source: emptyAlgorithmFor(documentLanguage) });
-  showPanel('writing');
-  notice('새 문서를 만들었습니다.');
+$('workbench-back').onclick = run(async () => {
+  if (leavingWorkbench || saving || (authenticated && !(await mayDiscard()))) return;
+  leavingWorkbench = true;
+  if (window.navigation?.canGoBack ?? history.length > 1) history.back();
+  else location.assign('/');
 });
-$('open').onclick = async () => {
-  if (saving) return;
-  if (!$('library').value) {
-    loadError('불러올 알고리즘을 선택하세요.');
-    return;
-  }
+const newDialog = $('new-dialog');
+const openNewAlgorithm = createNewAlgorithmDialog(newDialog, async (draft) => {
+  if (saving || !(await mayDiscard())) return false;
+  saving = true;
   try {
-    if (!(await mayDiscard())) return;
-    const id = $('library').value;
-    await loadSavedAlgorithm(id);
-    $('load-panel').close();
+    const item = await createAlgorithm(draft);
+    clearTemplates();
+    $('prompt').value = '';
+    $('search').value = '';
+    reset(item, 'saved');
+    updateDocumentUrl();
     showPanel('writing');
-    notice('저장 코드를 열었습니다.');
+    await refreshLibraryAfterSave('새 알고리즘을 만들고 저장했습니다.');
+    return true;
+  } finally {
+    saving = false;
+  }
+});
+$('new').onclick = () => {
+  if (!saving) void openNewAlgorithm(languageCapabilities, documentLanguage);
+};
+$('open').onclick = async () => {
+  const dialog = $('load-panel');
+  if (saving || !dialog.open || $('open').disabled) return;
+  const id = $('library').value;
+  const file = $('import').files[0];
+  const version = ++documentLoadVersion;
+  const current = () => version === documentLoadVersion && dialog.open;
+  applyingLoadVersion = version;
+  updateLoadAction();
+  $('load-error').hidden = true;
+  try {
+    if (!(await mayDiscard()) || !current()) return;
+    if (file) {
+      const language = languageFromFilename(file.name);
+      const unavailable = unavailableLanguage(languageCapabilities, language, authenticated);
+      if (unavailable) throw new Error(unavailable);
+      const previous = contents();
+      const source = await file.text();
+      if (!current()) return;
+      if (saving || hasChanged(previous))
+        throw new Error(
+          '파일을 읽는 동안 문서가 변경되었습니다. 현재 코드를 확인한 뒤 다시 불러오세요.',
+        );
+      reset({ name: file.name.replace(/\.(js|cs)$/i, ''), language, source }, 'file', file.name);
+      updateDocumentUrl();
+    } else if (!(await loadSavedAlgorithm(id, version))) return;
+    dialog.close();
+    showPanel('writing');
+    notice(file ? 'PC 파일을 열었습니다.' : '저장 코드를 열었습니다.');
   } catch (error) {
-    loadError(error.message);
+    if (current()) loadError(error.message);
+  } finally {
+    if (applyingLoadVersion === version) {
+      applyingLoadVersion = null;
+      updateLoadAction();
+    }
   }
 };
-async function loadSavedAlgorithm(id) {
+async function loadSavedAlgorithm(id, modalVersion) {
   if (!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(id))
     throw new Error('불러올 알고리즘 ID를 확인하세요.');
-  const version = ++documentLoadVersion;
+  const version = modalVersion ?? ++documentLoadVersion;
   const previous = contents();
   const response = await fetch(`/api/algorithms/${id}/source`);
   if (!response.ok)
@@ -794,37 +901,14 @@ async function loadSavedAlgorithm(id) {
       /* Source remains usable; explicit validation can reload diagnostics. */
     }
   }
-  if (version !== documentLoadVersion || previous !== contents())
+  if (version !== documentLoadVersion || (modalVersion !== undefined && !$('load-panel').open))
+    return false;
+  if (hasChanged(previous))
     throw new Error('불러오는 동안 문서가 변경되었습니다. 현재 코드를 확인한 뒤 다시 불러오세요.');
   reset({ ...metadata, source });
+  updateDocumentUrl();
+  return true;
 }
-$('import').onchange = async () => {
-  const file = $('import').files[0];
-  if (!file || saving) return;
-  const version = ++documentLoadVersion;
-  $('load-error').hidden = true;
-  try {
-    if (!(await mayDiscard())) return;
-    if (version !== documentLoadVersion || !$('load-panel').open) return;
-    const language = languageFromFilename(file.name);
-    const unavailable = unavailableLanguage(languageCapabilities, language, authenticated);
-    if (unavailable) throw new Error(unavailable);
-    const previous = contents();
-    const source = await file.text();
-    if (version !== documentLoadVersion || !$('load-panel').open) return;
-    if (saving || previous !== contents())
-      throw new Error(
-        '파일을 읽는 동안 문서가 변경되었습니다. 현재 코드를 확인한 뒤 다시 불러오세요.',
-      );
-    reset({ name: file.name.replace(/\.(js|cs)$/i, ''), language, source }, 'file', file.name);
-    $('load-panel').close();
-    showPanel('writing');
-  } catch (error) {
-    if (version === documentLoadVersion && $('load-panel').open) loadError(error.message);
-  } finally {
-    if (version === documentLoadVersion) $('import').value = '';
-  }
-};
 $('export').onclick = () => {
   const language = algorithmLanguage(documentLanguage);
   const url = URL.createObjectURL(new Blob([$('code').value], { type: language.mime }));
@@ -929,7 +1013,12 @@ $('testing-view').onclick = run(async () => {
   else await prepareTest();
 });
 window.addEventListener('message', (event) => {
-  if (event.origin !== location.origin || event.source !== $('game').contentWindow) return;
+  if (event.origin !== location.origin || event.source !== $('game').contentWindow || !event.data)
+    return;
+  if (event.data.type === 'editor-back') {
+    returnToEditor();
+    return;
+  }
   if (event.data.type === 'editor-state') {
     testing = Boolean(event.data.active);
     const label = testing ? '진행 중 테스트 보기' : '현재 코드로 테스트';
@@ -966,10 +1055,20 @@ window.addEventListener('message', (event) => {
   if (event.data.type === 'editor-feedback') notice(event.data.message);
 });
 window.addEventListener('beforeunload', (event) => {
-  if (documentId && dirty()) {
+  if (!leavingWorkbench && (saving || hasUnsavedChanges())) {
     event.preventDefault();
     event.returnValue = '';
   }
+});
+window.addEventListener('pagehide', (event) => {
+  if (event.persisted && (saving || hasUnsavedChanges())) leavingWorkbench = true;
+});
+window.addEventListener('pageshow', (event) => {
+  if (event.persisted && leavingWorkbench && (saving || hasUnsavedChanges())) {
+    location.reload();
+    return;
+  }
+  leavingWorkbench = false;
 });
 try {
   const session = await accountBar();
@@ -982,13 +1081,21 @@ try {
     } catch {
       languageCapabilities = DEFAULT_CAPABILITIES;
     }
-    refreshLanguageUi();
     const initialLanguage =
       ALGORITHM_LANGUAGES.find(
         (item) => !unavailableLanguage(languageCapabilities, item.id, authenticated),
       )?.id || 'javascript';
+    const selectedId = new URLSearchParams(location.search).get('algorithmId');
     reset({ language: initialLanguage, source: emptyAlgorithmFor(initialLanguage) });
     await library();
+    let loadError;
+    if (selectedId !== null) {
+      try {
+        await loadSavedAlgorithm(selectedId);
+      } catch (error) {
+        loadError = error.message;
+      }
+    }
     $('workbench').hidden = false;
     promptAssistant = initializePromptAssistant({
       source: () => $('code').value,
@@ -999,14 +1106,12 @@ try {
     });
     applyAiWidth();
     new ResizeObserver(applyAiWidth).observe(aiLayout);
-    const selectedId = new URLSearchParams(location.search).get('algorithmId');
     if (selectedId !== null) {
-      await loadSavedAlgorithm(selectedId);
       showPanel('writing');
-      notice('선택한 저장 알고리즘을 열었습니다.');
+      notice(loadError || '선택한 저장 알고리즘을 열었습니다.');
     } else
       notice(
-        '프롬프트를 복사해 사용하는 AI에 전달하세요. 받은 JavaScript 코드는 편집기에 붙여 넣고 코드 검사·테스트를 진행하세요.',
+        `프롬프트를 복사해 사용하는 AI에 전달하세요. 받은 ${algorithmLanguage(documentLanguage).name} 코드는 편집기에 붙여 넣고 코드 검사·테스트를 진행하세요.`,
       );
   }
 } catch (error) {

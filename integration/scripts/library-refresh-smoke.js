@@ -129,12 +129,41 @@ try {
   const deleted = await startRefresh('deletedRefresh', [second]);
   await deleted();
   assert.equal(await page.locator('#library').inputValue(), '');
-  await page.click('#open');
-  assert.match(await page.locator('#load-error').textContent(), /선택하세요/);
+  assert.equal(await page.locator('#open').isDisabled(), true);
   assert.equal(await page.locator('#code').inputValue(), second.source);
+
+  const localFile = {
+    name: 'chosen-locally.js',
+    mimeType: 'text/javascript',
+    buffer: Buffer.from('// selected local file'),
+  };
+  await page.locator('#library').selectOption(second.id);
+  await page.locator('#import').setInputFiles(localFile);
+  assert.equal(await page.locator('#library').inputValue(), '');
+  assert.equal(await page.locator('#code').inputValue(), second.source);
+  assert.equal(await page.locator('#load-panel').isVisible(), true);
+  await page.locator('#library').selectOption(second.id);
+  assert.equal(await page.locator('#import').evaluate((input) => input.files.length), 0);
+  await page.locator('#import').setInputFiles(localFile);
+  assert.equal(await page.locator('#library').inputValue(), '');
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 800 });
+    assert.ok(
+      await page.locator('#open').evaluate((button) => {
+        const controls = document.querySelector('.load-options').getBoundingClientRect();
+        const apply = button.getBoundingClientRect();
+        const close = button.nextElementSibling.getBoundingClientRect();
+        return apply.right < close.left && close.top - controls.bottom >= 16;
+      }),
+      `Apply and close share a spaced footer at ${width}px`,
+    );
+  }
+  await page.click('#open');
+  await page.locator('#load-panel').waitFor({ state: 'hidden' });
+  assert.equal(await page.locator('#code').inputValue(), '// selected local file');
   assert.deepEqual(errors, []);
   console.log(
-    'Library refresh smoke passed: selection, loaded source, response ordering, failures, removed selection.',
+    'Library refresh smoke passed: response ordering, exclusive sources, explicit apply and footer layout.',
   );
 } finally {
   for (const gate of gates) gate.release.resolve();

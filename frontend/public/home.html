@@ -102,7 +102,15 @@
               <div class="panel-heading">
                 <h3 id="recent-codes-title">내 알고리즘</h3>
                 <div class="panel-actions">
-                  <a class="button primary" id="go-editor" href="/editor">새 알고리즘</a>
+                  <button
+                    class="button primary"
+                    id="go-editor"
+                    type="button"
+                    data-new-algorithm
+                    aria-haspopup="dialog"
+                  >
+                    새 알고리즘
+                  </button>
                   <a class="text-link" href="#codes" aria-label="내 알고리즘 전체 보기"
                     >전체 보기
                     <svg class="icon" aria-hidden="true"><use href="#icon-chevron" /></svg
@@ -133,6 +141,7 @@
         </div>
       </main>
     </div>
+    <dialog id="new-dialog" aria-labelledby="new-title"></dialog>
     <dialog id="profile-dialog" aria-labelledby="profile-title">
       <form id="profile-form">
         <h2 id="profile-title">프로필 편집</h2>

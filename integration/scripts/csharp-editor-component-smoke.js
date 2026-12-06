@@ -121,21 +121,26 @@ const mock = http.createServer(async (req, res) => {
       });
       return res.end(source);
     }
-    if (url.pathname === '/api/algorithms' && req.method === 'POST') {
+    const algorithmId = url.pathname.match(/^\/api\/algorithms\/([a-f0-9-]+)$/)?.[1];
+    if (
+      (url.pathname === '/api/algorithms' && req.method === 'POST') ||
+      (algorithmId && req.method === 'PUT')
+    ) {
       let source = '';
       for await (const chunk of req) source += chunk;
       storedLanguage = url.searchParams.get('language');
+      const previous = algorithms.get(algorithmId);
       const item = {
-        id: randomUUID(),
+        id: algorithmId ?? randomUUID(),
         name: url.searchParams.get('name'),
-        revision: 1,
+        revision: (previous?.revision ?? 0) + 1,
         language: storedLanguage,
         source,
         validation: { state: 'passed', message: '저장됨 · C# 코드 검사 통과' },
       };
       algorithms.set(item.id, item);
       const { source: ignored, ...metadata } = item;
-      return json(metadata, 201);
+      return json(metadata, previous ? 200 : 201);
     }
     json({ error: 'Component endpoint not implemented' }, 404);
   } catch (error) {
@@ -163,21 +168,49 @@ try {
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   page.on('dialog', (dialog) => dialog.accept('버리기'));
+  async function createDocument(language, name = '새 알고리즘') {
+    await page.click('#new');
+    await page.selectOption('#new-language', language);
+    await page.fill('#new-name', name);
+    await page.click('#confirm-new');
+    await page.locator('#new-dialog').waitFor({ state: 'hidden' });
+  }
   await page.goto(base + '/editor');
   await page.locator('#workbench').waitFor({ state: 'visible' });
+  await page.click('#new');
   assert.equal(
-    await page
-      .locator('#algorithm-language option[value=csharp]')
-      .evaluate((option) => option.disabled),
+    await page.locator('#new-language option[value=csharp]').evaluate((option) => option.disabled),
     true,
-    await page.locator('#algorithm-language').innerHTML(),
+    await page.locator('#new-language').innerHTML(),
   );
+  assert.equal(
+    await page.locator('#new-language option[value=csharp]').textContent(),
+    'C# · 사용 불가',
+  );
+  await page.click('#cancel-new');
   csharpEnabled = true;
-  await page.reload();
+  await page.goto(base + '/#codes');
+  await page.locator('#workspace-body .empty [data-new-algorithm]').click();
+  await page.selectOption('#new-language', 'csharp');
+  await page.fill('#new-name', 'C# 새 알고리즘');
+  await page.click('#confirm-new');
+  await page.waitForURL(/\/editor\?algorithmId=[a-f0-9-]+$/);
   await page.locator('#workbench').waitFor({ state: 'visible' });
-  await page.selectOption('#algorithm-language', 'csharp');
+  const csharpId = new URL(page.url()).searchParams.get('algorithmId');
+  assert.equal(await page.locator('#document-title').textContent(), 'C# 새 알고리즘');
+  assert.equal(algorithms.get(csharpId).language, 'csharp');
+  assert.equal(await page.locator('#algorithm-language').textContent(), 'C#');
+  assert.equal(await page.locator('select#algorithm-language').count(), 0);
+  assert.doesNotMatch(await page.locator('#language-status').textContent(), /베타/);
   await page.locator('.cm-content[aria-label="C# 알고리즘 코드"]').waitFor();
   assert.match(await page.locator('.cm-content').innerText(), /public int MoveNext/);
+  const search = page.locator('#search');
+  await search.fill('MoveNext');
+  await search.press('Enter');
+  assert.equal(
+    await page.locator('#code').evaluate((code) => code.selectionEnd),
+    (await page.locator('#code').inputValue()).indexOf('MoveNext') + 'MoveNext'.length,
+  );
   assert.equal(await page.locator('.ai-sidebar').isVisible(), true);
   await page.locator('#retry-prompt-contract:enabled').waitFor();
   await page.check('input[name=strategy-template][value=valuableCoin]');
@@ -283,12 +316,13 @@ try {
   await page.locator('#save-dialog').waitFor({ state: 'hidden' });
   assert.equal(storedLanguage, 'csharp');
   assert.equal(await page.locator('#save-state').textContent(), '저장됨');
-  await page.click('#new');
+  assert.equal(algorithms.get(csharpId).revision, 2);
+  await createDocument('javascript');
   await page.click('#load-mode');
-  await page.selectOption('#library', [...algorithms.keys()][0]);
+  await page.selectOption('#library', csharpId);
   await page.click('#open');
   await page.locator('#load-panel').waitFor({ state: 'hidden' });
-  assert.equal(await page.locator('#algorithm-language').inputValue(), 'csharp');
+  assert.equal(await page.locator('#algorithm-language').textContent(), 'C#');
   assert.match(await page.locator('.cm-content').innerText(), /C# nearest coin/);
   await page.click('#save');
   const download = page.waitForEvent('download');
@@ -301,7 +335,7 @@ try {
   assert.match(await frame.locator('#algorithm-language-status').textContent(), /C#/);
   assert.equal(await frame.locator('#file-step').isVisible(), false);
   await page.click('#back-to-editor');
-  await page.selectOption('#algorithm-language', 'javascript');
+  await createDocument('javascript');
   await page.locator('.cm-content[aria-label="JavaScript 알고리즘 코드"]').waitFor();
   assert.equal(await page.locator('.ai-sidebar').isVisible(), true);
   await page.evaluate(() => {
@@ -326,9 +360,10 @@ try {
     mimeType: 'text/plain',
     buffer: Buffer.from('public class Player { int STALE; }'),
   });
+  await page.click('#open');
   await page.waitForFunction(() => window.__heldImports['slow-cancelled.cs']);
   await page.click('#cancel-load');
-  await page.selectOption('#algorithm-language', 'csharp');
+  await createDocument('csharp');
   await page.locator('.cm-content').fill('public class Player { int USER_UNSAVED_EDIT; }');
   await releaseImport('slow-cancelled.cs');
   assert.match(await page.locator('.cm-content').innerText(), /USER_UNSAVED_EDIT/);
@@ -338,12 +373,14 @@ try {
     mimeType: 'text/plain',
     buffer: Buffer.from('public class Player { int OLDER_IMPORT; }'),
   });
+  await page.click('#open');
   await page.waitForFunction(() => window.__heldImports['slow-older.cs']);
   await page.setInputFiles('#import', {
     name: 'newer.cs',
     mimeType: 'text/plain',
     buffer: Buffer.from('public class Player { int NEWER_IMPORT; }'),
   });
+  await page.click('#open');
   await page.locator('#load-panel').waitFor({ state: 'hidden' });
   await releaseImport('slow-older.cs');
   assert.match(await page.locator('.cm-content').innerText(), /NEWER_IMPORT/);
@@ -353,6 +390,7 @@ try {
     mimeType: 'text/plain',
     buffer: Buffer.from('public class Player { int LATE_IMPORT; }'),
   });
+  await page.click('#open');
   await page.waitForFunction(() => window.__heldImports['slow-edited.cs']);
   await page.evaluate(() => {
     const code = document.getElementById('code');
@@ -363,7 +401,7 @@ try {
   assert.match(await page.locator('.cm-content').innerText(), /ASYNC_EDIT/);
   assert.match(await page.locator('#load-error').textContent(), /문서가 변경/);
   await page.click('#cancel-load');
-  await page.selectOption('#algorithm-language', 'javascript');
+  await createDocument('javascript');
   await page.locator('#retry-prompt-contract:enabled').waitFor();
   let releaseContract;
   heldCSharpContract = new Promise((resolve) => {
@@ -372,10 +410,10 @@ try {
   const contractRequested = new Promise((resolve) => {
     csharpContractRequested = resolve;
   });
-  await page.selectOption('#algorithm-language', 'csharp');
+  await createDocument('csharp');
   await contractRequested;
   assert.equal(await page.locator('#generate-prompt').isDisabled(), true);
-  await page.selectOption('#algorithm-language', 'javascript');
+  await createDocument('javascript');
   await page.locator('#retry-prompt-contract:enabled').waitFor();
   assert.equal(await page.locator('#prompt-preview-text').inputValue(), '');
   assert.equal(await page.locator('#prompt-mode-new').isChecked(), true);

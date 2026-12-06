@@ -13,6 +13,16 @@ export async function api(path, options = {}) {
   return data;
 }
 
+export function writeAlgorithm({ id, revision, name, language, source }) {
+  const query = new URLSearchParams({ name, language });
+  if (id) query.set('revision', String(revision));
+  return api(`${id ? `/api/algorithms/${id}` : '/api/algorithms'}?${query}`, {
+    method: id ? 'PUT' : 'POST',
+    headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+    body: source,
+  });
+}
+
 export async function loadAccountList(path, key, { cursor = false } = {}) {
   const items = new Map();
   const seenCursors = new Set();

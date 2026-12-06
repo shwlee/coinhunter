@@ -568,7 +568,7 @@ button:disabled {
 .analysis-group {
   background: #1e3449;
 }
-#profile-dialog {
+:is(#profile-dialog, #new-dialog) {
   max-width: min(460px, calc(100vw - 30px));
   width: 100%;
   padding: 22px;
@@ -577,10 +577,10 @@ button:disabled {
   border: 1px solid var(--line);
   border-radius: 13px;
 }
-#profile-dialog::backdrop {
+:is(#profile-dialog, #new-dialog)::backdrop {
   background: #070d16bb;
 }
-#profile-dialog h2 {
+:is(#profile-dialog, #new-dialog) h2 {
   margin-top: 0;
 }
 #profile-dialog fieldset {
@@ -588,7 +588,8 @@ button:disabled {
   padding: 0;
   margin: 17px 0;
 }
-#profile-dialog input[type='text'] {
+#profile-dialog input[type='text'],
+#new-dialog :is(input, select) {
   display: block;
   width: 100%;
   margin-top: 7px;
@@ -597,6 +598,15 @@ button:disabled {
   border: 1px solid #60758c;
   border-radius: 7px;
   color: var(--ink);
+}
+.new-fields {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+#new-dialog :is(input, select) {
+  margin-top: 0;
+  font: inherit;
 }
 .avatar-options {
   display: grid;
@@ -625,7 +635,8 @@ button:disabled {
 .dialog-actions {
   justify-content: flex-end;
 }
-#profile-error {
+#profile-error,
+#new-error {
   color: #ffc9a3;
   font-size: 0.88rem;
 }

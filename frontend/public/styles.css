@@ -1319,6 +1319,14 @@ footer > span:last-child {
 .test-game .position-actions {
   margin-top: 8px;
 }
+.test-game #test-editor-back {
+  padding: 9px 8px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.test-game .setup-wizard .position-actions .primary {
+  min-width: min(140px, 50%);
+}
 .test-game .field-label span {
   display: none;
 }

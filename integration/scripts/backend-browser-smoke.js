@@ -14,7 +14,8 @@ try {
       'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
     headless: true,
   });
-  const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
+  const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
+  const page = await context.newPage();
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   const failedRequests = [];
@@ -42,19 +43,95 @@ try {
   await page.locator('#workspace-title').filter({ hasText: '알고리즘 대회' }).waitFor();
   await page.locator('.brand').click();
   await page.locator('.event-banner').waitFor();
-  await page.goto(base + '/editor');
+  await page.click('#go-editor');
+  await page.locator('#new-dialog').waitFor({ state: 'visible' });
+  await page.fill('#new-name', '취소한 홈 코드');
+  await page.click('#cancel-new');
+  assert.equal(page.url(), base + '/');
+  await page.click('#go-editor');
+  assert.equal(await page.locator('#new-name').inputValue(), '');
+  await page.selectOption('#new-language', 'javascript');
+  await page.fill('#new-name', '홈 새 코드 & 테스트 #1');
+  await page.click('#confirm-new');
+  await page.waitForURL(/\/editor\?algorithmId=[a-f0-9-]+$/);
   await page.locator('#workbench').waitFor({ state: 'visible' });
+  const homeAlgorithmId = new URL(page.url()).searchParams.get('algorithmId');
+  assert.equal(await page.locator('#document-title').textContent(), '홈 새 코드 & 테스트 #1');
+  assert.equal(await page.locator('#algorithm-language').textContent(), 'JavaScript');
+  const starterSource = await page.locator('#code').inputValue();
+  assert.match(starterSource, /getName\(\) \{\s*return '새 알고리즘';/);
+  assert.match(starterSource, /moveNext\(map, myPosition, items\) \{\s*return -1;/);
+  assert.equal(await page.locator('#save-state').textContent(), '저장됨');
+  await page
+    .locator('#validation-status[data-state="success"]')
+    .filter({ hasText: /저장됨.*검사 통과/ })
+    .waitFor({ timeout: 40000 });
+  const savedSource = await page.request.get(base + `/api/algorithms/${homeAlgorithmId}/source`);
+  assert.equal(savedSource.status(), 200);
+  assert.equal(await savedSource.text(), starterSource);
+
+  const modified = starterSource + '\n// unsaved browser back check';
+  await page.locator('.cm-content').fill(modified);
+  const firstBackWarning = page.waitForEvent('dialog');
+  await page.evaluate(() => setTimeout(() => history.back(), 0));
+  const cancelledBack = await firstBackWarning;
+  assert.equal(cancelledBack.type(), 'beforeunload');
+  await cancelledBack.dismiss();
+  assert.equal(new URL(page.url()).searchParams.get('algorithmId'), homeAlgorithmId);
+  assert.equal(await page.locator('#code').inputValue(), modified);
+
+  const secondBackWarning = page.waitForEvent('dialog');
+  await page.evaluate(() => setTimeout(() => history.back(), 0));
+  const confirmedBack = await secondBackWarning;
+  assert.equal(confirmedBack.type(), 'beforeunload');
+  await confirmedBack.accept();
+  await page.waitForURL(base + '/');
+  await page
+    .locator('#recent-codes')
+    .getByRole('link', { name: /홈 새 코드/ })
+    .click();
+  await page.locator('#workbench').waitFor({ state: 'visible' });
+  assert.equal(new URL(page.url()).searchParams.get('algorithmId'), homeAlgorithmId);
+  assert.equal(await page.locator('#code').inputValue(), starterSource);
+
+  await page.click('#new');
+  assert.equal(await page.locator('#new-language').inputValue(), 'javascript');
+  await page.fill('#new-name', '초기 코드 이름');
+  await page.click('#confirm-new');
+  await page.locator('#new-dialog').waitFor({ state: 'hidden' });
+  const workbenchAlgorithmId = new URL(page.url()).searchParams.get('algorithmId');
+  assert.ok(workbenchAlgorithmId && workbenchAlgorithmId !== homeAlgorithmId);
+  assert.equal(await page.locator('#document-title').textContent(), '초기 코드 이름');
+  assert.equal(await page.locator('#save-state').textContent(), '저장됨');
+  assert.equal(await page.locator('#document-name-changed').isVisible(), false);
+  assert.equal(await page.locator('#algorithm-language').textContent(), 'JavaScript');
+  assert.equal(await page.locator('select#algorithm-language').count(), 0);
+  await page.click('#new');
+  await page.fill('#new-name', '취소한 이름');
+  await page.click('#cancel-new');
+  assert.equal(await page.locator('#document-title').textContent(), '초기 코드 이름');
   const example = await (await page.request.get(base + '/api/example')).text();
   await page.locator('.cm-content').fill(example);
+  await page.click('#document-title');
+  await page.fill('#rename-name', '편집한 코드 이름');
   await page.click('#validate');
+  await page.locator('#rename-name').waitFor({ state: 'hidden' });
+  assert.equal(await page.locator('#document-title').textContent(), '편집한 코드 이름');
+  assert.equal(await page.locator('#document-name-changed').isVisible(), true);
+  assert.equal(await page.locator('#code').inputValue(), example);
   await page
     .locator('#validation-status')
     .filter({ hasText: /통과|오류가 없습니다/ })
     .waitFor({ timeout: 40000 });
   await page.click('#save');
+  assert.equal(await page.locator('#name').inputValue(), '편집한 코드 이름');
+  assert.equal(await page.locator('input[value="overwrite"]').isChecked(), true);
   await page.fill('#name', 'split backend browser');
   await page.click('#confirm-save');
   await page.locator('#save-dialog').waitFor({ state: 'hidden' });
+  assert.equal(new URL(page.url()).searchParams.get('algorithmId'), workbenchAlgorithmId);
+  assert.equal(await page.locator('#document-title').textContent(), 'split backend browser');
+  assert.equal(await page.locator('#document-name-changed').isVisible(), false);
   await page
     .locator('#save-state')
     .filter({ hasText: /^저장됨$/ })
@@ -102,6 +179,20 @@ try {
   await frame.locator('#map-select option').first().waitFor({ state: 'attached' });
   assert.equal(await frame.locator('#file-step').isVisible(), false);
   await frame.locator('#start-button:enabled').waitFor();
+  await page.setViewportSize({ width: 390, height: 900 });
+  assert.equal(await page.locator('#back-to-editor').isVisible(), true);
+  const testBack = frame.getByRole('button', { name: /편집으로 돌아가기/ });
+  const backBox = await testBack.boundingBox();
+  const startBox = await frame.locator('#start-button').boundingBox();
+  assert.ok(backBox && startBox);
+  assert.ok(backBox.x + backBox.width <= startBox.x);
+  assert.ok(Math.abs(backBox.y + backBox.height / 2 - startBox.y - startBox.height / 2) < 1);
+  await testBack.click();
+  await page.locator('#code-editor').waitFor({ state: 'visible' });
+  assert.equal(await page.locator('#code').inputValue(), example);
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.click('#testing-view');
+  await frame.locator('#start-button:enabled').waitFor();
   const created = page.waitForResponse(
     (response) =>
       response.url().endsWith('/api/matches/prepare') && response.request().method() === 'POST',
@@ -114,6 +205,7 @@ try {
   const matchId = (await response.json()).id;
   assert.equal((await page.request.delete(base + '/api/matches/' + matchId)).status(), 200);
   await page.click('#back-to-editor');
+  await page.locator('#code-editor').waitFor({ state: 'visible' });
   await page.goto(base + '/admin/maps/editor');
   await page.fill('#columns', '4');
   await page.fill('#rows', '4');
@@ -156,6 +248,7 @@ try {
     (item) =>
       /\/api\/matches\/[^/]+\/start$/.test(item.url()) && item.request().method() === 'POST',
   );
+  assert.equal(await page.locator('#test-editor-back').isVisible(), false);
   await page.click('#start-button');
   try {
     await page.locator('#match-loading').waitFor();
@@ -209,9 +302,67 @@ try {
   assert.equal(await page.locator('#sidebar-codes').isVisible(), false);
   assert.equal(new URL(page.url()).hash, '#codes');
   assert.equal(await page.locator('#workspace-body').getByText('split backend browser').count(), 1);
+  await page.locator('#workspace-body .list-tools [data-new-algorithm]').click();
+  await page.locator('#new-dialog').waitFor({ state: 'visible' });
+  await page.click('#cancel-new');
+  assert.equal(page.url(), base + '/#codes');
   await toggle.click();
   await page.locator('#sidebar-codes').getByRole('link', { name: 'split backend browser' }).click();
   await page.locator('#document-title').filter({ hasText: 'split backend browser' }).waitFor();
+  assert.equal(await page.locator('#algorithm-language').textContent(), 'JavaScript');
+  assert.ok(
+    await page
+      .locator('#new')
+      .evaluate(
+        (button) =>
+          button.getBoundingClientRect().bottom <
+          document.querySelector('#load-mode').getBoundingClientRect().top,
+      ),
+    'Create is one row above the load action',
+  );
+  assert.match(await page.locator('#new').textContent(), /새로 만들기/);
+  await page.click('#document-title');
+  await page.fill('#rename-name', '저장하지 않은 이름');
+  await page.click('#new');
+  assert.equal(await page.locator('#document-name-changed').isVisible(), true);
+  assert.match(await page.locator('#save-state').textContent(), /미저장 변경/);
+  await page.fill('#new-name', '새 이름');
+  page.once('dialog', (dialog) => {
+    assert.match(dialog.message(), /미저장 변경/);
+    return dialog.dismiss();
+  });
+  await page.click('#confirm-new');
+  assert.equal(await page.locator('#new-dialog').isVisible(), true);
+  await page.click('#cancel-new');
+  await page.click('#document-title');
+  await page.fill('#rename-name', 'split backend browser');
+  await page.locator('#rename-name').press('Tab');
+  assert.equal(await page.locator('#document-name-changed').isVisible(), false);
+  assert.equal(await page.locator('#save-state').textContent(), '저장됨');
+  await page.locator('.cm-content').fill('// unsaved navigation check');
+  assert.equal(await page.locator('#document-name-changed').isVisible(), false);
+  page.once('dialog', (dialog) => dialog.dismiss());
+  await page.click('#workbench-back');
+  assert.equal(await page.locator('#code').inputValue(), '// unsaved navigation check');
+  page.once('dialog', (dialog) => dialog.accept('버리기'));
+  await page.click('#workbench-back');
+  await page.waitForURL(base + '/#codes');
+  const directEditor = await context.newPage();
+  await directEditor.goto(base + '/editor');
+  await directEditor.locator('#workbench').waitFor();
+  await directEditor.locator('.cm-content').fill('// unsaved draft without an id');
+  assert.equal(
+    await directEditor.evaluate(() => {
+      const event = new Event('beforeunload', { cancelable: true });
+      window.dispatchEvent(event);
+      return event.defaultPrevented;
+    }),
+    true,
+  );
+  directEditor.once('dialog', (dialog) => dialog.accept('버리기'));
+  await directEditor.click('#workbench-back');
+  await directEditor.waitForURL(base + '/');
+  await directEditor.close();
   await page.goto(base + '/#history');
   await page
     .locator('#workspace-title')

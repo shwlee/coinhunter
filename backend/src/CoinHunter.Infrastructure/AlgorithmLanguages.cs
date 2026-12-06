@@ -26,8 +26,8 @@ public sealed class AlgorithmLanguages(IConfiguration configuration)
             return;
         }
         if (language != "csharp") throw new ServiceFault(400, "지원하지 않는 알고리즘 언어입니다.");
-        if (!authenticated) throw new ServiceFault(401, "C# 베타는 로그인 후 사용할 수 있습니다.");
-        if (!CSharpEnabled) throw new ServiceFault(503, "C# 베타 지원이 활성화되지 않았습니다.");
+        if (!authenticated) throw new ServiceFault(401, "C#은 로그인 후 사용할 수 있습니다.");
+        if (!CSharpEnabled) throw new ServiceFault(503, "C# 지원이 서버 설정에서 비활성화되었습니다.");
     }
     public JsonObject Describe(bool? executionReady = null, bool? javascriptReady = null) => new()
     {
@@ -36,7 +36,7 @@ public sealed class AlgorithmLanguages(IConfiguration configuration)
         {
             new JsonObject { ["id"] = "javascript", ["name"] = "JavaScript", ["extension"] = ".js", ["enabled"] = JavaScriptEnabled && javascriptReady != false, ["requiresLogin"] = false, ["status"] = "supported", ["profile"] = "javascript-preflight-v2", ["reason"] = !JavaScriptEnabled ? "JavaScript 지원이 서버 설정에서 비활성화되었습니다." : javascriptReady == false ? "JavaScript 실행 서비스가 준비되지 않았습니다." : "" },
             new JsonObject { ["id"] = "csharp", ["name"] = "C#", ["extension"] = ".cs", ["enabled"] = CSharpEnabled && executionReady != false, ["requiresLogin"] = true, ["status"] = "beta", ["profile"] = ActiveCSharpProfile, ["validationProfile"] = ActivePreflight, ["policy"] = ActiveCSharpPolicy,["resetSupported"]=PolicyEnabled,
-                ["reason"] = CSharpRequested && !OperatingSystem.IsWindows() ? "C# 베타는 Windows 실행 환경에서만 지원합니다." : !CSharpEnabled ? "C# 베타는 아직 활성화되지 않았습니다." : executionReady == false ? "C# 실행 서비스가 준비되지 않았습니다." : "로그인 사용자 대상 Windows 베타" }
+                ["reason"] = CSharpRequested && !OperatingSystem.IsWindows() ? "C#은 Windows 실행 환경에서만 지원합니다." : !CSharpEnabled ? "C# 지원이 서버 설정에서 비활성화되었습니다." : executionReady == false ? "C# 실행 서비스가 준비되지 않았습니다." : "" }
         }
     };
 }
