@@ -142,12 +142,38 @@ public sealed class FileSourceStore(string root, bool preserveLanguageExtension 
     public Task<SourceReference> Put(Stream input, CancellationToken cancellationToken = default, string language = "javascript") =>
         PutReserved(input, Guid.NewGuid(), cancellationToken, language);
     // Internal lifecycle callers reserve the key in an ownership receipt before copying.
-    public async Task<SourceReference> PutReserved(Stream input, Guid key, CancellationToken cancellationToken = default, string language = "javascript")
+    public Task<SourceReference> PutReserved(Stream input, Guid key, CancellationToken cancellationToken = default, string language = "javascript")
+    {
+        var path = PathFor(key, language);
+        return Write(input, key, path, path + ".tmp", cancellationToken);
+    }
+
+    public async Task<SourceReference> EnsureSnapshot(Guid key, SourceReference expected, Func<Stream> openSource, string language,
+        Func<Task<bool>>? canReplaceCorruptSnapshot = null)
+    {
+        var path = PathFor(key, language);
+        Func<Task<bool>>? authorizeReplacement = null;
+        if (File.Exists(path))
+        {
+            var snapshot = await DescribePath(key, path);
+            if (SnapshotMatches(snapshot, expected)) return snapshot;
+            authorizeReplacement = canReplaceCorruptSnapshot ?? throw SnapshotMismatch();
+        }
+
+        await using var input = openSource();
+        // A restart must be able to retry even if a previous process left an incomplete copy.
+        var temporary = Path.Combine(Root, $".history-{key:D}-{Guid.NewGuid():N}.tmp");
+        try { return await Write(input, key, path, temporary, CancellationToken.None, expected, authorizeReplacement); }
+        catch (IOException) when (authorizeReplacement is null && File.Exists(path))
+        {
+            return VerifySnapshot(await DescribePath(key, path), expected);
+        }
+    }
+
+    private async Task<SourceReference> Write(Stream input, Guid key, string path, string temporary,
+        CancellationToken cancellationToken, SourceReference? expected = null, Func<Task<bool>>? authorizeReplacement = null)
     {
         Directory.CreateDirectory(Root);
-        var path = PathFor(key, language);
-        var temporary = path + ".tmp";
-        var committed = false;
         var ownsTemporary = false;
         try
         {
@@ -171,20 +197,34 @@ public sealed class FileSourceStore(string root, bool preserveLanguageExtension 
                 await output.FlushAsync(cancellationToken);
                 output.Flush(true);
             }
-            File.Move(temporary, path);
-            committed = true;
-            return await Describe(key, language);
+            var source = await DescribePath(key, temporary, cancellationToken);
+            if (expected is not null) VerifySnapshot(source, expected);
+            if (authorizeReplacement is not null && !await authorizeReplacement()) throw SnapshotMismatch();
+            File.Move(temporary, path, overwrite: authorizeReplacement is not null);
+            return source;
         }
-        catch { if (committed) File.Delete(path); throw; }
         finally { if (ownsTemporary) File.Delete(temporary); }
     }
     // File handle is the read lease. Old immutable versions are retained until offline reconciliation.
     public FileStream Open(Guid key, string language = "javascript") => new(ResolvePath(key, language), FileMode.Open, FileAccess.Read, FileShare.Read, 65536, FileOptions.Asynchronous | FileOptions.SequentialScan);
-    public async Task<SourceReference> Describe(Guid key, string language = "javascript")
+    public Task<SourceReference> Describe(Guid key, string language = "javascript") =>
+        DescribePath(key, ResolvePath(key, language));
+
+    private static async Task<SourceReference> DescribePath(Guid key, string path, CancellationToken cancellationToken = default)
     {
-        await using var stream = Open(key, language);
-        return new SourceReference { SourceKey = key, ByteLength = stream.Length, Sha256 = Convert.ToHexString(await SHA256.HashDataAsync(stream)).ToLowerInvariant() };
+        await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 65536,
+            FileOptions.Asynchronous | FileOptions.SequentialScan);
+        return new SourceReference { SourceKey = key, ByteLength = stream.Length, Sha256 = Convert.ToHexString(await SHA256.HashDataAsync(stream, cancellationToken)).ToLowerInvariant() };
     }
+
+    private static bool SnapshotMatches(SourceReference snapshot, SourceReference expected) =>
+        snapshot.ByteLength == expected.ByteLength && string.Equals(snapshot.Sha256, expected.Sha256, StringComparison.OrdinalIgnoreCase);
+
+    private static SourceReference VerifySnapshot(SourceReference snapshot, SourceReference expected) =>
+        SnapshotMatches(snapshot, expected) ? snapshot : throw SnapshotMismatch();
+
+    private static ServiceFault SnapshotMismatch() =>
+        new(503, "경기 기록용 코드가 실행한 코드와 일치하지 않습니다.", "history_source_mismatch");
     public async Task<SourceReference> Copy(Guid key, ISourceStore destination, string language = "javascript")
     {
         await using var stream = Open(key, language);

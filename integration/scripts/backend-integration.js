@@ -170,8 +170,10 @@ export async function launchSplit({ browser = false, postgres = '' } = {}) {
   try {
     if (postgres) {
       for (const args of [
+        ['postgres-status'],
+        ['migrate-postgres'],
         ['initialize-postgres'],
-        ['initialize-postgres'],
+        ['postgres-status'],
         ['bootstrap', 'admin@company.test', 'mock'],
       ]) {
         const result = await maintenance(args);
@@ -300,7 +302,7 @@ export async function verifySplitBackend({ postgres = '' } = {}) {
       );
     });
     await check(
-      'Algorithm file streaming, immutable revisions, private ownership and 409',
+      'Algorithm file streaming, private ownership and concurrent revision conflicts',
       async () => {
         algorithm = expect(
           await admin('/api/algorithms?name=sample', {
@@ -318,17 +320,31 @@ export async function verifySplitBackend({ postgres = '' } = {}) {
           algorithm.id,
         );
         expect(await other(`/api/algorithms/${algorithm.id}/source`), 404);
-        const updated = expect(
-          await admin(`/api/algorithms/${algorithm.id}?name=sample&revision=1`, {
+        expect(await other(`/api/algorithms/${algorithm.id}`), 404);
+        const url = `/api/algorithms/${algorithm.id}?name=sample&revision=1`;
+        expect(
+          await other(url, {
             method: 'PUT',
             headers: { 'content-type': 'text/plain' },
-            body: example + '\n// revision2',
+            body: example,
           }),
-          200,
+          404,
         );
+        const edits = [example + '\n// revision 2a', example + '\n// revision 2b'];
+        const results = await Promise.all(
+          edits.map((body) =>
+            admin(url, { method: 'PUT', headers: { 'content-type': 'text/plain' }, body }),
+          ),
+        );
+        assert.deepEqual(results.map((result) => result.status).sort(), [200, 409]);
+        const winner = results.findIndex((result) => result.status === 200);
+        const updated = expect(results[winner], 200);
         assert.equal(updated.revision, 2);
+        const latest = await admin(`/api/algorithms/${algorithm.id}/source`);
+        expect(latest, 200);
+        assert.equal(latest.text, edits[winner]);
         expect(
-          await admin(`/api/algorithms/${algorithm.id}?name=sample&revision=1`, {
+          await admin(url, {
             method: 'PUT',
             headers: { 'content-type': 'text/plain' },
             body: example,
@@ -336,12 +352,15 @@ export async function verifySplitBackend({ postgres = '' } = {}) {
           409,
         );
         const storePath = join(app.directory, 'operations/accounts/store.json');
+        const directory = join(
+          app.directory,
+          'operations/accounts',
+          postgres ? 'postgresql-sources' : 'sources',
+        );
+        const files = await readdir(directory);
+        assert.equal(files.length, 2, 'Only the original and the winning revision files remain.');
         if (postgres) {
           await assert.rejects(readFile(storePath), { code: 'ENOENT' });
-          const files = await readdir(
-            join(app.directory, 'operations/accounts/postgresql-sources'),
-          );
-          assert.equal(files.length, 2);
         } else {
           const metadata = JSON.parse(await readFile(storePath, 'utf8'));
           assert.equal(metadata.algorithms[0].source, undefined);
@@ -589,11 +608,110 @@ export async function verifySplitBackend({ postgres = '' } = {}) {
         // Memory sessions deliberately require login after restart.
         assert.equal(expect(await admin('/api/session'), 200).user, null);
         expect(await admin('/api/auth/mock', json({ email: 'admin@company.test' })), 200);
-        const history = expect(await admin('/api/history'), 200).history;
-        assert.equal(history.filter((item) => item.matchId === id).length, 1);
-        expect(await admin('/api/history'), 200);
+        const deliveries = await Promise.all([
+          admin('/api/history'),
+          admin('/api/history'),
+          admin('/api/history'),
+        ]);
+        for (const response of deliveries)
+          assert.equal(
+            expect(response, 200).history.filter((item) => item.matchId === id).length,
+            1,
+          );
       },
     );
+    await check(
+      'Algorithm and match history pages are bounded and scoped to the signed-in owner',
+      async () => {
+        expect(await other('/api/auth/mock', json({ email: 'tester@company.test' })), 200);
+        for (const name of ['owned-first', 'owned-second']) {
+          expect(await other('/api/algorithms', json({ name, source: example })), 201);
+        }
+        const first = expect(await other('/api/algorithms?limit=1'), 200);
+        assert.deepEqual(
+          first.algorithms.map((item) => item.name),
+          ['owned-first'],
+        );
+        assert.equal(first.nextOffset, 1);
+        const second = expect(await other('/api/algorithms?limit=1&offset=1'), 200);
+        assert.deepEqual(
+          second.algorithms.map((item) => item.name),
+          ['owned-second'],
+        );
+        assert.equal(second.nextOffset, null);
+        assert.equal(first.algorithms[0].sourceKey, undefined);
+        assert.equal(
+          expect(await admin('/api/algorithms?limit=1'), 200).algorithms[0].id,
+          algorithm.id,
+        );
+        expect(await admin('/api/algorithms?limit=0'), 400);
+        expect(await admin('/api/history?offset=-1'), 400);
+        expect(await admin('/api/history?limit=1&cursor=invalid'), 400);
+        const invalidTimestamp = Buffer.from(JSON.stringify(['bad\u0000date', randomUUID()])).toString('base64url');
+        expect(await admin('/api/history?limit=1&cursor=' + invalidTimestamp), 400);
+
+        const all = expect(await admin('/api/history'), 200).history;
+        assert.ok(all.length > 1);
+        const firstHistory = expect(await admin('/api/history?limit=1'), 200);
+        assert.equal(typeof firstHistory.nextCursor, 'string');
+        const nextHistory = expect(
+          await admin('/api/history?limit=1&cursor=' + encodeURIComponent(firstHistory.nextCursor)),
+          200,
+        );
+        assert.deepEqual([...firstHistory.history, ...nextHistory.history], all.slice(0, 2));
+        assert.equal(firstHistory.history[0].sourceKey, undefined);
+        assert.equal(firstHistory.history[0].ownerId, undefined);
+        assert.deepEqual(expect(await other('/api/history?limit=1'), 200), {
+          history: [],
+          nextCursor: null,
+        });
+      },
+    );
+    await check('Suspending an account during a streamed upload blocks the save', async () => {
+      const login = await other('/api/auth/mock', json({ email: 'tester@company.test' }));
+      const userId = expect(login, 200).user.id;
+      const cookie = login.headers['set-cookie'].map((value) => value.split(';')[0]).join('; ');
+      const sourceDirectory = join(app.directory, 'operations/accounts',
+        postgres ? 'postgresql-sources' : 'sources');
+      const previousFiles = (await readdir(sourceDirectory)).sort();
+      const upload = http.request({
+        hostname: '127.0.0.1',
+        port: app.publicPort,
+        path: '/api/algorithms?name=suspended-upload',
+        method: 'POST',
+        headers: { cookie, 'content-type': 'text/plain' },
+      });
+      const result = new Promise((resolveUpload) => {
+        upload.once('error', resolveUpload);
+        upload.once('response', (response) => {
+          response.once('error', resolveUpload);
+          response.once('end', () => resolveUpload(response.statusCode));
+          response.resume();
+        });
+      });
+      upload.setTimeout(15000, () => upload.destroy(new Error('Upload timeout')));
+      try {
+        upload.write('// First chunk before suspension\n');
+        const deadline = Date.now() + 7000;
+        let staged = false;
+        while (Date.now() < deadline && !staged) {
+          staged = (await readdir(sourceDirectory)).some((file) =>
+            file.endsWith('.tmp') && !previousFiles.includes(file));
+          if (!staged) await wait(25);
+        }
+        assert.ok(staged, 'The upload did not reach the Operations source store');
+        expect(await admin('/api/admin/users/' + userId, {
+          ...json({ active: false, role: 'user' }),
+          method: 'PUT',
+        }), 200);
+        upload.end(example);
+        assert.equal(await result, 403);
+        expect(await other('/api/algorithms'), 401);
+        assert.deepEqual((await readdir(sourceDirectory)).sort(), previousFiles);
+      } finally {
+        upload.destroy();
+      }
+    });
     await check(
       'Real maintenance CLI is offline-only and accepts inspect/grant arguments',
       async () => {

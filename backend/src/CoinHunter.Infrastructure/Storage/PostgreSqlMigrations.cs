@@ -1,0 +1,266 @@
+using System.Data;
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+using Npgsql;
+
+namespace CoinHunter.Infrastructure.Storage;
+
+public sealed record PostgreSqlSchemaStatus(int CurrentVersion, int TargetVersion, bool LegacyBaseline)
+{
+    public bool IsCurrent => CurrentVersion == TargetVersion && !LegacyBaseline;
+}
+
+internal static class PostgreSqlMigrations
+{
+    internal const string Schema = "coinhunter_operations";
+    private const string ResourcePrefix = "CoinHunter.Operations.PostgreSql.";
+    private const long WriterLock = 1129272654;
+    private sealed record Migration(int Version, string Sql, string Checksum);
+    private sealed record Applied(int Version, string? Checksum);
+    private static readonly Lazy<Migration[]> Catalog = new(LoadCatalog);
+
+    public static async Task<PostgreSqlSchemaStatus> Status(NpgsqlDataSource database, CancellationToken cancellationToken)
+    {
+        await using var connection = await database.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
+        var status = CheckHistory(await ReadHistory(connection, transaction, cancellationToken));
+        if (status.IsCurrent) await ValidateBaseline(connection, transaction, cancellationToken);
+        return status;
+    }
+
+    public static async Task<PostgreSqlSchemaStatus> Apply(NpgsqlDataSource database)
+    {
+        await using var connection = await database.OpenConnectionAsync();
+        await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted);
+        await AcquireWriterLock(connection, transaction);
+        var status = CheckHistory(await ReadHistory(connection, transaction, CancellationToken.None));
+        if (status.CurrentVersion > 0) await ValidateBaseline(connection, transaction);
+        if (status.IsCurrent) return status;
+
+        var baseline = Catalog.Value[0];
+        if (status.CurrentVersion == 0)
+        {
+            await ExecuteMigration(connection, transaction, baseline);
+            await RecordBaseline(connection, transaction, baseline, legacy: false);
+        }
+        else if (status.LegacyBaseline)
+        {
+            await RecordBaseline(connection, transaction, baseline, legacy: true);
+        }
+
+        foreach (var migration in Catalog.Value.Skip(Math.Max(1, status.CurrentVersion)))
+        {
+            await ExecuteMigration(connection, transaction, migration);
+            await using var record = new NpgsqlCommand($"""
+                INSERT INTO {Schema}.schema_version (version, checksum, applied_at)
+                VALUES ($1, $2, CURRENT_TIMESTAMP)
+                """, connection, transaction);
+            record.Parameters.AddWithValue(migration.Version);
+            record.Parameters.AddWithValue(migration.Checksum);
+            await record.ExecuteNonQueryAsync();
+        }
+
+        var updated = CheckHistory(await ReadHistory(connection, transaction, CancellationToken.None));
+        if (!updated.IsCurrent) throw InvalidHistory("스키마 변경 후 적용 이력이 일치하지 않습니다.");
+        await transaction.CommitAsync();
+        return updated;
+    }
+
+    internal static async Task AcquireWriterLock(NpgsqlConnection connection, NpgsqlTransaction transaction)
+    {
+        await using var command = new NpgsqlCommand("SELECT pg_advisory_xact_lock($1)", connection, transaction);
+        command.Parameters.AddWithValue(WriterLock);
+        await command.ExecuteNonQueryAsync();
+    }
+
+    private static async Task<Applied[]> ReadHistory(NpgsqlConnection connection, NpgsqlTransaction transaction, CancellationToken cancellationToken)
+    {
+        await using var locate = new NpgsqlCommand($"""
+            SELECT to_regclass('{Schema}.schema_version') IS NOT NULL,
+                   EXISTS (SELECT FROM pg_catalog.pg_class AS r
+                           JOIN pg_catalog.pg_namespace AS n ON n.oid = r.relnamespace
+                           WHERE n.nspname = '{Schema}')
+            """, connection, transaction);
+        await using (var location = await locate.ExecuteReaderAsync(cancellationToken))
+        {
+            await location.ReadAsync(cancellationToken);
+            if (!location.GetBoolean(0))
+            {
+                if (location.GetBoolean(1)) throw InvalidHistory("스키마 객체는 있지만 적용 이력 테이블이 없습니다.");
+                return [];
+            }
+        }
+
+        // The v1 table contains only the version column.
+        await using var command = new NpgsqlCommand($"""
+            SELECT version, to_jsonb(marker)->>'checksum'
+            FROM {Schema}.schema_version AS marker ORDER BY version
+            """, connection, transaction);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var rows = new List<Applied>();
+        while (await reader.ReadAsync(cancellationToken))
+            rows.Add(new Applied(reader.GetInt32(0), reader.IsDBNull(1) ? null : reader.GetString(1)));
+        if (rows.Count == 0) throw InvalidHistory("스키마 적용 이력 테이블이 비어 있습니다.");
+        return rows.ToArray();
+    }
+
+    private static PostgreSqlSchemaStatus CheckHistory(Applied[] rows)
+    {
+        var catalog = Catalog.Value;
+        var target = catalog[^1].Version;
+        if (rows.Length == 0) return new(0, target, false);
+        if (rows is [{ Version: 1, Checksum: null }]) return new(1, target, true);
+
+        for (var index = 0; index < rows.Length; index++)
+        {
+            var row = rows[index];
+            if (row.Version > target)
+                throw InvalidHistory($"DB 스키마 v{row.Version}에는 이 앱보다 최신 빌드가 필요합니다.");
+            if (row.Version != index + 1)
+                throw InvalidHistory("스키마 적용 이력에 누락된 버전이 있습니다.");
+            if (!string.Equals(row.Checksum, catalog[index].Checksum, StringComparison.Ordinal))
+                throw InvalidHistory($"스키마 v{row.Version}의 SQL 체크섬이 적용 이력과 일치하지 않습니다.");
+        }
+        return new(rows[^1].Version, target, false);
+    }
+
+    private static async Task ValidateBaseline(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        CancellationToken cancellationToken = default)
+    {
+        await using var command = new NpgsqlCommand($"""
+            SELECT NOT EXISTS (
+                SELECT 1
+                FROM (
+                    SELECT table_name, column_name, data_type
+                    FROM (VALUES ('users'), ('identities'), ('algorithms'), ('matches'), ('history')) AS tables(table_name)
+                    CROSS JOIN LATERAL (
+                        VALUES ('id', 'text'), ('ordinal', 'bigint'),
+                               ('payload', CASE WHEN table_name = 'matches' THEN 'json' ELSE 'jsonb' END)
+                    ) AS fields(column_name, data_type)
+                    UNION ALL
+                    VALUES ('identities', 'user_id', 'text'), ('algorithms', 'owner_id', 'text'), ('history', 'owner_id', 'text')
+                ) AS expected
+                WHERE NOT EXISTS (
+                    SELECT FROM information_schema.columns AS existing
+                    WHERE existing.table_schema = '{Schema}' AND existing.table_name = expected.table_name
+                    AND existing.column_name = expected.column_name AND existing.data_type = expected.data_type
+                    AND existing.is_nullable = 'NO'
+                    AND (expected.column_name <> 'ordinal' OR existing.identity_generation = 'ALWAYS')
+                    AND (expected.column_name <> 'user_id' OR existing.generation_expression = '(payload ->> ''userId''::text)')
+                    AND (expected.column_name <> 'owner_id' OR existing.generation_expression = '(payload ->> ''ownerId''::text)')
+                )
+            )
+            """, connection, transaction);
+        if (!Equals(await command.ExecuteScalarAsync(cancellationToken), true))
+            throw InvalidHistory("DB의 테이블 또는 열 형식이 기존 v1 스키마와 일치하지 않습니다.");
+
+        await using var constraints = new NpgsqlCommand($"""
+            WITH expected_primary (table_name, column_name) AS (
+                VALUES ('schema_version', 'version'), ('users', 'id'), ('identities', 'id'),
+                       ('algorithms', 'id'), ('matches', 'id'), ('history', 'id')
+            ), expected_foreign (table_name, column_name) AS (
+                VALUES ('identities', 'user_id'), ('algorithms', 'owner_id'), ('history', 'owner_id')
+            ), expected_unique (table_name, first_key, second_key) AS (
+                VALUES ('identities', 'user_id', '(payload ->> ''provider''::text)'),
+                       ('matches', '(payload ->> ''owner''::text)', '(payload ->> ''requestKey''::text)')
+            ), relations AS (
+                SELECT r.oid, r.relname FROM pg_catalog.pg_class AS r
+                JOIN pg_catalog.pg_namespace AS n ON n.oid = r.relnamespace
+                WHERE n.nspname = '{Schema}' AND r.relkind = 'r'
+            )
+            SELECT COALESCE((
+                SELECT format('%s.%s (PRIMARY KEY)', e.table_name, e.column_name)
+                FROM expected_primary AS e WHERE NOT EXISTS (
+                    SELECT 1 FROM relations AS r JOIN pg_catalog.pg_constraint AS c ON c.conrelid = r.oid
+                    JOIN pg_catalog.pg_attribute AS a ON a.attrelid = r.oid AND a.attname = e.column_name
+                    WHERE r.relname = e.table_name AND c.contype = 'p' AND c.conkey = ARRAY[a.attnum]
+                    AND c.convalidated AND NOT c.condeferrable
+                )
+                UNION ALL
+                SELECT format('%s.%s (FOREIGN KEY)', e.table_name, e.column_name)
+                FROM expected_foreign AS e WHERE NOT EXISTS (
+                    SELECT 1 FROM relations AS r JOIN pg_catalog.pg_constraint AS c ON c.conrelid = r.oid
+                    JOIN pg_catalog.pg_attribute AS a ON a.attrelid = r.oid AND a.attname = e.column_name
+                    JOIN relations AS u ON u.oid = c.confrelid AND u.relname = 'users'
+                    JOIN pg_catalog.pg_attribute AS uid ON uid.attrelid = u.oid AND uid.attname = 'id'
+                    WHERE r.relname = e.table_name AND c.contype = 'f' AND c.conkey = ARRAY[a.attnum]
+                    AND c.confkey = ARRAY[uid.attnum] AND c.convalidated AND NOT c.condeferrable
+                    AND c.confdeltype = 'a' AND c.confupdtype = 'a'
+                )
+                UNION ALL
+                SELECT format('%s (UNIQUE INDEX)', e.table_name)
+                FROM expected_unique AS e WHERE NOT EXISTS (
+                    SELECT 1 FROM relations AS r JOIN pg_catalog.pg_index AS i ON i.indrelid = r.oid
+                    WHERE r.relname = e.table_name AND i.indisunique AND i.indisvalid AND i.indisready
+                    AND i.indimmediate AND i.indpred IS NULL AND i.indnkeyatts = 2
+                    AND pg_catalog.pg_get_indexdef(i.indexrelid, 1, true) = e.first_key
+                    AND pg_catalog.pg_get_indexdef(i.indexrelid, 2, true) = e.second_key
+                )
+                LIMIT 1
+            ), '')
+            """, connection, transaction);
+        if (await constraints.ExecuteScalarAsync(cancellationToken) is string missing && missing.Length > 0)
+            throw InvalidHistory($"DB에 기존 v1 스키마의 필수 제약이 없습니다. {missing}");
+    }
+
+    private static async Task RecordBaseline(NpgsqlConnection connection, NpgsqlTransaction transaction, Migration baseline, bool legacy)
+    {
+        await using var batch = new NpgsqlBatch(connection, transaction);
+        batch.BatchCommands.Add(new NpgsqlBatchCommand($"""
+            ALTER TABLE {Schema}.schema_version
+                ADD COLUMN checksum text,
+                ADD COLUMN applied_at timestamptz
+            """));
+        var update = new NpgsqlBatchCommand($"""
+            UPDATE {Schema}.schema_version SET checksum = $1,
+                applied_at = CASE WHEN $2 THEN NULL ELSE CURRENT_TIMESTAMP END WHERE version = 1
+            """);
+        update.Parameters.AddWithValue(baseline.Checksum);
+        update.Parameters.AddWithValue(legacy);
+        batch.BatchCommands.Add(update);
+        batch.BatchCommands.Add(new NpgsqlBatchCommand($"""
+            ALTER TABLE {Schema}.schema_version ALTER COLUMN checksum SET NOT NULL,
+                ADD CHECK (length(checksum) = 64 AND checksum !~ '[^0-9a-f]')
+            """));
+        await batch.ExecuteNonQueryAsync();
+    }
+
+    private static async Task ExecuteMigration(NpgsqlConnection connection, NpgsqlTransaction transaction, Migration migration)
+    {
+        try
+        {
+            await using var command = new NpgsqlCommand(migration.Sql, connection, transaction);
+            await command.ExecuteNonQueryAsync();
+        }
+        catch (PostgresException error)
+        {
+            throw new ServiceFault(503, $"스키마 v{migration.Version} 적용에 실패했습니다 (SQLSTATE {error.SqlState}).", "operations_database_migration_failed");
+        }
+    }
+
+    private static Migration[] LoadCatalog()
+    {
+        var assembly = typeof(PostgreSqlMigrations).Assembly;
+        var catalog = assembly.GetManifestResourceNames()
+            .Where(name => name.StartsWith(ResourcePrefix, StringComparison.Ordinal) && name.EndsWith(".sql", StringComparison.Ordinal))
+            .Select(name =>
+            {
+                var version = int.Parse(name.AsSpan(ResourcePrefix.Length, name.Length - ResourcePrefix.Length - 4),
+                    NumberStyles.None, CultureInfo.InvariantCulture);
+                using var script = assembly.GetManifestResourceStream(name)
+                    ?? throw new InvalidOperationException("Operations database schema resource is missing.");
+                using var reader = new StreamReader(script);
+                // Git checkouts can use either CRLF or LF.
+                var sql = reader.ReadToEnd().Replace("\r\n", "\n", StringComparison.Ordinal);
+                return new Migration(version, sql, Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(sql))));
+            })
+            .OrderBy(migration => migration.Version)
+            .ToArray();
+        if (catalog.Length == 0 || !catalog.Select(migration => migration.Version).SequenceEqual(Enumerable.Range(1, catalog.Length)))
+            throw new InvalidOperationException("Operations schema resources must have contiguous unique versions starting at 1.");
+        return catalog;
+    }
+
+    private static ServiceFault InvalidHistory(string message) => new(503, message, "operations_database_schema");
+}

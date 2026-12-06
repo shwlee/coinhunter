@@ -5,11 +5,9 @@ using NpgsqlTypes;
 
 namespace CoinHunter.Infrastructure.Storage;
 
-public sealed class PostgreSqlAccountStore : IAccountStore, IDisposable
+public sealed partial class PostgreSqlAccountStore : IAccountStore, IDisposable
 {
-    private const string Schema = "coinhunter_operations";
-    private const int SchemaVersion = 1;
-    private const long WriterLock = 1129272654;
+    private const string Schema = PostgreSqlMigrations.Schema;
     private static readonly string[] Collections = ["users", "identities", "algorithms", "matches", "history"];
     private readonly NpgsqlDataSource database;
     private readonly FileStorageLease lease;
@@ -34,20 +32,19 @@ public sealed class PostgreSqlAccountStore : IAccountStore, IDisposable
         }
     }
 
-    public static async Task Initialize(string connectionString)
+    public static Task<PostgreSqlSchemaStatus> GetSchemaStatus(string connectionString) =>
+        RunSchemaOperation(connectionString, database => PostgreSqlMigrations.Status(database, CancellationToken.None));
+
+    public static Task<PostgreSqlSchemaStatus> Migrate(string connectionString) =>
+        RunSchemaOperation(connectionString, PostgreSqlMigrations.Apply);
+
+    private static async Task<PostgreSqlSchemaStatus> RunSchemaOperation(
+        string connectionString, Func<NpgsqlDataSource, Task<PostgreSqlSchemaStatus>> operation)
     {
         try
         {
-            using var script = typeof(PostgreSqlAccountStore).Assembly.GetManifestResourceStream("CoinHunter.Operations.PostgreSql.001.sql")
-                ?? throw new InvalidOperationException("Operations database schema resource is missing.");
-            using var reader = new StreamReader(script);
             await using var database = OpenDataSource(connectionString);
-            await using var connection = await database.OpenConnectionAsync();
-            await using var transaction = await connection.BeginTransactionAsync();
-            await AcquireWriterLock(connection, transaction);
-            await using var command = new NpgsqlCommand(await reader.ReadToEndAsync(), connection, transaction);
-            await command.ExecuteNonQueryAsync();
-            await transaction.CommitAsync();
+            return await operation(database);
         }
         catch (NpgsqlException) { throw Unavailable(); }
         catch (TimeoutException) { throw Unavailable(); }
@@ -57,13 +54,11 @@ public sealed class PostgreSqlAccountStore : IAccountStore, IDisposable
     {
         try
         {
-            await using var command = database.CreateCommand($"SELECT max(version) FROM {Schema}.schema_version");
-            if (!Equals(await command.ExecuteScalarAsync(cancellationToken), SchemaVersion))
-                throw SchemaUnavailable();
-        }
-        catch (PostgresException error) when (error.SqlState is PostgresErrorCodes.UndefinedTable or PostgresErrorCodes.InvalidSchemaName)
-        {
-            throw SchemaUnavailable();
+            var status = await PostgreSqlMigrations.Status(database, cancellationToken);
+            if (!status.IsCurrent)
+                throw new ServiceFault(503,
+                    $"운영 DB 스키마가 v{status.CurrentVersion}입니다. maintenance migrate-postgres로 v{status.TargetVersion}까지 적용하세요.",
+                    "operations_database_schema");
         }
         catch (NpgsqlException) { throw Unavailable(); }
         catch (TimeoutException) { throw Unavailable(); }
@@ -86,14 +81,9 @@ public sealed class PostgreSqlAccountStore : IAccountStore, IDisposable
 
     public Task<T> Change<T>(Func<JsonObject, Task<T>> change) => Change(change, Collections);
 
-    public async Task<T> Change<T>(Func<JsonObject, Task<T>> change, params string[] collections)
-    {
-        try
+    public Task<T> Change<T>(Func<JsonObject, Task<T>> change, params string[] collections) =>
+        WriteTransaction(async (connection, transaction) =>
         {
-            await using var connection = await database.OpenConnectionAsync();
-            // Take the lock before reading so the next writer observes the preceding commit.
-            await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted);
-            await AcquireWriterLock(connection, transaction);
             var selected = SelectCollections(collections);
             var original = await Load(connection, transaction, selected);
             var updated = original.CloneObject();
@@ -101,6 +91,18 @@ public sealed class PostgreSqlAccountStore : IAccountStore, IDisposable
             if (updated.Any(entry => !selected.Contains(entry.Key)))
                 throw new InvalidOperationException("Operations transaction accessed an unselected collection.");
             await WriteChanges(connection, transaction, original, updated, selected);
+            return result;
+        });
+
+    private async Task<T> WriteTransaction<T>(Func<NpgsqlConnection, NpgsqlTransaction, Task<T>> write)
+    {
+        try
+        {
+            await using var connection = await database.OpenConnectionAsync();
+            // Take the lock before reading so the next writer observes the preceding commit.
+            await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted);
+            await PostgreSqlMigrations.AcquireWriterLock(connection, transaction);
+            var result = await write(connection, transaction);
             try { await transaction.CommitAsync(); }
             catch (Exception error) when (error is NpgsqlException and not PostgresException or TimeoutException)
             {
@@ -137,13 +139,6 @@ public sealed class PostgreSqlAccountStore : IAccountStore, IDisposable
         if (selected.Length != requested.Length || selected.Length == 0)
             throw new ArgumentException("Expected distinct operations collection names.", nameof(requested));
         return selected;
-    }
-
-    private static async Task AcquireWriterLock(NpgsqlConnection connection, NpgsqlTransaction transaction)
-    {
-        await using var command = new NpgsqlCommand("SELECT pg_advisory_xact_lock($1)", connection, transaction);
-        command.Parameters.AddWithValue(WriterLock);
-        await command.ExecuteNonQueryAsync();
     }
 
     private static async Task<JsonObject> Load(NpgsqlConnection connection, NpgsqlTransaction transaction, string[] collections)
@@ -199,9 +194,6 @@ public sealed class PostgreSqlAccountStore : IAccountStore, IDisposable
 
     private static string RowKey(string collection, JsonObject row) =>
         collection == "identities" ? row.Text("provider") + ":" + row.Text("subject") : row.Text("id");
-
-    private static ServiceFault SchemaUnavailable() =>
-        new(503, "PostgreSQL 스키마 버전을 확인하세요. 최초 설정은 maintenance initialize-postgres로 실행하세요.", "operations_database_schema");
 
     private static ServiceFault Unavailable() =>
         new(503, "운영 데이터베이스 요청을 완료하지 못했습니다. PostgreSQL 연결과 권한을 확인하세요.", "operations_database_unavailable");

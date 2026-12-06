@@ -18,7 +18,13 @@ public sealed class AlgorithmsController(SessionService sessions, AccountService
         return Ok(content.ContractFor(language,languages.PolicySelected));
     }
     [HttpGet("/api/algorithms")]
-    public async Task<IActionResult> List() { var user = await sessions.Require(HttpContext); return Ok(new { algorithms = await accounts.Algorithms(user.Text("id")) }); }
+    public async Task<IActionResult> List([FromQuery] int? limit = null, [FromQuery] int? offset = null)
+    {
+        var user = await sessions.Require(HttpContext);
+        var page = ListPage(limit, offset);
+        var list = await accounts.Algorithms(user.Text("id"), page);
+        return page is null ? Ok(new { algorithms = list.Items }) : Ok(new { algorithms = list.Items, list.NextOffset });
+    }
     [HttpPost("/api/algorithms")]
     [HttpPut("/api/algorithms/{id:guid}")]
     public async Task<IActionResult> Save(Guid? id = null)
@@ -109,12 +115,22 @@ public sealed class AlgorithmsController(SessionService sessions, AccountService
         finally { System.IO.File.Delete(exchange.PathFor(reference.SourceKey)); }
     }
     [HttpGet("/api/history")]
-    public async Task<IActionResult> History()
+    public async Task<IActionResult> History([FromQuery] int? limit = null, [FromQuery] string? cursor = null)
     {
         var user = await sessions.Require(HttpContext);
-        try { await matches.Refresh(); } catch (ServiceFault fault) when (fault.Status is 429 or 503) { }
-        return Ok(new { history = await accounts.History(user.Text("id")) });
+        if (Request.Query.ContainsKey("offset")) throw new ServiceFault(400, "경기 이력의 다음 페이지는 cursor로 요청하세요.");
+        if (cursor is null && Request.Query.ContainsKey("cursor")) throw new ServiceFault(400, "경기 이력의 다음 페이지 정보가 올바르지 않습니다.");
+        var page = limit is null && cursor is null ? null : new HistoryPage(limit ?? 50, HistoryCursor.Decode(cursor));
+        if (page?.After is null)
+        {
+            try { await matches.Refresh(); } catch (ServiceFault fault) when (fault.Status is 429 or 503) { }
+        }
+        var list = await accounts.History(user.Text("id"), page);
+        return page is null ? Ok(new { history = list.Items }) : Ok(new { history = list.Items, nextCursor = list.NextCursor?.Encode() });
     }
+
+    private static OperationsPage? ListPage(int? limit, int? offset) =>
+        limit is null && offset is null ? null : new(offset ?? 0, limit ?? 50);
     [HttpGet("/api/example")]
     public async Task<IActionResult> Example([FromQuery] string language = "javascript")
     {

@@ -1,4 +1,4 @@
-import { api, accountBar } from './account.js';
+import { api, accountBar, loadAccountList } from './account.js';
 import { createCodeEditor } from '/code-editor.js';
 import { PRIORITY_WEIGHTS, STRATEGY_TEMPLATES } from './shared/strategy-templates.js';
 import { initializePromptAssistant } from './prompt-assistant.js';
@@ -560,7 +560,7 @@ async function library() {
   const requestId = ++libraryRequestId;
   let algorithms;
   try {
-    ({ algorithms } = await api('/api/algorithms'));
+    algorithms = await loadAccountList('/api/algorithms', 'algorithms');
   } catch (error) {
     if (requestId !== libraryRequestId) return;
     throw error;

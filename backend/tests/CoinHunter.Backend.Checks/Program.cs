@@ -9,6 +9,18 @@ using Microsoft.Extensions.Hosting;
 
 if (args.Length < 1) throw new ArgumentException("Backend root is required.");
 var root = Path.GetFullPath(args[0]);
+if (args.Length == 3 && args[1] == "operations-storage" && args[2] is "file" or "postgresql")
+{
+    try { await OperationsStorageChecks.Run(root, args[2]); }
+    catch (Exception error) { Console.Error.WriteLine(error.Message); Environment.ExitCode = 1; }
+    return;
+}
+if (args.Length == 3 && args[1] == "postgresql-migrations" && args[2] is "fresh" or "upgrade")
+{
+    try { await PostgreSqlMigrationChecks.Run(root, args[2]); }
+    catch (Exception error) { Console.Error.WriteLine(error.Message); Environment.ExitCode = 1; }
+    return;
+}
 if(args.Length==2&&args[1]=="csharp-collections"){try{CSharpCollectionChecks.Run();}catch(Exception e){Console.Error.WriteLine(e);Environment.ExitCode=1;}return;}
 if(args.Length==2&&args[1]=="csharp-policy-acceptance"){try{await CSharpPolicyAcceptanceChecks.Run(root);}catch(Exception e){Console.Error.WriteLine(e);Environment.ExitCode=1;}return;}
 if(args.Length==2&&args[1]=="csharp-reset"){try{await CSharpResetChecks.Run(root);}catch(Exception e){Console.Error.WriteLine(e);Environment.ExitCode=1;}return;}

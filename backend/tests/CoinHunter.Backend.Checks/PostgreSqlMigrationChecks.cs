@@ -1,0 +1,128 @@
+using CoinHunter.Infrastructure.Storage;
+using Npgsql;
+
+internal static class PostgreSqlMigrationChecks
+{
+    public static async Task Run(string root, string scenario)
+    {
+        var connectionString = Environment.GetEnvironmentVariable("COINHUNTER_TEST_POSTGRESQL");
+        if (string.IsNullOrWhiteSpace(connectionString))
+            throw new InvalidOperationException("Set COINHUNTER_TEST_POSTGRESQL to an empty disposable database.");
+        var status = await PostgreSqlAccountStore.GetSchemaStatus(connectionString);
+        Require(status.CurrentVersion == 0 && status.TargetVersion >= 2, "An empty migration test database is required.");
+        var target = status.TargetVersion;
+        await using var database = NpgsqlDataSource.Create(connectionString);
+
+        if (scenario == "fresh")
+        {
+            var results = await Task.WhenAll(
+                PostgreSqlAccountStore.Migrate(connectionString), PostgreSqlAccountStore.Migrate(connectionString));
+            Require(results.All(result => result.IsCurrent), "Concurrent initialization did not reach the current version.");
+            var applied = await Scalar<string>(database, "SELECT json_agg(row_to_json(v) ORDER BY version)::text FROM coinhunter_operations.schema_version AS v");
+            Require(applied.Length > 0, "Fresh migration history is empty.");
+            Require(await Scalar<int>(database, "SELECT count(*)::int FROM coinhunter_operations.schema_version WHERE applied_at IS NOT NULL") == target,
+                "Fresh migrations were not all recorded.");
+            Require((await PostgreSqlAccountStore.Migrate(connectionString)).IsCurrent, "Migration rerun failed.");
+            Require(await Scalar<string>(database, "SELECT json_agg(row_to_json(v) ORDER BY version)::text FROM coinhunter_operations.schema_version AS v") == applied,
+                "Migration rerun changed applied history.");
+            Console.WriteLine($"PASS PostgreSQL schema v0 → v{target}, concurrent initialization and idempotent rerun.");
+            return;
+        }
+
+        await Execute(database, await File.ReadAllTextAsync(Path.Combine(root, "src/CoinHunter.Infrastructure/Storage/PostgreSql/001.sql")));
+        await Execute(database, """
+            INSERT INTO coinhunter_operations.users (id, payload) VALUES
+                ('fixture-user', '{"id":"fixture-user","email":"postgres-migration@company.test","role":"admin","active":true}');
+            INSERT INTO coinhunter_operations.identities (id, payload) VALUES
+                ('google:fixture-subject', '{"provider":"google","subject":"fixture-subject","userId":"fixture-user"}');
+            INSERT INTO coinhunter_operations.algorithms (id, payload) VALUES
+                ('fixture-algorithm', '{"ownerId":"fixture-user","sourceKey":"88888888-8888-4888-8888-888888888888","revision":4}');
+            INSERT INTO coinhunter_operations.matches (id, payload) VALUES
+                ('fixture-match', '{"request":{"map":{"settings":{"z":0,"a":1}}},"completed":true,"acknowledged":true}');
+            INSERT INTO coinhunter_operations.history (id, payload) VALUES
+                ('fixture-match', '{"ownerId":"fixture-user","matchId":"fixture-match","playedAt":"2026-01-01T00:00:00.0000000+00:00"}');
+            """);
+        const string records = """
+            SELECT json_build_object(
+                'users', (SELECT payload FROM coinhunter_operations.users WHERE id = 'fixture-user'),
+                'identities', (SELECT payload FROM coinhunter_operations.identities WHERE id = 'google:fixture-subject'),
+                'algorithms', (SELECT payload FROM coinhunter_operations.algorithms WHERE id = 'fixture-algorithm'),
+                'match_text', (SELECT payload::text FROM coinhunter_operations.matches WHERE id = 'fixture-match'),
+                'history', (SELECT payload FROM coinhunter_operations.history WHERE id = 'fixture-match')
+            )::text
+            """;
+        var before = await Scalar<string>(database, records);
+        Require((await PostgreSqlAccountStore.GetSchemaStatus(connectionString)) is { CurrentVersion: 1, LegacyBaseline: true },
+            "The original v1 layout was not recognized.");
+
+        foreach (var drift in new[]
+        {
+            (Remove: "ALTER TABLE coinhunter_operations.matches DROP CONSTRAINT matches_pkey",
+             Restore: "ALTER TABLE coinhunter_operations.matches ADD PRIMARY KEY (id)"),
+            (Remove: "ALTER TABLE coinhunter_operations.history DROP CONSTRAINT history_owner_id_fkey",
+             Restore: "ALTER TABLE coinhunter_operations.history ADD FOREIGN KEY (owner_id) REFERENCES coinhunter_operations.users (id)"),
+            (Remove: "DROP INDEX coinhunter_operations.matches_request",
+             Restore: "CREATE UNIQUE INDEX matches_request ON coinhunter_operations.matches ((payload->>'owner'), (payload->>'requestKey'))")
+        })
+        {
+            await Execute(database, drift.Remove);
+            await ExpectFault(() => PostgreSqlAccountStore.Migrate(connectionString), "operations_database_schema");
+            Require((await PostgreSqlAccountStore.GetSchemaStatus(connectionString)) is { CurrentVersion: 1, LegacyBaseline: true } &&
+                await Scalar<string>(database, records) == before, "A missing constraint changed v1 data or registered the baseline.");
+            await Execute(database, drift.Restore);
+        }
+
+        // The second index collides after the first index and baseline bookkeeping have executed.
+        await Execute(database, "CREATE INDEX history_owner_played_at ON coinhunter_operations.users (id)");
+        await ExpectFault(() => PostgreSqlAccountStore.Migrate(connectionString), "operations_database_migration_failed");
+        Require((await PostgreSqlAccountStore.GetSchemaStatus(connectionString)) is { CurrentVersion: 1, LegacyBaseline: true },
+            "Failed migration left a partial schema version.");
+        Require(await Scalar<bool>(database, "SELECT to_regclass('coinhunter_operations.algorithms_owner') IS NULL"), "Failed migration leaked an index.");
+        Require(await Scalar<string>(database, records) == before, "Failed migration changed operation records.");
+        await Execute(database, "DROP INDEX coinhunter_operations.history_owner_played_at");
+
+        Require((await PostgreSqlAccountStore.Migrate(connectionString)).IsCurrent, "Legacy v1 upgrade failed.");
+        Require(await Scalar<string>(database, records) == before, "Legacy v1 data or match request encoding changed.");
+        Require(await Scalar<bool>(database, "SELECT applied_at IS NULL FROM coinhunter_operations.schema_version WHERE version = 1"),
+            "Legacy registration fabricated an application timestamp.");
+        Require(await Scalar<bool>(database, "SELECT to_regclass('coinhunter_operations.history_owner_played_at') IS NOT NULL"),
+            "Upgrade did not add the history index.");
+
+        await Execute(database, "ALTER TABLE coinhunter_operations.matches DROP CONSTRAINT matches_pkey");
+        await ExpectFault(() => PostgreSqlAccountStore.GetSchemaStatus(connectionString), "operations_database_schema");
+        await Execute(database, "ALTER TABLE coinhunter_operations.matches ADD PRIMARY KEY (id)");
+        Require((await PostgreSqlAccountStore.GetSchemaStatus(connectionString)).IsCurrent,
+            "Restoring the required primary key did not restore schema status.");
+
+        await Execute(database, "UPDATE coinhunter_operations.schema_version SET checksum = repeat('0', 64) WHERE version = 1");
+        await ExpectFault(() => PostgreSqlAccountStore.GetSchemaStatus(connectionString), "operations_database_schema");
+        await ExpectFault(() => PostgreSqlAccountStore.Migrate(connectionString), "operations_database_schema");
+        Require(await Scalar<int>(database, "SELECT max(version) FROM coinhunter_operations.schema_version") == target,
+            "Checksum rejection changed the recorded versions.");
+        Console.WriteLine($"PASS PostgreSQL legacy v1 → v{target}, data preservation, transactional rollback, retry and checksum drift rejection.");
+    }
+
+    private static async Task Execute(NpgsqlDataSource database, string sql)
+    {
+        await using var command = database.CreateCommand(sql);
+        await command.ExecuteNonQueryAsync();
+    }
+
+    private static async Task<T> Scalar<T>(NpgsqlDataSource database, string sql)
+    {
+        await using var command = database.CreateCommand(sql);
+        return (T)(await command.ExecuteScalarAsync())!;
+    }
+
+    private static async Task ExpectFault(Func<Task> run, string code)
+    {
+        try { await run(); }
+        catch (ServiceFault fault) when (fault.Code == code) { return; }
+        throw new InvalidOperationException("Expected service fault " + code);
+    }
+
+    private static void Require(bool condition, string message)
+    {
+        if (!condition) throw new InvalidOperationException(message);
+    }
+}

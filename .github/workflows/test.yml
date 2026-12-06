@@ -62,3 +62,42 @@ jobs:
           sudo mkdir "$root"
           sudo sh -c 'printf "+memory +cpu +pids" > "$1/cgroup.subtree_control"' sh "$root"
           sudo env "PATH=$PATH" "DOTNET_ROOT=$DOTNET_ROOT" "Backend__Resources__CgroupRoot=$root" node integration/scripts/backend.js test
+  operations-storage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: coinhunter_ci
+          POSTGRES_PASSWORD: coinhunter-ci-only
+          POSTGRES_DB: operations_contract
+        ports:
+          - '55432:5432'
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U coinhunter_ci -d operations_contract"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.401'
+      - run: dotnet build backend/CoinHunter.sln
+      - name: File storage contract
+        run: dotnet run --project backend/tests/CoinHunter.Backend.Checks --no-build -- "$GITHUB_WORKSPACE/backend" operations-storage file
+      - name: PostgreSQL storage contract
+        env:
+          COINHUNTER_TEST_POSTGRESQL: Host=127.0.0.1;Port=55432;Database=operations_contract;Username=coinhunter_ci;Password=coinhunter-ci-only
+        run: dotnet run --project backend/tests/CoinHunter.Backend.Checks --no-build -- "$GITHUB_WORKSPACE/backend" operations-storage postgresql
+      - name: PostgreSQL initialization and upgrade
+        env:
+          POSTGRES_CONTAINER_ID: ${{ job.services.postgres.id }}
+        run: |
+          for scenario in fresh upgrade; do
+            fixture="operations_migration_${scenario}"
+            docker exec "$POSTGRES_CONTAINER_ID" psql -U coinhunter_ci -d postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE $fixture"
+            COINHUNTER_TEST_POSTGRESQL="Host=127.0.0.1;Port=55432;Database=$fixture;Username=coinhunter_ci;Password=coinhunter-ci-only" \
+              dotnet run --project backend/tests/CoinHunter.Backend.Checks --no-build -- "$GITHUB_WORKSPACE/backend" postgresql-migrations "$scenario"
+          done

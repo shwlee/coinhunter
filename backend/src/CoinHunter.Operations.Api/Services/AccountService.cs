@@ -5,7 +5,7 @@ namespace CoinHunter.Operations.Api.Services;
 
 public sealed class AccountService(IAccountStore store, ISourceStore sources)
 {
-    public Task<JsonObject?> User(string id) => store.Read(data => JsonData.Array(data, "users").OfType<JsonObject>().SingleOrDefault(user => user.Text("id") == id && user.Bool("active"))?.CloneObject(), "users");
+    public Task<JsonObject?> User(string id) => store.FindActiveUser(id);
     public Task<JsonArray> Users() => store.Read(data => new JsonArray(JsonData.Array(data, "users").OfType<JsonObject>().Select(user =>
     {
         var result = user.CloneObject();
@@ -51,63 +51,25 @@ public sealed class AccountService(IAccountStore store, ISourceStore sources)
         user["active"] = active; user["role"] = role;
         return Task.FromResult(user.CloneObject());
     }, "users");
-    public Task<JsonArray> Algorithms(string owner) => store.Read(data => new JsonArray(JsonData.Array(data, "algorithms").OfType<JsonObject>().Where(item => item.Text("ownerId") == owner).Select(item => (JsonNode)JsonData.Metadata(item)).ToArray()), "algorithms");
-    public Task<JsonObject> Algorithm(string owner, string id, bool history = false) => store.Read(data =>
+    public async Task<OperationsList> Algorithms(string owner, OperationsPage? page)
     {
-        var item = JsonData.Find(data, history ? "history" : "algorithms", id);
-        if (item.Text("ownerId") != owner) throw new ServiceFault(404, "알고리즘을 찾을 수 없습니다.");
-        return item.CloneObject();
-    }, history ? "history" : "algorithms");
-    public Task<JsonObject> Save(string owner, string? id, string name, int revision, Guid sourceKey, string? sourceHash = null, string? language = null) => store.Change(data =>
-    {
-        if (string.IsNullOrWhiteSpace(name) || name.Trim().Length > 80) throw new ServiceFault(400, "이름은 1~80자로 입력하세요.");
-        var now = DateTimeOffset.UtcNow.ToString("O"); JsonObject item;
-        if (id is not null)
-        {
-            item = JsonData.Find(data, "algorithms", id);
-            if (item.Text("ownerId") != owner) throw new ServiceFault(404, "알고리즘을 찾을 수 없습니다.");
-            if (item.Int("revision") != revision) throw new ServiceFault(409, "다른 창에서 저장했습니다. 다시 불러오거나 새 이름으로 저장하세요.");
-        }
-        else
-        {
-            item = new JsonObject { ["id"] = Guid.NewGuid().ToString(), ["ownerId"] = owner, ["language"] = language ?? "javascript", ["revision"] = 0, ["createdAt"] = now };
-            JsonData.Array(data, "algorithms").Add(item);
-        }
-        language ??= item.Text("language", "javascript");
-        if (language is not ("javascript" or "csharp")) throw new ServiceFault(400, "지원하지 않는 코드 저장 언어입니다.");
-        if (language == "csharp" && !CoinHunter.Contracts.CSharpArtifactKeys.Valid(sourceHash)) throw new ServiceFault(400, "C# 코드의 내용 해시가 필요합니다.");
-        item["language"] = language;
-        item["name"] = name.Trim(); item["sourceKey"] = sourceKey.ToString(); item["revision"] = item.Int("revision") + 1; item["updatedAt"] = now;
-        item["validation"] = new JsonObject { ["state"] = "unverified", ["message"] = "저장됨 · 코드 검사가 필요합니다." };
-        if (language == "csharp") item["validation"]!["executionAllowed"] = false;
-        item["sourceHash"] = sourceHash;
-        item.Remove("validationAttempt");
-        return Task.FromResult(JsonData.Metadata(item));
-    }, "algorithms");
-    public Task<JsonObject[]> ValidationTargets(string owner, string hash, string language = "javascript") => store.Read(data => JsonData.Array(data, "algorithms").OfType<JsonObject>()
-        .Where(item => item.Text("ownerId") == owner && item.Text("sourceHash") == hash && item.Text("language", "javascript") == language).Select(item => item.CloneObject()).ToArray(), "algorithms");
+        var list = await store.ListAlgorithms(owner, page);
+        return list with { Items = PublicItems(list.Items) };
+    }
+
+    public async Task<JsonObject> Algorithm(string owner, string id, bool history = false) =>
+        await store.FindAlgorithm(owner, id, history) ?? throw new ServiceFault(404, "알고리즘을 찾을 수 없습니다.");
+
+    public async Task<JsonObject> Save(string owner, string? id, string name, int revision, Guid sourceKey, string? sourceHash = null, string? language = null) =>
+        JsonData.Metadata(await store.SaveAlgorithm(new(owner, id, name, revision, sourceKey, sourceHash, language)));
+    public Task<JsonObject[]> ValidationTargets(string owner, string hash, string language = "javascript") =>
+        store.FindValidationTargets(owner, hash, language);
     public Task<bool> BeginValidation(string owner, string id, int revision, Guid sourceKey, JsonObject validation, string language, string? hash, Guid attempt)
         => ChangeValidation(owner, id, revision, sourceKey, validation, language, hash, attempt, true);
     public Task<bool> SetValidation(string owner, string id, int revision, Guid sourceKey, JsonObject validation, string? expectedLanguage = null, string? expectedHash = null, Guid? expectedAttempt = null)
         => ChangeValidation(owner, id, revision, sourceKey, validation, expectedLanguage, expectedHash, expectedAttempt, false);
-    private Task<bool> ChangeValidation(string owner, string id, int revision, Guid sourceKey, JsonObject validation, string? expectedLanguage, string? expectedHash, Guid? attempt, bool begin) => store.Change(data =>
-    {
-        var item = JsonData.Array(data, "algorithms").OfType<JsonObject>().SingleOrDefault(item => item.Text("id") == id && item.Text("ownerId") == owner);
-        var user = JsonData.Array(data, "users").OfType<JsonObject>().SingleOrDefault(item => item.Text("id") == owner && item.Bool("active"));
-        if (user is null || item is null || item.Int("revision") != revision || item.Text("sourceKey") != sourceKey.ToString()) return Task.FromResult(false);
-        if (expectedLanguage is not null && item.Text("language", "javascript") != expectedLanguage || expectedHash is not null && item.Text("sourceHash") != expectedHash) return Task.FromResult(false);
-        if (item.Text("language") == "csharp" && (expectedLanguage != "csharp" || expectedHash != item.Text("sourceHash"))) return Task.FromResult(false);
-        if (item.Text("language") == "csharp" && validation["sourceHash"] is not null && validation.Text("sourceHash") != expectedHash) return Task.FromResult(false);
-        if (begin)
-        {
-            if (attempt is null || attempt == Guid.Empty) throw new ArgumentException("Validation attempt required.");
-            item["validationAttempt"] = attempt.Value.ToString();
-        }
-        else if (item.Text("validationAttempt") != (attempt?.ToString() ?? "")) return Task.FromResult(false);
-        item["validation"] = validation.DeepClone();
-        // Trusted validation service derives executionAllowed after binding owner/hash/profile.
-        return Task.FromResult(true);
-    }, "users", "algorithms");
+    private Task<bool> ChangeValidation(string owner, string id, int revision, Guid sourceKey, JsonObject validation, string? expectedLanguage, string? expectedHash, Guid? attempt, bool begin) =>
+        store.SaveAlgorithmValidation(new(owner, id, revision, sourceKey, validation, expectedLanguage, expectedHash, attempt, begin));
     public Task<bool> RecoverValidations(string version, string? csharpVersion = null, bool csharpEnabled = false) => store.Change(data =>
     {
         foreach (var item in JsonData.Array(data, "algorithms").OfType<JsonObject>())
@@ -119,6 +81,24 @@ public sealed class AccountService(IAccountStore store, ISourceStore sources)
         }
         return Task.FromResult(true);
     }, "algorithms");
-    public Task<JsonArray> History(string owner) => store.Read(data => new JsonArray(JsonData.Array(data, "history").OfType<JsonObject>().Where(item => item.Text("ownerId") == owner).OrderByDescending(item => item.Text("playedAt")).Select(item => { var value = JsonData.Metadata(item); value.Remove("ownerId"); return (JsonNode)value; }).ToArray()), "history");
+    public async Task<JsonArray> History(string owner) => (await History(owner, null)).Items;
+
+    public async Task<HistoryList> History(string owner, HistoryPage? page)
+    {
+        var list = await store.ListHistory(owner, page);
+        return list with { Items = PublicItems(list.Items, removeOwner: true) };
+    }
+
+    private static JsonArray PublicItems(JsonArray rows, bool removeOwner = false)
+    {
+        var items = new JsonArray();
+        foreach (var item in rows.OfType<JsonObject>())
+        {
+            var value = JsonData.Metadata(item);
+            if (removeOwner) value.Remove("ownerId");
+            items.Add(value);
+        }
+        return items;
+    }
     public ISourceStore Sources => sources;
 }

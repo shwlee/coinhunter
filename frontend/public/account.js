@@ -12,6 +12,35 @@ export async function api(path, options = {}) {
     });
   return data;
 }
+
+export async function loadAccountList(path, key, { cursor = false } = {}) {
+  const items = new Map();
+  const seenCursors = new Set();
+  const query = new URLSearchParams({ limit: '100' });
+  let offset = 0;
+  while (true) {
+    if (!cursor) query.set('offset', String(offset));
+    const page = await api(`${path}?${query}`);
+    for (const item of page[key]) items.set(item.id, item);
+    if (cursor) {
+      if (page.nextCursor == null) return [...items.values()];
+      if (
+        typeof page.nextCursor !== 'string' ||
+        !page.nextCursor ||
+        seenCursors.has(page.nextCursor)
+      )
+        throw new Error('목록의 다음 페이지를 불러올 수 없습니다.');
+      seenCursors.add(page.nextCursor);
+      query.set('cursor', page.nextCursor);
+    } else {
+      if (page.nextOffset == null) return [...items.values()];
+      if (!Number.isSafeInteger(page.nextOffset) || page.nextOffset <= offset)
+        throw new Error('목록의 다음 페이지를 불러올 수 없습니다.');
+      offset = page.nextOffset;
+    }
+  }
+}
+
 export async function accountBar(onChange = () => {}) {
   const host = document.getElementById('account-bar');
   const session = await api('/api/session');

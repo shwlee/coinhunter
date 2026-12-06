@@ -16,6 +16,8 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
     private readonly SemaphoreSlim applying = new(1);
     private FileSourceStore Exchange => new(storage.ExchangeRoot);
     private static string Owner(ExecutionScope scope) => scope.Kind + ":" + scope.SubjectId;
+    internal static Guid HistorySourceKey(string id) =>
+        new(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes("coinhunter-match-history:" + id)).AsSpan(0, 16));
     public async Task<string> Create(ExecutionScope scope, JsonObject input, SourceReference? upload, string? idempotencyKey, bool waitForStart = false)
     {
         await creation.WaitAsync();
@@ -66,7 +68,7 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
             if (idempotencyKey is not null && (!Guid.TryParseExact(idempotencyKey, "D", out requestKey) || requestKey == Guid.Empty)) throw new ServiceFault(400, "Idempotency-Key는 UUID 형식이어야 합니다.");
             var fingerprintInput = input.CloneObject(); fingerprintInput.Remove("source");
             var fingerprint = Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(Canonical(fingerprintInput)!.ToJsonString() + string.Join(',', sources.Select(source => source.Sha256)) + (languages.Any(value => value != "javascript") ? "/languages:" + string.Join(',', languages) : ""))));
-            var existing = await store.Read(data => JsonData.Array(data, "matches").OfType<JsonObject>().SingleOrDefault(item => item.Text("owner") == owner && item.Text("requestKey") == requestKey.ToString())?.CloneObject(), "matches");
+            var existing = await store.FindMatchRequest(owner, requestKey);
             if (existing is not null)
             {
                 if (existing.Text("fingerprint") != fingerprint || existing.Bool("waitForStart") != waitForStart) throw new ServiceFault(409, "요청 ID의 내용이 이전과 다릅니다.");
@@ -78,8 +80,8 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
                 }
                 return existing.Text("id");
             }
-            var active = await store.Read(data => JsonData.Array(data, "matches").OfType<JsonObject>().Any(item => item.Text("owner") == owner && !item.Bool("completed")), "matches");
-            if (active) throw new ServiceFault(409, "진행 중인 게임을 먼저 종료하세요.");
+            if ((await store.ActiveMatchIds(owner)).Length > 0)
+                throw new ServiceFault(409, "진행 중인 게임을 먼저 종료하세요.");
             // Revalidate immutable snapshots at server admission, including history opponents.
             // Client-supplied flags, old stored statuses and a successful save are not execution permission.
             for (int i = 0; i < (mode == "duel" ? 2 : 1); i++) await validation.RequirePassed(scope, sources[i], languages[i]);
@@ -173,7 +175,7 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
     };
     public async Task<JsonObject> Owned(string id, ExecutionScope scope)
     {
-        var item = await store.Read(data => JsonData.Array(data, "matches").OfType<JsonObject>().SingleOrDefault(item => item.Text("id") == id && item.Text("owner") == Owner(scope))?.CloneObject(), "matches");
+        var item = await store.FindMatch(id, Owner(scope));
         return item ?? throw new ServiceFault(404, "게임을 찾을 수 없습니다.");
     }
     public async Task<JsonObject> View(string id, ExecutionScope scope, int? afterSequence = null, CancellationToken token = default)
@@ -184,7 +186,7 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
         if (view["result"] is JsonObject)
         {
             await Apply(item, view);
-            var finalSnapshot = await store.Read(data => JsonData.Find(data, "matches", id)["finalSnapshot"]?.CloneObject(), "matches");
+            var finalSnapshot = (await Owned(id, scope))["finalSnapshot"]?.CloneObject();
             if (finalSnapshot is not null) return finalSnapshot;
         }
         return view["snapshot"]?.CloneObject() ?? throw new ServiceFault(409, "게임을 준비 중입니다.");
@@ -192,7 +194,7 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
     public async Task Stop(string id, ExecutionScope scope, string reason = "user-stopped")
     {
         var item = await Owned(id, scope);
-        await store.Change(data => { JsonData.Find(data, "matches", id)["stopReason"] = reason; return Task.FromResult(true); }, "matches");
+        await store.SetMatchStopReason(id, reason);
         if (!item.Bool("completed"))
         {
             var request = item["request"]!.Deserialize<ExecutionRequest>(Protocol.JsonOptions)!;
@@ -203,7 +205,7 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
     public async Task StopOwner(string userId)
     {
         var scope = new ExecutionScope { Kind = "user", SubjectId = Guid.Parse(userId) };
-        var ids = await store.Read(data => JsonData.Array(data, "matches").OfType<JsonObject>().Where(item => item.Text("owner") == Owner(scope) && !item.Bool("completed")).Select(item => item.Text("id")).ToArray(), "matches");
+        var ids = await store.ActiveMatchIds(Owner(scope));
         foreach (var id in ids) await Stop(id, scope, "account-ended");
     }
     private async Task Apply(JsonObject item, JsonObject view)
@@ -214,7 +216,7 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
         await applying.WaitAsync();
         try
         {
-            item = await store.Read(data => JsonData.Find(data, "matches", item.Text("id")).CloneObject(), "matches");
+            item = await store.FindMatch(item.Text("id")) ?? throw new ServiceFault(404, "게임을 찾을 수 없습니다.");
             var id = item.Text("id"); var hash = Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(result.ToJsonString())));
             var snapshot = (result["snapshot"] as JsonObject ?? view["snapshot"] as JsonObject)?.CloneObject();
             var reason = snapshot?["game"]?.Text("reason") ?? "";
@@ -224,27 +226,28 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
                 game["status"] = "finished"; game["reason"] = reason; snapshot["sequence"] = snapshot.Int("sequence") + 1;
             }
             var scope = item["scope"]!.Deserialize<ExecutionScope>(Protocol.JsonOptions)!;
-            // Copy once before the metadata transaction. Losing this race leaves an offline-GC orphan, never a broken reference.
-            Guid? historySource = null;
-            if (!item.Bool("applied") && (!item.Bool("waitForStart") || item.Bool("startRequested")) && scope.Kind == "user" && !new[] { "prepare-expired", "server-shutdown", "account-ended", "runtime-failure", "execution-host-restarted", "recording-failure", "resource-memory-limit", "resource-cleanup-unconfirmed" }.Contains(reason) && snapshot?["game"]?["players"]?[0] is JsonObject)
+            // Reuse the immutable snapshot even when a previous metadata commit failed or its response was lost.
+            JsonObject? history = null;
+            if (!item.Bool("applied") && (!item.Bool("waitForStart") || item.Bool("startRequested")) && scope.Kind == "user" && !new[] { "prepare-expired", "server-shutdown", "account-ended", "runtime-failure", "execution-host-restarted", "recording-failure", "resource-memory-limit", "resource-cleanup-unconfirmed" }.Contains(reason) && snapshot?["game"]?["players"]?[0] is JsonObject player)
             {
                 var request = item["request"]!.Deserialize<ExecutionRequest>(Protocol.JsonOptions)!;
                 var primary = request.Participants[0];
-                historySource = (await Exchange.Copy(primary.Source.SourceKey, accounts.Sources, primary.Language)).SourceKey;
-            }
-            await store.Change(data =>
-            {
-                var current = JsonData.Find(data, "matches", id);
-                if (current.Bool("applied")) { if (current.Text("resultHash") != hash) throw new ServiceFault(409, "상충하는 최종 결과입니다."); return Task.FromResult(true); }
-                if (historySource is Guid key)
+                var owner = scope.SubjectId.ToString();
+                var historySource = await accounts.Sources.EnsureSnapshot(HistorySourceKey(id), primary.Source,
+                    () => Exchange.Open(primary.Source.SourceKey, primary.Language), primary.Language,
+                    async () => await store.FindMatch(id, Owner(scope)) is { } pending &&
+                        !pending.Bool("applied") && !pending.Bool("completed") &&
+                        await store.FindAlgorithm(owner, id, history: true) is null);
+                history = new JsonObject
                 {
-                    var player = snapshot!["game"]!["players"]![0]!;
-                    var primary = item["request"]!["participants"]![0]!;
-                    JsonData.Array(data, "history").Add(new JsonObject { ["id"] = id, ["matchId"] = id, ["ownerId"] = scope.SubjectId.ToString(), ["playedAt"] = DateTimeOffset.UtcNow.ToString("O"), ["mapId"] = item["request"]!["map"]!.Text("id"), ["mapName"] = item.Text("mapName"), ["algorithmName"] = player.Text("name"), ["characterId"] = player.Text("characterId"), ["score"] = player.Int("score"), ["reason"] = reason, ["mode"] = item["request"]!["options"]!.Text("mode"), ["sourceKey"] = key.ToString(), ["language"] = primary.Text("language", "javascript"), ["sourceHash"] = primary["source"]!.Text("sha256") });
-                }
-                current["resultHash"] = hash; current["resultFinalized"] = true; current["completed"] = true; current["applied"] = true; current["finalSnapshot"] = snapshot?.DeepClone(); current["recording"] = result["recording"]?.DeepClone();
-                return Task.FromResult(true);
-            }, "matches", "history");
+                    ["id"] = id, ["matchId"] = id, ["ownerId"] = owner, ["playedAt"] = DateTimeOffset.UtcNow.ToString("O"),
+                    ["mapId"] = request.Map.Id, ["mapName"] = item.Text("mapName"), ["algorithmName"] = player.Text("name"),
+                    ["characterId"] = player.Text("characterId"), ["score"] = player.Int("score"), ["reason"] = reason,
+                    ["mode"] = request.Options.Mode, ["sourceKey"] = historySource.SourceKey.ToString(), ["language"] = primary.Language,
+                    ["sourceHash"] = primary.Source.Sha256
+                };
+            }
+            await store.FinalizeMatch(new(id, hash, snapshot, result["recording"], history));
             await Acknowledge(id);
         }
         finally { applying.Release(); }
@@ -252,7 +255,7 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
     private async Task Acknowledge(string id)
     {
         await execution.Call(HttpMethod.Post, $"/internal/v1/results/{id}/ack", new ResultAcknowledgement(Guid.Parse(id), 1));
-        await store.Change(data => { JsonData.Find(data, "matches", id)["acknowledged"] = true; return Task.FromResult(true); }, "matches");
+        await store.MarkMatchAcknowledged(id);
     }
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {

@@ -18,20 +18,35 @@ Windows 개발 환경의 테스트 DB 주소는 `127.0.0.1:5433`이고 데이터
    }
    ```
 
-2. 저장소 루트에서 서비스를 빌드하고 연결할 DB의 스키마를 초기화한다. 초기화에 사용하는 DB 계정에는 스키마를 생성할 권한이 필요하다. 같은 버전의 초기화 명령을 다시 실행할 수 있다.
+2. 저장소 루트에서 서비스를 빌드하고 연결할 DB에 스키마를 적용한다. 적용에 사용하는 DB 계정에는 스키마를 만들고 변경할 권한이 필요하다.
 
    ```powershell
    npm run build
-   npm --prefix backend run maintenance -- initialize-postgres
+   npm --prefix backend run maintenance -- postgres-status
+   npm --prefix backend run maintenance -- migrate-postgres
    ```
 
 3. `backend/.env`에 `Backend__OperationsStore=postgresql`을 추가하고 루트에서 `npm start`를 실행한다. `npm start`의 FE·BE는 각각 `frontend/.env`, `backend/.env`를 읽는다. PowerShell에서 `$env:Backend__OperationsStore = 'postgresql'`로 지정한 값은 같은 이름의 파일 설정보다 우선한다.
 
 `Backend__OperationsStore=file` 또는 설정이 비어 있으면 파일 모드로 시작한다. 빈 DB로 전환한 뒤에는 기존 파일 모드에서 작성한 알고리즘과 경기 이력을 별도 이전해야 한다.
 
+## 기존 PostgreSQL DB 업그레이드
+
+- `postgres-status`는 현재 버전과 빌드가 요구하는 버전을 표시한다. 스키마가 비어 있으면 `v0`, 적용을 마쳤으면 `current`가 표시된다.
+- 운영 API를 종료한 상태에서 새 빌드의 `migrate-postgres`를 실행한다. 빈 DB는 모든 버전을 순서대로 적용한다. 기존 DB는 열 형식과 필수 기본 키·외래 키·유일 인덱스를 확인한 뒤 새 버전을 적용한다. 기존 v1은 검증을 통과하면 적용 이력을 등록한다. `initialize-postgres`도 같은 명령으로 동작한다.
+- 스키마 변경과 버전 기록은 같은 트랜잭션에서 처리한다. SQL 적용에 실패하면 이번 호출에서 실행한 변경이 롤백된다. 연결이 끊겨 적용 결과가 불확실하면 `postgres-status`로 확인한 뒤 다시 실행한다.
+- 적용된 버전은 SQL 체크섬과 함께 기록한다. 새 스키마 변경은 `backend/src/CoinHunter.Infrastructure/Storage/PostgreSql/`에 다음 번호의 SQL 파일로 추가한다. v2는 알고리즘 소유자와 경기 이력 조회 인덱스를 추가하며, v3는 경기 이력 인덱스를 커서 조회 순서에 맞춘다.
+
+빌드 후 스키마 전용 회귀 검사를 실행하려면 각 검사마다 별도의 빈 DB를 준비하고 연결 문자열을 `COINHUNTER_TEST_POSTGRESQL`에 설정한다. 저장소 루트에서 아래 명령의 마지막 인자를 `fresh` 또는 `upgrade`로 지정한다.
+
+```powershell
+$testBackendRoot = (Resolve-Path backend).Path
+dotnet run --project backend/tests/CoinHunter.Backend.Checks --no-build -- $testBackendRoot postgresql-migrations fresh
+```
+
 ## 연결과 저장 확인
 
-1. `http://127.0.0.1:3101/health/ready`에서 `dependencies.operations-postgresql`이 `ready`인지 확인한다. 이 항목 없이 실행 서비스만 표시되면 `backend/.env`의 저장 모드와 서버 재시작 여부를 확인한다. PostgreSQL 모드에서 접속 또는 스키마 확인에 실패하면 운영 API가 종료된다.
+1. `http://127.0.0.1:3101/health/ready`에서 `dependencies.operations-postgresql`이 `ready`인지 확인한다. 이 항목 없이 실행 서비스만 표시되면 `backend/.env`의 저장 모드와 서버 재시작 여부를 확인한다. PostgreSQL 모드에서는 시작과 준비 상태 확인 시 스키마 이력과 필수 테이블·열·제약을 함께 확인한다. 시작 전에 문제가 발견되면 운영 API가 종료되고, 실행 중 발견되면 준비 상태가 `503`으로 응답한다.
 2. 게임에 로그인하고 알고리즘 하나를 저장한다. pgAdmin에서 `coinhunter_test → Schemas → coinhunter_operations → Tables`를 연다.
 3. 아래 쿼리로 접속 대상과 저장 결과를 확인한다. 로그인 상태로 경기를 완료한 뒤 새 경기 이력도 확인할 수 있다.
 
@@ -48,10 +63,34 @@ PostgreSQL 모드의 알고리즘 원문은 `Backend:DataRoot` 아래 `accounts/
 
 알고리즘 원문과 재대결용 코드 사본은 JavaScript를 `<GUID>.js`, C#을 `<GUID>.cs`로 저장한다. 기존 `.js` 이름으로 저장된 C# 파일도 언어 메타데이터를 기준으로 읽을 수 있다.
 
+경기 결과 저장을 다시 시도할 때는 같은 경기의 코드 사본을 재사용한다. 사본의 해시와 크기가 실제 실행 요청의 원문 정보와 일치할 때 경기 이력에서 참조한다. 이력이 아직 확정되지 않은 경기의 사본이 손상되면 실행 교환 저장소의 원본 해시와 크기를 확인한 뒤 사본을 교체한다. 오프라인 정리 명령은 결과 반영을 기다리는 경기의 사본을 보존한다.
+
+## 응용 기능에서 운영 데이터 조회
+
+운영 API는 계정 단건 조회, 알고리즘 조회·저장·검사 결과 반영, 경기 단건 조회와 결과 확정에 업무별 C# 메서드를 사용한다. PostgreSQL 어댑터는 해당 행만 조회하고, 경기 결과와 이력을 같은 트랜잭션에서 확정한다. 파일 모드도 동일한 저장 계약을 사용한다.
+
+`GET /api/algorithms`와 `GET /api/history`는 요청자의 데이터만 반환한다. 페이지당 최대 100개이며, 파라미터를 생략하면 전체 목록을 반환한다.
+
+- 알고리즘 목록은 `?limit=50&offset=0`으로 시작하고, 응답의 `nextOffset`을 다음 요청에 사용한다.
+- 경기 이력은 `?limit=50`으로 시작하고, 응답의 `nextCursor`를 다음 요청의 `cursor`로 보낸다. 경기 시각과 ID를 기준으로 읽으므로 페이지를 이동하는 사이 추가된 최신 이력은 목록을 갱신하면 표시된다.
+
+마지막 페이지의 `nextOffset` 또는 `nextCursor`는 `null`이다. 작업실과 게임의 선택 목록은 페이지를 이어서 읽는다.
+
+## 저장 계약 검증
+
+같은 저장 계약 검사를 파일 모드와 PostgreSQL 모드에서 실행한다. 동시 덮어쓰기와 검사 결과의 버전 일치, 사용자별 접근 제한, 중복 경기 결과 반영, 경기 ID·소유자가 다른 이력의 저장 거부, 같은 시각의 경기 이력 페이지 순서를 검사한다. HTTP 통합 검사에서는 두 저장 요청의 응답과 원문 파일이 일치하고, 다른 사용자가 원문을 읽거나 덮어쓸 수 없는지도 확인한다.
+
+```powershell
+$testBackendRoot = (Resolve-Path backend).Path
+dotnet run --project backend/tests/CoinHunter.Backend.Checks --no-build -- $testBackendRoot operations-storage file
+```
+
+PostgreSQL을 검증할 때는 빌드 후 `COINHUNTER_TEST_POSTGRESQL`에 별도의 빈 DB 연결 문자열을 설정하고 위 명령의 마지막 인자를 `postgresql`로 지정한다. GitHub Actions의 [Verify 워크플로](../.github/workflows/test.yml)는 푸시와 PR에서 양쪽 저장 계약과 PostgreSQL 신규 초기화·v1 업그레이드를 임시 PostgreSQL 18 서비스로 검증한다.
+
 ## 사내 배포 설정
 
 - 운영 API 프로세스에 `Backend__OperationsStore=postgresql`과 `ConnectionStrings__Operations`를 주입한다. 연결 문자열에는 운영 DB 주소·이름·계정·TLS 설정을 사용한다. 로컬 `appsettings.dev.json`은 Development 환경 전용이다.
 - 배포 시 Azure Key Vault 연동으로 같은 구성 키 `ConnectionStrings:Operations`에 값을 공급하도록 계획하고 있다. 현재 구현은 운영 API 프로세스에 전달된 환경 변수로 연결할 수 있다.
-- 스키마를 먼저 초기화한 뒤 운영 API를 실행하고 준비 상태를 확인한다. 코드 원문과 경기 코드 사본을 재시작 후에도 읽을 수 있도록 운영 데이터 경로에 영구 볼륨을 연결한다. 백업·복원 시 DB와 원문 파일 볼륨의 시점을 함께 관리한다.
+- `migrate-postgres`를 실행한 뒤 운영 API를 시작하고 준비 상태를 확인한다. 코드 원문과 경기 코드 사본을 재시작 후에도 읽을 수 있도록 운영 데이터 경로에 영구 볼륨을 연결한다. 백업·복원 시 DB와 원문 파일 볼륨의 시점을 함께 관리한다.
 
 배포 네트워크, 데이터 이전, 맵 저장 전환은 [운영 DB와 로그 저장 계획](game-operations-database-plan.md)에서 확인할 수 있다.

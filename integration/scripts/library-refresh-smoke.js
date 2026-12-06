@@ -48,9 +48,11 @@ try {
     select.value = id;
   }, first.id);
   const queue = [];
-  await page.route('**/api/algorithms', async (route) => {
+  await page.route(/\/api\/algorithms(?:\?.*)?$/, async (route) => {
     const gate = queue.shift();
     assert.ok(gate, 'Every library request has a controlled response');
+    if (gate.offset !== undefined)
+      assert.equal(new URL(route.request().url()).searchParams.get('offset'), gate.offset);
     gate.entered.resolve();
     await gate.release.promise;
     await route.fulfill({
@@ -59,7 +61,7 @@ try {
       body: JSON.stringify(gate.body),
     });
   });
-  async function startRefresh(key, algorithms, status = 200) {
+  async function startRefresh(key, algorithms, status = 200, nextPage = null) {
     const gate = {
       entered: deferred(),
       release: deferred(),
@@ -68,6 +70,18 @@ try {
     };
     gates.push(gate);
     queue.push(gate);
+    if (nextPage) {
+      gate.body.nextOffset = 100;
+      const followUp = {
+        entered: deferred(),
+        release: deferred(),
+        status: 200,
+        offset: '100',
+        body: { algorithms: nextPage, nextOffset: null },
+      };
+      followUp.release.resolve();
+      queue.push(followUp);
+    }
     await page.evaluate((key) => {
       const dialog = document.querySelector('#load-panel');
       if (dialog.open) dialog.close();
@@ -80,7 +94,7 @@ try {
     };
   }
 
-  const finish = await startRefresh('selectionRefresh', [first, second]);
+  const finish = await startRefresh('selectionRefresh', [first], 200, [second]);
   await page.locator('#library').selectOption(second.id);
   await finish();
   assert.equal(await page.locator('#library').inputValue(), second.id);
@@ -93,7 +107,10 @@ try {
   await latest();
   await old();
   assert.equal(await page.locator('#library').inputValue(), second.id);
-  assert.equal(await page.locator(`#library option[value="${second.id}"]`).textContent(), 'latest');
+  assert.equal(
+    await page.locator(`#library option[value="${second.id}"]`).textContent(),
+    'latest · JavaScript',
+  );
 
   const staleFailure = await startRefresh('staleFailure', [], 503);
   const successful = await startRefresh('successfulRefresh', [first, second]);

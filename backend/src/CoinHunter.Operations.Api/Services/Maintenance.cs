@@ -7,11 +7,17 @@ public static class Maintenance
 {
     public static async Task Run(string[] args, StorageSettings settings, IConfiguration configuration)
     {
-        if (args.Length == 0) throw new InvalidOperationException("Use maintenance initialize-postgres, bootstrap <email> [mock|google], grant <user-id>, inspect, reconcile [--apply]. Stop Operations first.");
-        if (args is ["initialize-postgres"])
+        if (args.Length == 0) throw new InvalidOperationException("Use maintenance postgres-status, migrate-postgres, bootstrap <email> [mock|google], grant <user-id>, inspect, reconcile [--apply].");
+        if (args is ["postgres-status"])
         {
-            await PostgreSqlAccountStore.Initialize(OperationsStorage.ConnectionString(configuration));
-            Console.WriteLine("Operations PostgreSQL schema initialized.");
+            var status = await PostgreSqlAccountStore.GetSchemaStatus(OperationsStorage.ConnectionString(configuration));
+            Console.WriteLine($"PostgreSQL schema: v{status.CurrentVersion} of v{status.TargetVersion} ({(status.IsCurrent ? "current" : "migration pending")}).");
+            return;
+        }
+        if (args is ["migrate-postgres"] or ["initialize-postgres"])
+        {
+            var status = await PostgreSqlAccountStore.Migrate(OperationsStorage.ConnectionString(configuration));
+            Console.WriteLine($"Operations PostgreSQL schema v{status.CurrentVersion} is current.");
             return;
         }
         if (args[0] == "migrate")
@@ -54,13 +60,24 @@ public static class Maintenance
         }
         if (args[0] is "inspect" or "reconcile")
         {
-            var referenced = await store.Read(data => JsonData.Array(data, "algorithms").Concat(JsonData.Array(data, "history")).OfType<JsonObject>()
-                .Select(item => sources.ResolvePath(Guid.Parse(item.Text("sourceKey")), item.Text("language", "javascript")))
-                .ToHashSet(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal), "algorithms", "history");
+            var referenced = await store.Read(data =>
+            {
+                var paths = JsonData.Array(data, "algorithms").Concat(JsonData.Array(data, "history")).OfType<JsonObject>()
+                    .Select(item => sources.ResolvePath(Guid.Parse(item.Text("sourceKey")), item.Text("language", "javascript")))
+                    .ToHashSet(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+                foreach (var match in JsonData.Array(data, "matches").OfType<JsonObject>().Where(item => !item.Bool("applied") && !item.Bool("completed")))
+                {
+                    var primary = (match["request"]?["participants"] as JsonArray)?.FirstOrDefault();
+                    var staged = sources.PathFor(MatchService.HistorySourceKey(match.Text("id")), primary.Text("language", "javascript"));
+                    if (File.Exists(staged)) paths.Add(staged);
+                }
+                return paths;
+            }, "algorithms", "history", "matches");
             var missing = referenced.Where(path => !File.Exists(path)).ToArray();
             var orphans = Directory.Exists(sources.Root)
                 ? Directory.EnumerateFiles(sources.Root)
-                    .Where(path => Path.GetExtension(path).ToLowerInvariant() is ".js" or ".cs"
+                    .Where(path => IsHistoryTemporary(path) ||
+                        Path.GetExtension(path).ToLowerInvariant() is ".js" or ".cs"
                         && Guid.TryParseExact(Path.GetFileNameWithoutExtension(path), "D", out _) && !referenced.Contains(path)).ToArray()
                 : [];
             Console.WriteLine($"Referenced sources: {referenced.Count}; missing: {missing.Length}; unreferenced: {orphans.Length}.");
@@ -70,5 +87,19 @@ public static class Maintenance
             return;
         }
         throw new ArgumentException("Unknown maintenance command or arguments.");
+    }
+
+    private static bool IsHistoryTemporary(string path)
+    {
+        const string prefix = ".history-";
+        const string suffix = ".tmp";
+        const int keyLength = 36;
+        const int nonceLength = 32;
+        var name = Path.GetFileName(path);
+        var separator = prefix.Length + keyLength;
+        return name.Length == separator + 1 + nonceLength + suffix.Length
+            && name.StartsWith(prefix, StringComparison.Ordinal) && name.EndsWith(suffix, StringComparison.Ordinal)
+            && name[separator] == '-' && Guid.TryParseExact(name.AsSpan(prefix.Length, keyLength), "D", out _)
+            && Guid.TryParseExact(name.AsSpan(separator + 1, nonceLength), "N", out _);
     }
 }

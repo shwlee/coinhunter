@@ -7,7 +7,7 @@ import {
 import { rivalCharacterFor } from './shared/characters.js';
 import { loadCharacters, drawCharacter, drawDirectionalCharacter } from './character-renderer.js';
 import { renderPodium } from './podium.js';
-import { api, accountBar } from './account.js';
+import { api, accountBar, loadAccountList } from './account.js';
 import { renderResultAnalysis } from './result-analysis.js';
 import { renderLeaderboard } from './leaderboard.js';
 import { loadCoins, drawCoin, drawCoinPickup, drawCoinSample } from './coin-renderer.js';
@@ -871,8 +871,12 @@ try {
     duelOption.hidden = false;
     duelOption.disabled = false;
     $('saved-algorithms').hidden = false;
+    let historyRequest = 0;
     const updateHistory = async () => {
-      history = (await api('/api/history')).history;
+      const request = ++historyRequest;
+      const entries = await loadAccountList('/api/history', 'history', { cursor: true });
+      if (request !== historyRequest) return;
+      history = entries;
       const selected = historyId;
       $('history-select').replaceChildren(new Option('경기 기록을 선택하세요', ''));
       for (const entry of history) {
@@ -906,10 +910,10 @@ try {
       updateHistory().catch((error) => setError(error.message)),
     );
     const updateLibrary = async () => {
-      const data = await api('/api/algorithms');
+      const algorithms = await loadAccountList('/api/algorithms', 'algorithms');
       for (const id of ['saved-current']) {
         $(id).replaceChildren(new Option('현재 코드 불러오기', ''));
-        for (const item of data.algorithms) {
+        for (const item of algorithms) {
           const option = new Option(
             `${item.name} · ${algorithmLanguage(item.language).name}`,
             item.id,

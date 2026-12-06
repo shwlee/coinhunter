@@ -16,8 +16,61 @@ public interface IAccountStore
     Task<T> Change<T>(Func<JsonObject, Task<T>> change);
     Task<T> Read<T>(Func<JsonObject, T> read, params string[] collections) => Read(read);
     Task<T> Change<T>(Func<JsonObject, Task<T>> change, params string[] collections) => Change(change);
-    Task<JsonObject[]> PendingMatches() => Read(data => JsonData.Array(data, "matches").OfType<JsonObject>()
+
+    Task<JsonObject?> FindActiveUser(string id) => Read(data => OperationsRecords.Find(data, "users", id, user => user.Bool("active")), "users");
+    Task<JsonObject?> FindAlgorithm(string owner, string id, bool history = false)
+    {
+        var collection = history ? "history" : "algorithms";
+        return Read(data => OperationsRecords.Find(data, collection, id, item => item.Text("ownerId") == owner), collection);
+    }
+    Task<OperationsList> ListAlgorithms(string owner, OperationsPage? page = null) => Read(data =>
+        OperationsRecords.Page(OperationsRecords.Rows(data, "algorithms").Where(item => item.Text("ownerId") == owner), page), "algorithms");
+    Task<HistoryList> ListHistory(string owner, HistoryPage? page = null) => Read(data =>
+        OperationsRecords.HistoryPage(OperationsRecords.Rows(data, "history").Where(item => item.Text("ownerId") == owner), page), "history");
+    Task<JsonObject> SaveAlgorithm(AlgorithmWrite write) => Change(data =>
+    {
+        if (!OperationsRecords.Rows(data, "users").Any(user => user.Text("id") == write.Owner && user.Bool("active")))
+            throw new ServiceFault(403, "이용이 중지된 계정입니다.");
+        var current = write.Id is null ? null : OperationsRecords.Rows(data, "algorithms").SingleOrDefault(item => item.Text("id") == write.Id);
+        var updated = OperationsRecords.ApplyAlgorithmWrite(current, write);
+        if (current is null) JsonData.Array(data, "algorithms").Add(updated);
+        return Task.FromResult(updated.CloneObject());
+    }, "users", "algorithms");
+    Task<JsonObject[]> FindValidationTargets(string owner, string sourceHash, string language) => Read(data => OperationsRecords.Rows(data, "algorithms")
+        .Where(item => item.Text("ownerId") == owner && item.Text("sourceHash") == sourceHash && item.Text("language", "javascript") == language)
+        .Select(item => item.CloneObject()).ToArray(), "algorithms");
+    Task<bool> SaveAlgorithmValidation(AlgorithmValidationWrite write) => Change(data =>
+    {
+        var active = OperationsRecords.Rows(data, "users").Any(user => user.Text("id") == write.Owner && user.Bool("active"));
+        var item = OperationsRecords.Rows(data, "algorithms").SingleOrDefault(row => row.Text("id") == write.Id && row.Text("ownerId") == write.Owner);
+        return Task.FromResult(active && OperationsRecords.ApplyValidationWrite(item, write));
+    }, "users", "algorithms");
+
+    Task<JsonObject?> FindMatch(string id, string? owner = null) => Read(data =>
+        OperationsRecords.Find(data, "matches", id, item => owner is null || item.Text("owner") == owner), "matches");
+    Task<JsonObject?> FindMatchRequest(string owner, Guid requestKey) => Read(data => OperationsRecords.Rows(data, "matches")
+        .SingleOrDefault(item => item.Text("owner") == owner && item.Text("requestKey") == requestKey.ToString())?.CloneObject(), "matches");
+    Task<string[]> ActiveMatchIds(string owner) => Read(data => OperationsRecords.Rows(data, "matches")
+        .Where(item => item.Text("owner") == owner && !item.Bool("completed")).Select(item => item.Text("id")).ToArray(), "matches");
+    Task<JsonObject[]> PendingMatches() => Read(data => OperationsRecords.Rows(data, "matches")
         .Where(item => !item.Bool("completed") || !item.Bool("acknowledged")).Select(item => item.CloneObject()).ToArray(), "matches");
+    Task FinalizeMatch(MatchCompletion completion) => Change(data =>
+    {
+        var match = JsonData.Find(data, "matches", completion.Id);
+        if (OperationsRecords.ApplyMatchCompletion(match, completion) && completion.History is not null)
+            JsonData.Array(data, "history").Add(completion.History.DeepClone());
+        return Task.FromResult(true);
+    }, "matches", "history");
+    Task MarkMatchAcknowledged(string id) => Change(data =>
+    {
+        JsonData.Find(data, "matches", id)["acknowledged"] = true;
+        return Task.FromResult(true);
+    }, "matches");
+    Task SetMatchStopReason(string id, string reason) => Change(data =>
+    {
+        JsonData.Find(data, "matches", id)["stopReason"] = reason;
+        return Task.FromResult(true);
+    }, "matches");
 }
 
 public interface ISourceStore
@@ -26,6 +79,9 @@ public interface ISourceStore
     FileStream Open(Guid key, string language = "javascript");
     Task<SourceReference> Describe(Guid key, string language = "javascript");
     Task<SourceReference> Copy(Guid key, ISourceStore destination, string language = "javascript");
+    // A caller that permits repair must serialize publication and confirm there is no committed reference.
+    Task<SourceReference> EnsureSnapshot(Guid key, SourceReference expected, Func<Stream> openSource, string language,
+        Func<Task<bool>>? canReplaceCorruptSnapshot = null);
     Task Delete(Guid key, string language = "javascript");
 }
 
