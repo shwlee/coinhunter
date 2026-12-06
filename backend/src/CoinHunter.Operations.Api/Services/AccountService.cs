@@ -6,6 +6,24 @@ namespace CoinHunter.Operations.Api.Services;
 public sealed class AccountService(IAccountStore store, ISourceStore sources)
 {
     public Task<JsonObject?> User(string id) => store.FindActiveUser(id);
+    public Task<JsonObject> SaveProfile(string id, JsonObject profile)
+    {
+        var nickname = profile.Text("nickname").Trim();
+        var avatarId = profile.Text("avatarId");
+        if (nickname.Length is < 1 or > 24 || nickname.Any(char.IsControl))
+            throw new ServiceFault(400, "닉네임을 1~24자로 입력하세요.");
+        if (avatarId is not ("kobi" or "pengko" or "nyangtami" or "dino" or "lumi"))
+            throw new ServiceFault(400, "대표 캐릭터를 선택하세요.");
+        return store.Change(data =>
+        {
+            var user = JsonData.Find(data, "users", id);
+            if (!user.Bool("active")) throw new ServiceFault(403, "이용이 중지된 계정입니다.");
+            user["nickname"] = nickname;
+            user["avatarId"] = avatarId;
+            return Task.FromResult(new JsonObject { ["nickname"] = nickname, ["avatarId"] = avatarId });
+        }, "users");
+    }
+
     public Task<JsonArray> Users() => store.Read(data => new JsonArray(JsonData.Array(data, "users").OfType<JsonObject>().Select(user =>
     {
         var result = user.CloneObject();

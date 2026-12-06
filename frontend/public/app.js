@@ -25,6 +25,7 @@ const $ = (id) => document.getElementById(id);
 const testMode =
   window.parent !== window && new URLSearchParams(location.search).get('editor') === '1';
 const matchStorageKey = testMode ? 'coinhunter-test-match' : 'coinhunter-match';
+const requestedOpponent = new URLSearchParams(location.search).get('opponentHistoryId');
 if (testMode) {
   document.body.classList.add('test-game', 'embedded-game');
   $('dummy-count').value = '0';
@@ -906,6 +907,17 @@ try {
     };
     refreshHistory = updateHistory;
     await updateHistory();
+    if (requestedOpponent) {
+      const options = [...$('history-select').options];
+      if (options.some((option) => option.value === requestedOpponent && !option.disabled)) {
+        $('match-mode').value = 'duel';
+        $('match-mode').dispatchEvent(new Event('change'));
+        $('history-select').value = requestedOpponent;
+        $('history-select').dispatchEvent(new Event('change'));
+      } else {
+        setError('이전 경기의 알고리즘을 현재 설정에서 사용할 수 없습니다.');
+      }
+    }
     $('history-refresh').addEventListener('click', () =>
       updateHistory().catch((error) => setError(error.message)),
     );

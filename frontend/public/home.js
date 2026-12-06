@@ -1,0 +1,550 @@
+import { api, loadAccountList } from './account.js';
+import { algorithmLanguage } from './algorithm-languages.js';
+import { drawCharacter, loadPortraits } from './character-renderer.js';
+import { renderResultAnalysis } from './result-analysis.js';
+import { CHARACTERS } from './shared/characters.js';
+
+const $ = (id) => document.getElementById(id);
+const stores = {
+  codes: { path: '/api/algorithms', key: 'algorithms', items: [], pending: true },
+  history: { path: '/api/history', key: 'history', items: [], pending: true, cursor: true },
+};
+const maps = new Map();
+const thumbnails = new Map();
+const shortDate = new Intl.DateTimeFormat('ko-KR', { month: '2-digit', day: '2-digit' });
+const fullDate = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium', timeStyle: 'short' });
+const number = new Intl.NumberFormat('ko-KR');
+const guidPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+let user;
+let detailRequest;
+
+function element(tag, className = '', text = '') {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text) node.textContent = text;
+  return node;
+}
+
+function icon(name, className = '') {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  const use = document.createElementNS(svg.namespaceURI, 'use');
+  svg.setAttribute('class', ('icon ' + className).trim());
+  svg.setAttribute('aria-hidden', 'true');
+  use.setAttribute('href', '#icon-' + name);
+  svg.append(use);
+  return svg;
+}
+
+function link(href, text, className = '', arrow = false) {
+  const anchor = element('a', className, text);
+  anchor.href = href;
+  if (arrow) anchor.append(icon('chevron'));
+  return anchor;
+}
+
+function date(value, formatter = shortDate) {
+  const timestamp = new Date(value || '');
+  return Number.isNaN(timestamp.getTime()) ? '—' : formatter.format(timestamp);
+}
+
+function codeHref(item) {
+  return '/editor?algorithmId=' + encodeURIComponent(item.id);
+}
+function matchHref(item) {
+  return '#history/' + encodeURIComponent(item.id);
+}
+function mapName(item) {
+  return item.mapName || '경기 기록';
+}
+function score(item) {
+  return number.format(item.score ?? 0) + '점';
+}
+function mode(item) {
+  return item.mode === 'duel' ? '1:1 대결' : '연습';
+}
+function language(item) {
+  return algorithmLanguage(item.language || 'javascript').name;
+}
+
+function statusChip(item) {
+  const state = item.validation?.state;
+  const labels = {
+    passed: '검사 통과',
+    warning: '검사 경고',
+    failed: '검사 실패',
+    pending: '검사 중',
+    stale: '재검사 필요',
+  };
+  const className =
+    state === 'passed' ? ' passed' : ['warning', 'failed'].includes(state) ? ' attention' : '';
+  const chip = element('span', 'status-chip' + className);
+  if (state === 'passed') chip.append(icon('check'));
+  chip.append(Object.hasOwn(labels, state) ? labels[state] : '검사 필요');
+  return chip;
+}
+
+function thumbnail(item) {
+  const map = maps.get(item.mapId);
+  if (!map) return icon('history', 'entry-icon');
+  if (!thumbnails.has(map.id)) {
+    const canvas = document.createElement('canvas');
+    canvas.width = 106;
+    canvas.height = 76;
+    const ctx = canvas.getContext('2d');
+    const cell = Math.min(100 / map.columns, 70 / map.rows);
+    const left = (106 - cell * map.columns) / 2;
+    const top = (76 - cell * map.rows) / 2;
+    map.tiles.forEach((tile, i) => {
+      const col = i % map.columns;
+      const row = Math.floor(i / map.columns);
+      const x = left + col * cell;
+      const y = top + row * cell;
+      ctx.fillStyle = tile === -1 ? '#324b62' : (col + row) % 2 ? '#789178' : '#8ca688';
+      ctx.fillRect(x, y, cell + 0.15, cell + 0.15);
+      if (tile > 0) {
+        ctx.fillStyle = tile >= 100 ? '#ffdf72' : '#e8a943';
+        ctx.beginPath();
+        ctx.arc(x + cell / 2, y + cell / 2, Math.max(0.6, cell * 0.26), 0, Math.PI * 2);
+        ctx.fill();
+      }
+    });
+    thumbnails.set(map.id, canvas.toDataURL());
+  }
+  const image = element('img', 'map-thumbnail');
+  image.src = thumbnails.get(map.id);
+  image.alt = '';
+  return image;
+}
+
+function description(title, meta) {
+  const content = element('span', 'entry-description');
+  content.append(element('strong', '', title), element('small', '', meta));
+  return content;
+}
+
+function notice(kind) {
+  const store = stores[kind];
+  const isCodes = kind === 'codes';
+  if (store.pending) return element('p', 'empty', '불러오는 중…');
+  const wrapper = element('div', 'empty');
+  if (store.error) {
+    const retry = element('button', 'button', '다시 불러오기');
+    retry.type = 'button';
+    retry.onclick = () => void refresh(kind);
+    wrapper.append(element('div', '', store.error), retry);
+  } else {
+    wrapper.append(
+      element('div', '', isCodes ? '저장된 알고리즘이 없습니다.' : '완료한 경기 기록이 없습니다.'),
+      link(isCodes ? '/editor' : '/game', isCodes ? '새 알고리즘' : '첫 경기 시작', 'button'),
+    );
+  }
+  return wrapper;
+}
+
+function renderSidebar(kind, selectedId) {
+  const list = $('sidebar-' + kind);
+  const store = stores[kind];
+  const isCodes = kind === 'codes';
+  list.replaceChildren();
+  if (store.items.length === 0) {
+    list.append(
+      element(
+        'li',
+        'sidebar-note',
+        store.pending ? '불러오는 중…' : store.error ? '조회할 수 없습니다.' : '항목 없음',
+      ),
+    );
+    return;
+  }
+  const children = store.items.map((item) => {
+    const li = element('li');
+    const anchor = link(isCodes ? codeHref(item) : matchHref(item), '');
+    anchor.append(element('span', '', isCodes ? item.name : mapName(item) + ' · ' + score(item)));
+    if (!isCodes) anchor.append(element('small', '', date(item.playedAt)));
+    if (item.id === selectedId) anchor.setAttribute('aria-current', 'true');
+    li.append(anchor);
+    return li;
+  });
+  list.append(...children);
+}
+
+function renderPreview(kind) {
+  const host = $('recent-' + kind);
+  const items = stores[kind].items.slice(0, 3);
+  if (!items.length) {
+    host.replaceChildren(notice(kind));
+    return;
+  }
+  const list = element('ul', 'preview-list');
+  items.forEach((item, index) => {
+    const li = element('li');
+    const isCodes = kind === 'codes';
+    const cls = 'preview-row' + (!isCodes && index === 0 ? ' featured' : '');
+    const row = link(isCodes ? codeHref(item) : matchHref(item), '', cls);
+    if (isCodes) {
+      row.append(
+        icon('file', 'entry-icon'),
+        description(item.name, language(item) + ' · v' + item.revision),
+        statusChip(item),
+      );
+    } else {
+      row.append(
+        thumbnail(item),
+        description(mapName(item), date(item.playedAt)),
+        element('strong', 'score', score(item)),
+      );
+    }
+    row.append(icon('chevron', 'icon-chevron'));
+    li.append(row);
+    list.append(li);
+  });
+  host.replaceChildren(list);
+}
+
+function renderTable(kind) {
+  const panel = element('section', 'panel');
+  const isCodes = kind === 'codes';
+  if (isCodes) {
+    const tools = element('div', 'list-tools');
+    tools.append(link('/editor', '새 알고리즘', 'button primary'));
+    panel.append(tools);
+  }
+  const items = stores[kind].items;
+  if (items.length === 0) {
+    panel.append(notice(kind));
+    return panel;
+  }
+  const scroller = element('div', 'table-scroll');
+  const table = element('table', 'record-table');
+  table.setAttribute('aria-label', isCodes ? '저장한 코드' : '완료한 경기');
+  const head = table.createTHead().insertRow();
+  const headings = isCodes
+    ? ['이름', '언어', '버전', '검사 상태', '최근 수정', '']
+    : ['맵', '경기 방식', '일시', '점수', ''];
+  for (const heading of headings) {
+    const th = element('th', '', heading);
+    th.scope = 'col';
+    if (!heading) th.setAttribute('aria-label', '동작');
+    head.append(th);
+  }
+  const body = table.createTBody();
+  for (const item of items) {
+    const row = body.insertRow();
+    const href = isCodes ? codeHref(item) : matchHref(item);
+    const name = link(href, '', 'entry-link');
+    name.append(
+      isCodes ? icon('file', 'entry-icon') : thumbnail(item),
+      isCodes ? item.name : mapName(item),
+    );
+    row.insertCell().append(name);
+    if (isCodes) {
+      row.insertCell().textContent = language(item);
+      row.insertCell().textContent = 'v' + item.revision;
+      row.insertCell().append(statusChip(item));
+      row.insertCell().textContent = date(item.updatedAt, fullDate);
+    } else {
+      row.insertCell().textContent = mode(item);
+      row.insertCell().textContent = date(item.playedAt, fullDate);
+      row.insertCell().append(element('strong', 'score', score(item)));
+    }
+    row.insertCell().append(link(href, isCodes ? '편집' : '결과·로그 보기', 'text-link', true));
+  }
+  scroller.append(table);
+  panel.append(scroller);
+  return panel;
+}
+
+async function logPreview(path, signal) {
+  const response = await fetch(path, { signal });
+  if (!response.ok || !response.body) throw new Error('저장된 턴별 로그를 찾을 수 없습니다.');
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let preview = '';
+  let length = 0;
+  const limit = 8192;
+  try {
+    while (length < limit && preview.split('\n').length < 21) {
+      const { value, done } = await reader.read();
+      if (done) return preview + decoder.decode();
+      const chunk = value.subarray(0, limit - length);
+      preview += decoder.decode(chunk, { stream: true });
+      length += chunk.length;
+    }
+    const lines = preview.split('\n');
+    lines.pop();
+    return lines.slice(0, 20).join('\n') || preview;
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+}
+
+function renderMatch(id) {
+  const entry = stores.history.items.find((item) => item.id === id);
+  if (!entry) {
+    return stores.history.pending || stores.history.error
+      ? notice('history')
+      : element('p', 'empty', '경기 기록을 찾을 수 없습니다.');
+  }
+  const content = element('div');
+  const detail = element('section', 'panel detail-panel');
+  const summary = element('div', 'detail-summary');
+  summary.append(element('strong', '', score(entry)), mode(entry), date(entry.playedAt, fullDate));
+  if (entry.algorithmName) summary.append(entry.algorithmName);
+  const actions = element('div', 'detail-actions');
+  actions.append(
+    link('#history', '← 게임 기록', 'button'),
+    link(
+      '/game?opponentHistoryId=' + encodeURIComponent(entry.id),
+      '이전 코드와 대결',
+      'button primary',
+    ),
+  );
+  detail.append(element('h2', '', mapName(entry)), summary, actions);
+  content.append(detail);
+  if (!guidPattern.test(entry.matchId || '')) return content;
+
+  const recording = element('details', 'panel detail-panel');
+  recording.append(element('summary', '', '턴별 로그'));
+  content.append(recording);
+  const signal = detailRequest.signal;
+  const matchPath = '/api/matches/' + encodeURIComponent(entry.matchId);
+  recording.addEventListener('toggle', async () => {
+    if (!recording.open || recording.dataset.loaded) return;
+    recording.dataset.loaded = 'true';
+    const output = element('p', 'empty', '로그를 불러오는 중…');
+    recording.append(output);
+    try {
+      const log = await logPreview(matchPath + '/recording', signal);
+      output.replaceWith(element('pre', 'detail-log', log || '기록된 턴이 없습니다.'));
+      const download = link(matchPath + '/recording', '전체 JSONL 다운로드', 'button');
+      download.download = entry.matchId + '.jsonl';
+      recording.append(download);
+    } catch (error) {
+      if (!signal.aborted) output.textContent = error.message;
+    }
+  });
+  api(matchPath, { signal })
+    .then((snapshot) => {
+      if (!signal.aborted && snapshot.game?.players?.length) {
+        const analysis = element('section', 'panel detail-panel analysis-section table-scroll');
+        renderResultAnalysis(analysis, snapshot.game.players);
+        recording.before(analysis);
+      }
+    })
+    .catch(() => {});
+  return content;
+}
+
+function renderEvents(event) {
+  const panel = element('section', 'panel detail-panel');
+  if (event) {
+    panel.append(
+      element('p', '', '대회 참가 일정과 진행 방식은 준비가 끝나면 이 페이지에서 안내합니다.'),
+      link('#events', '← 전체 이벤트', 'button'),
+    );
+  } else {
+    panel.append(
+      element('h2', '', '알고리즘 대회'),
+      element('p', 'status-chip', '준비 중'),
+      element('br'),
+      link('#events/tournament', '대회 페이지', 'text-link', true),
+    );
+  }
+  return panel;
+}
+
+function view() {
+  const [page, selection] = location.hash.slice(1).split('/');
+  return ['codes', 'history', 'events'].includes(page) ? { page, selection } : { page: 'home' };
+}
+
+function updateCurrent(linkNode, selected) {
+  if (selected) linkNode.setAttribute('aria-current', 'page');
+  else linkNode.removeAttribute('aria-current');
+}
+
+function render({ focus = false } = {}) {
+  const { page, selection } = view();
+  renderSidebar('codes');
+  renderSidebar('history', page === 'history' ? selection : null);
+  updateCurrent($('nav-codes'), page === 'codes');
+  updateCurrent($('nav-history'), page === 'history');
+  $('overview').hidden = page !== 'home';
+  $('workspace-page').hidden = page === 'home';
+  detailRequest?.abort();
+  if (page === 'home') {
+    renderPreview('codes');
+    renderPreview('history');
+    document.title = '홈 · Coin Hunter';
+    return;
+  }
+  const title =
+    page === 'codes'
+      ? '내 코드'
+      : page === 'history'
+        ? selection
+          ? '경기 결과'
+          : '게임 기록'
+        : selection
+          ? '알고리즘 대회'
+          : '전체 이벤트';
+  $('workspace-title').textContent = title;
+  document.title = title + ' · Coin Hunter';
+  if (page === 'history' && selection) detailRequest = new AbortController();
+  const body =
+    page === 'events'
+      ? renderEvents(selection)
+      : selection && page === 'history'
+        ? renderMatch(selection)
+        : renderTable(page);
+  $('workspace-body').replaceChildren(body);
+  if (focus) $('workspace-title').focus();
+}
+
+async function refresh(kind) {
+  const store = stores[kind];
+  store.pending = true;
+  store.error = '';
+  render();
+  try {
+    store.items = await loadAccountList(store.path, store.key, { cursor: store.cursor });
+    if (kind === 'codes') {
+      store.items.sort((a, b) =>
+        String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')),
+      );
+    }
+  } catch (error) {
+    if (error.status === 401) location.replace('/signin');
+    else store.error = error.message || '목록을 불러오지 못했습니다.';
+  } finally {
+    store.pending = false;
+    render();
+  }
+}
+
+function portrait(canvas, avatarId) {
+  const ctx = canvas.getContext('2d');
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  drawCharacter(ctx, avatarId, canvas.width * 0.5, canvas.height * 1.49, canvas.height * 1.57);
+}
+
+function profile() {
+  $('profile-name').textContent = user.nickname || '플레이어';
+  const avatar = $('profile-avatar');
+  void loadPortraits()
+    .then(() => {
+      portrait(avatar, user.avatarId || 'kobi');
+      avatar.dataset.rendered = '';
+    })
+    .catch(() => {});
+}
+
+function configureProfile() {
+  const menu = $('profile-menu');
+  const dialog = $('profile-dialog');
+  const form = $('profile-form');
+  profile();
+  menu.hidden = false;
+  $('go-admin').hidden = user.role !== 'admin';
+  for (const character of CHARACTERS) {
+    const label = element('label');
+    const input = element('input');
+    input.type = 'radio';
+    input.name = 'avatarId';
+    input.value = character.id;
+    const canvas = element('canvas');
+    canvas.width = canvas.height = 64;
+    canvas.setAttribute('aria-hidden', 'true');
+    label.append(input, canvas, character.name);
+    $('avatar-options').append(label);
+    void loadPortraits()
+      .then(() => portrait(canvas, character.id))
+      .catch(() => {});
+  }
+  $('edit-profile').onclick = () => {
+    menu.open = false;
+    $('nickname').value = user.nickname || '';
+    form.elements.avatarId.value = user.avatarId || 'kobi';
+    $('profile-error').hidden = true;
+    dialog.showModal();
+  };
+  $('cancel-profile').onclick = () => dialog.close();
+  dialog.addEventListener('close', () => menu.querySelector('summary').focus());
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    const save = $('save-profile');
+    const errorMessage = $('profile-error');
+    const value = Object.fromEntries(new FormData(form));
+    save.disabled = true;
+    errorMessage.hidden = true;
+    try {
+      const saved = await api('/api/profile', { method: 'PUT', body: JSON.stringify(value) });
+      Object.assign(user, saved);
+      profile();
+      dialog.close();
+    } catch (error) {
+      errorMessage.textContent = error.message;
+      errorMessage.hidden = false;
+    } finally {
+      save.disabled = false;
+    }
+  };
+  $('logout').onclick = async () => {
+    if (!confirm('로그아웃하면 실행 중인 테스트가 종료됩니다. 계속할까요?')) return;
+    try {
+      await api('/api/auth/logout', { method: 'POST', body: '{}' });
+      location.assign('/signin');
+    } catch (error) {
+      alert(error.message);
+    }
+  };
+  document.addEventListener('click', (event) => {
+    if (!menu.contains(event.target)) menu.open = false;
+  });
+  menu.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape') return;
+    menu.open = false;
+    menu.querySelector('summary').focus();
+  });
+}
+
+async function start() {
+  const session = await api('/api/session');
+  if (!session.user) {
+    location.replace('/signin');
+    return;
+  }
+  user = session.user;
+  configureProfile();
+  $('entry-status').hidden = true;
+  $('home-shell').hidden = false;
+  for (const button of document.querySelectorAll('.nav-toggle')) {
+    const group = $(button.getAttribute('aria-controls'));
+    const toggle = (open) => {
+      button.setAttribute('aria-expanded', String(open));
+      group.hidden = !open;
+    };
+    toggle(!matchMedia('(max-width: 580px)').matches);
+    button.onclick = () => toggle(group.hidden);
+  }
+  window.addEventListener('hashchange', () => render({ focus: true }));
+  render();
+  void refresh('codes');
+  void refresh('history');
+  void api('/api/maps')
+    .then((result) => {
+      for (const map of result.maps) maps.set(map.id, map);
+      if (!view().selection) render();
+    })
+    .catch(() => {});
+  window.addEventListener('pageshow', (event) => {
+    if (event.persisted) {
+      void refresh('codes');
+      void refresh('history');
+    }
+  });
+}
+
+start().catch((error) => {
+  $('entry-status').textContent = error.message;
+});

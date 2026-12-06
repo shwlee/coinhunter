@@ -109,8 +109,8 @@ try {
   await page.click('#authenticate');
   await page.waitForURL(base + '/');
   await page.locator('#go-editor[href="/editor"]').waitFor();
+  await page.locator('#profile-menu summary').click();
   await page.locator('#go-admin').waitFor({ state: 'visible' });
-  await page.locator('#account-bar .admin-link[href="/admin"]').waitFor({ state: 'visible' });
   await page.click('#go-admin');
   await page.waitForURL(base + '/admin');
   assert.equal(await page.locator('.admin-panel').count(), 2);
@@ -147,7 +147,8 @@ try {
   await regular.click('#authenticate');
   await regular.waitForURL(base + '/');
   assert.equal(await regular.locator('#go-admin').isVisible(), false);
-  assert.equal(await regular.locator('#account-bar .admin-link').count(), 0);
+  await regular.locator('#profile-menu summary').click();
+  assert.equal(await regular.locator('#go-admin').isVisible(), false);
   assert.equal((await regular.goto(base + '/admin')).status(), 403);
   await regular.close();
   await page.goto(base + '/admin');
@@ -199,16 +200,16 @@ try {
     await page.locator('header .brand img').evaluate((image) => image.naturalWidth > 0),
     true,
   );
-  assert.equal(await page.locator('#go-editor img').getAttribute('src'), '/algorithm-braces.svg');
+  assert.equal(await page.locator('#nav-codes img').getAttribute('src'), '/algorithm-braces.svg');
   assert.equal(
-    await page.locator('#go-editor img').evaluate((image) => image.naturalWidth > 0),
+    await page.locator('#nav-codes img').evaluate((image) => image.naturalWidth > 0),
     true,
   );
-  for (const choice of ['#go-editor', '#go-game'])
+  for (const choice of ['#nav-codes', '#go-game'])
     assert.equal(
-      await page.locator(`${choice} .symbol`).evaluate((icon) => {
+      await page.locator(`${choice} .icon`).evaluate((icon) => {
         const symbol = icon.getBoundingClientRect();
-        const title = icon.closest('.choice-title').querySelector('h2').getBoundingClientRect();
+        const title = icon.parentElement.getBoundingClientRect();
         return Math.abs((symbol.top + symbol.bottom - title.top - title.bottom) / 2) < 1;
       }),
       true,

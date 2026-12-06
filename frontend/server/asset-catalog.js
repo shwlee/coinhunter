@@ -1,5 +1,8 @@
 export const assets = new Map([
   ['/', ['home.html', 'text/html; charset=utf-8']],
+  ['/home.css', ['home.css', 'text/css; charset=utf-8']],
+  ['/home.js', ['home.js', 'text/javascript; charset=utf-8']],
+  ['/assets/tournament-banner.webp', ['assets/tournament-banner.webp', 'image/webp']],
   ['/admin', ['admin.html', 'text/html; charset=utf-8']],
   ['/admin.js', ['admin.js', 'text/javascript; charset=utf-8']],
   ['/admin/maps/editor', ['map-editor.html', 'text/html; charset=utf-8']],

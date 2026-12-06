@@ -291,6 +291,21 @@ export async function verifySplitBackend({ postgres = '' } = {}) {
       assert.equal(result.user.id, app.adminId);
       assert.equal(result.user.role, 'admin');
       assert.equal(expect(await admin('/api/session'), 200).user.id, app.adminId);
+      const profile = { nickname: '코인탐험가', avatarId: 'nyangtami' };
+      const profileWrite = { ...json(profile), method: 'PUT' };
+      expect(await guest('/api/profile', profileWrite), 401);
+      expect(
+        await admin('/api/profile', {
+          ...json({ ...profile, avatarId: 'invalid' }),
+          method: 'PUT',
+        }),
+        400,
+      );
+      assert.deepEqual(expect(await admin('/api/profile', profileWrite), 200), profile);
+      const updatedUser = expect(await admin('/api/session'), 200).user;
+      assert.equal(updatedUser.nickname, profile.nickname);
+      assert.equal(updatedUser.avatarId, profile.avatarId);
+      assert.equal(updatedUser.role, 'admin');
       expect(await other('/api/auth/mock', json({ email: 'tester@company.test' })), 200);
       expect(await other('/api/admin/users'), 403);
       expect(

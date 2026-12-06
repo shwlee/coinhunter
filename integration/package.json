@@ -43,7 +43,7 @@
     "test:maps": "node scripts/map-editor-smoke.js",
     "test:map-array": "node scripts/map-array-smoke.js",
     "test:map-management": "node scripts/map-management-smoke.js",
-    "format:check": "prettier --check ../package.json ../start.mjs ../build.mjs ../frontend ../backend/node ../backend/shared ../backend/scripts ../backend/package.json ../shared scripts test package.json ../.prettierrc.json ../.github",
+    "format:check": "prettier --ignore-path ../.prettierignore --check ../package.json ../start.mjs ../build.mjs ../frontend ../backend/node ../backend/shared ../backend/scripts ../backend/package.json ../shared scripts test package.json ../.prettierrc.json ../.github",
     "verify:runtime": "node scripts/verify-runtime.js",
     "runner:baseline": "node scripts/measure-runner-baseline.js",
     "runner:gate": "node scripts/probe-language-runners.js",

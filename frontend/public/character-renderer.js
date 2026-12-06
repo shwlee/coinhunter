@@ -4,6 +4,14 @@ let atlas;
 let hammerAtlas;
 let directionalSprites;
 const directionNames = ['left', 'up', 'right', 'down'];
+let portraitSource;
+export function loadPortraits() {
+  portraitSource ??= loadAtlas('/assets/characters/atlas.png').then((source) => {
+    atlas = source;
+  });
+  return portraitSource;
+}
+
 export async function loadCharacters() {
   const loaded = await Promise.all([
     loadAtlas('/assets/characters/atlas.png'),

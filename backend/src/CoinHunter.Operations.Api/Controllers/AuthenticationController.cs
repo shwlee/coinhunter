@@ -10,6 +10,12 @@ public sealed class AuthenticationController(SessionService sessions, GoogleAuth
 {
     [HttpGet("/api/session")]
     public async Task<IActionResult> Session() => Ok(new { user = await sessions.Current(HttpContext), mock = sessions.Mode == "mock", google = sessions.Mode == "google", identities = await sessions.MockIdentities() });
+    [HttpPut("/api/profile")]
+    public async Task<IActionResult> Profile()
+    {
+        var user = await sessions.Require(HttpContext);
+        return Ok(await accounts.SaveProfile(user.Text("id"), await RequestInput.Json(Request, 4096)));
+    }
     [HttpPost("/api/auth/mock")]
     public async Task<IActionResult> Mock()
     {

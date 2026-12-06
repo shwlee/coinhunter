@@ -27,7 +27,21 @@ try {
   await page.selectOption('#identity', 'admin@company.test');
   await page.click('#authenticate');
   await page.waitForURL(base + '/');
+  await page.locator('.event-banner').waitFor();
+  await page.locator('#profile-menu summary').click();
   await page.locator('#go-admin').waitFor({ state: 'visible' });
+  assert.equal(await page.locator('.site-header').getByText('admin@company.test').count(), 0);
+  await page.click('#edit-profile');
+  await page.fill('#nickname', '코인탐험가');
+  await page.locator('input[name="avatarId"][value="nyangtami"]').check();
+  await page.click('#save-profile');
+  await page.locator('#profile-name').filter({ hasText: '코인탐험가' }).waitFor();
+  await page.reload();
+  await page.locator('#profile-name').filter({ hasText: '코인탐험가' }).waitFor();
+  await page.getByRole('link', { name: '대회 페이지' }).click();
+  await page.locator('#workspace-title').filter({ hasText: '알고리즘 대회' }).waitFor();
+  await page.locator('.brand').click();
+  await page.locator('.event-banner').waitFor();
   await page.goto(base + '/editor');
   await page.locator('#workbench').waitFor({ state: 'visible' });
   const example = await (await page.request.get(base + '/api/example')).text();
@@ -179,10 +193,49 @@ try {
   await page.locator('#result-podium').waitFor({ state: 'visible', timeout: 15000 });
   await mkdir('artifacts', { recursive: true });
   await page.screenshot({ path: 'artifacts/backend-browser-results.png', fullPage: true });
+  await page.setViewportSize({ width: 1440, height: 980 });
+  await page.goto(base + '/');
+  await page.locator('#recent-codes').getByText('split backend browser').waitFor();
+  const matchLink = page.locator(`#sidebar-history a[href="#history/${id}"]`);
+  await matchLink.waitFor();
+  await page.screenshot({ path: 'artifacts/home-workspace-desktop.png', fullPage: true });
+  await page.click('#nav-codes');
+  await page
+    .locator('#workspace-title')
+    .filter({ hasText: /^내 코드$/ })
+    .waitFor();
+  const toggle = page.locator('[aria-controls="sidebar-codes"]');
+  await toggle.click();
+  assert.equal(await page.locator('#sidebar-codes').isVisible(), false);
+  assert.equal(new URL(page.url()).hash, '#codes');
+  assert.equal(await page.locator('#workspace-body').getByText('split backend browser').count(), 1);
+  await toggle.click();
+  await page.locator('#sidebar-codes').getByRole('link', { name: 'split backend browser' }).click();
+  await page.locator('#document-title').filter({ hasText: 'split backend browser' }).waitFor();
+  await page.goto(base + '/#history');
+  await page
+    .locator('#workspace-title')
+    .filter({ hasText: /^게임 기록$/ })
+    .waitFor();
+  await page.locator(`#workspace-body a[href="#history/${id}"]`).last().click();
+  await page.locator('#workspace-title').filter({ hasText: '경기 결과' }).waitFor();
+  await page.getByText('턴별 로그', { exact: true }).click();
+  await page.locator('.detail-log').waitFor();
+  assert.match(await page.locator('.detail-log').textContent(), /"seq"/);
+  await page.getByRole('link', { name: '이전 코드와 대결' }).click();
+  await page
+    .locator(`#history-select option[value="${id}"]:checked`)
+    .waitFor({ state: 'attached' });
+  assert.equal(await page.locator('#match-mode').inputValue(), 'duel');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(base + '/');
+  await page.locator('.event-banner').waitFor();
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await page.screenshot({ path: 'artifacts/home-workspace-mobile.png', fullPage: true });
   assert.deepEqual(errors, []);
   assert.deepEqual(failedRequests, []);
   console.log(
-    'PASS split browser: login -> editor/validate/save -> test iframe -> map edit/publish -> game/countdown/SSE/results; 3 viewport widths.',
+    'PASS split browser: profile, home, code navigation, editor, test iframe, map publication, game, record logs and historical duel.',
   );
 } finally {
   await browser?.close();
