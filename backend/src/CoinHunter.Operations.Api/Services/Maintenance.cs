@@ -7,7 +7,7 @@ public static class Maintenance
 {
     public static async Task Run(string[] args, StorageSettings settings, IConfiguration configuration)
     {
-        if (args.Length == 0) throw new InvalidOperationException("Use maintenance postgres-status, migrate-postgres, bootstrap <email> [mock|google], grant <user-id>, inspect, reconcile [--apply].");
+        if (args.Length == 0) throw new InvalidOperationException("Use maintenance postgres-status, migrate-postgres, migrate-operations [--apply], migrate-maps [--apply], bootstrap <email> [mock|google], grant <user-id>, inspect, reconcile [--apply].");
         if (args is ["postgres-status"])
         {
             var status = await PostgreSqlAccountStore.GetSchemaStatus(OperationsStorage.ConnectionString(configuration));
@@ -30,7 +30,27 @@ public static class Maintenance
         var store = OperationsStorage.Create(configuration, settings);
         using var storeLease = (IDisposable)store;
         if (store is PostgreSqlAccountStore database) await database.VerifySchema();
+        if (args is ["migrate-maps"] or ["migrate-maps", "--apply"])
+        {
+            if (store is not PostgreSqlAccountStore target)
+                throw new ServiceFault(400, "파일 맵 이전을 실행하려면 PostgreSQL 모드를 설정하세요.");
+            var content = new GameContent(settings);
+            var source = new FileMapStore(settings, content, store);
+            var maps = new PostgreSqlMapStore(target, content);
+            var apply = args.Length == 2;
+            var result = await maps.ImportFileMaps(source, apply);
+            var status = result.AlreadyPresent ? "Already present" : apply ? "Import committed" : "Dry run";
+            Console.WriteLine($"{status}: {result.Maps} custom maps, {result.Revisions} revisions. File maps were left intact.");
+            return;
+        }
         var sources = OperationsStorage.Sources(configuration, settings);
+        if (args is ["migrate-operations"] or ["migrate-operations", "--apply"])
+        {
+            if (store is not PostgreSqlAccountStore target)
+                throw new ServiceFault(400, "운영 파일 이전을 실행하려면 PostgreSQL 모드를 설정하세요.");
+            await OperationsFileMigration.Run(settings, target, sources, args.Length == 2);
+            return;
+        }
         if (args[0] == "bootstrap" && args.Length is 2 or 3)
         {
             var email = args[1].Trim().ToLowerInvariant(); var provider = args.Length == 3 ? args[2] : "google";

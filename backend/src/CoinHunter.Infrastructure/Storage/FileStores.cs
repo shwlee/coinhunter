@@ -109,7 +109,7 @@ public sealed class FileAccountStore : IAccountStore, IDisposable
     public void Dispose() { lease.Dispose(); gate.Dispose(); }
 }
 
-// Both operations stores write code and maps to the same file volume.
+// Operations hosts and offline maintenance share a lease over their file volume.
 internal sealed class FileStorageLease : IDisposable
 {
     private readonly FileStream lease;

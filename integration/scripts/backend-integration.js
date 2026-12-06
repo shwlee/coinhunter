@@ -81,7 +81,7 @@ export async function launchSplit({ browser = false, postgres = '' } = {}) {
       }),
     );
   }
-  async function maintenance(args) {
+  async function maintenance(args, storageOverride = {}) {
     const child = spawn(
       'dotnet',
       [serviceAssembly('CoinHunter.Operations.Api'), 'maintenance', ...args],
@@ -89,7 +89,7 @@ export async function launchSplit({ browser = false, postgres = '' } = {}) {
         cwd: join(root, 'backend'),
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe'],
-        env: serviceEnvironment({ ...storage, ...operationsStorage }),
+        env: serviceEnvironment({ ...storage, ...operationsStorage, ...storageOverride }),
       },
     );
     let output = '';
@@ -104,7 +104,7 @@ export async function launchSplit({ browser = false, postgres = '' } = {}) {
     return { code, output };
   }
   const hosts = [];
-  async function launch(name, port) {
+  async function launch(name, port, storageOverride = {}) {
     const child = spawn('dotnet', [serviceAssembly(name)], {
       cwd: join(root, 'backend'),
       windowsHide: true,
@@ -119,7 +119,7 @@ export async function launchSplit({ browser = false, postgres = '' } = {}) {
         Backend__PublicUrl: `http://127.0.0.1:${publicPort}`,
         Backend__UseStdinControl: 'true',
         ...(name.includes('Operations')
-          ? { ...operationsStorage, Backend__TrustedProxies__0: '127.0.0.1' }
+          ? { ...operationsStorage, Backend__TrustedProxies__0: '127.0.0.1', ...storageOverride }
           : {}),
       }),
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -246,7 +246,7 @@ export async function verifySplitBackend({ postgres = '' } = {}) {
     return response.body;
   };
   const example = await readFile(join(root, 'backend/node/examples/nearest-coin.js'), 'utf8');
-  let algorithm, map, state, matchId;
+  let algorithm, map, state, matchId, mapCopy, mapOrder;
   const sharedRequestKey = randomUUID();
   try {
     await check('Business readiness and internal/browser authorization boundaries', async () => {
@@ -450,6 +450,7 @@ export async function verifySplitBackend({ postgres = '' } = {}) {
           ),
           201,
         );
+        mapCopy = copy.map;
         expect(
           await admin(
             `/api/admin/maps/${map.id}/copy`,
@@ -464,6 +465,10 @@ export async function verifySplitBackend({ postgres = '' } = {}) {
           ),
           200,
         );
+        assert.deepEqual(
+          expect(await admin('/api/admin/maps/validate-json', json(map)), 200).map,
+          map,
+        );
         const setting = await admin(`/api/admin/maps/${copy.map.id}/settings`, {
           ...json({ settings: map.settings, expectedRevision: 1 }),
           method: 'PUT',
@@ -473,9 +478,10 @@ export async function verifySplitBackend({ postgres = '' } = {}) {
         const list = expect(await admin('/api/admin/maps?includeSamples=1'), 200).maps.map(
           (item) => item.id,
         );
+        mapOrder = [...list].reverse();
         expect(
           await admin('/api/admin/maps/order', {
-            ...json({ ids: [...list].reverse(), expectedIds: list }),
+            ...json({ ids: mapOrder, expectedIds: list }),
             method: 'PUT',
           }),
           200,
@@ -487,6 +493,8 @@ export async function verifySplitBackend({ postgres = '' } = {}) {
           }),
           409,
         );
+        if (postgres)
+          assert.ok(!(await readdir(join(app.directory, 'operations'))).includes('maps'));
       },
     );
     await check(
@@ -608,6 +616,23 @@ export async function verifySplitBackend({ postgres = '' } = {}) {
         // Memory sessions deliberately require login after restart.
         assert.equal(expect(await admin('/api/session'), 200).user, null);
         expect(await admin('/api/auth/mock', json({ email: 'admin@company.test' })), 200);
+        assert.deepEqual(
+          expect(await admin('/api/admin/maps?includeSamples=1'), 200).maps.map((item) => item.id),
+          mapOrder,
+        );
+        assert.deepEqual(
+          expect(await admin(`/api/admin/maps/${mapCopy.id}/preview?revision=1`), 200).map,
+          mapCopy,
+        );
+        assert.equal(
+          expect(await admin(`/api/admin/maps/${mapCopy.id}/draft`), 200).map.revision,
+          2,
+        );
+        assert.ok(
+          expect(await guest('/api/maps'), 200).maps.some(
+            (item) => item.id === map.id && item.revision === 1,
+          ),
+        );
         const deliveries = await Promise.all([
           admin('/api/history'),
           admin('/api/history'),
@@ -647,7 +672,9 @@ export async function verifySplitBackend({ postgres = '' } = {}) {
         expect(await admin('/api/algorithms?limit=0'), 400);
         expect(await admin('/api/history?offset=-1'), 400);
         expect(await admin('/api/history?limit=1&cursor=invalid'), 400);
-        const invalidTimestamp = Buffer.from(JSON.stringify(['bad\u0000date', randomUUID()])).toString('base64url');
+        const invalidTimestamp = Buffer.from(
+          JSON.stringify(['bad\u0000date', randomUUID()]),
+        ).toString('base64url');
         expect(await admin('/api/history?limit=1&cursor=' + invalidTimestamp), 400);
 
         const all = expect(await admin('/api/history'), 200).history;
@@ -671,8 +698,11 @@ export async function verifySplitBackend({ postgres = '' } = {}) {
       const login = await other('/api/auth/mock', json({ email: 'tester@company.test' }));
       const userId = expect(login, 200).user.id;
       const cookie = login.headers['set-cookie'].map((value) => value.split(';')[0]).join('; ');
-      const sourceDirectory = join(app.directory, 'operations/accounts',
-        postgres ? 'postgresql-sources' : 'sources');
+      const sourceDirectory = join(
+        app.directory,
+        'operations/accounts',
+        postgres ? 'postgresql-sources' : 'sources',
+      );
       const previousFiles = (await readdir(sourceDirectory)).sort();
       const upload = http.request({
         hostname: '127.0.0.1',
@@ -695,15 +725,19 @@ export async function verifySplitBackend({ postgres = '' } = {}) {
         const deadline = Date.now() + 7000;
         let staged = false;
         while (Date.now() < deadline && !staged) {
-          staged = (await readdir(sourceDirectory)).some((file) =>
-            file.endsWith('.tmp') && !previousFiles.includes(file));
+          staged = (await readdir(sourceDirectory)).some(
+            (file) => file.endsWith('.tmp') && !previousFiles.includes(file),
+          );
           if (!staged) await wait(25);
         }
         assert.ok(staged, 'The upload did not reach the Operations source store');
-        expect(await admin('/api/admin/users/' + userId, {
-          ...json({ active: false, role: 'user' }),
-          method: 'PUT',
-        }), 200);
+        expect(
+          await admin('/api/admin/users/' + userId, {
+            ...json({ active: false, role: 'user' }),
+            method: 'PUT',
+          }),
+          200,
+        );
         upload.end(example);
         assert.equal(await result, 403);
         expect(await other('/api/algorithms'), 401);
@@ -744,9 +778,122 @@ export async function verifySplitBackend({ postgres = '' } = {}) {
   }
   await app.close();
 }
+async function verifyOperationsImport(postgres) {
+  const app = await launchSplit();
+  const storage = {
+    Backend__OperationsStore: 'postgresql',
+    ConnectionStrings__Operations: postgres,
+  };
+  const json = (body) => ({
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const expect = (response, status) => {
+    assert.equal(response.status, status, response.text.slice(0, 1000));
+    return response.body;
+  };
+  const cli = async (args, message) => {
+    const result = await app.maintenance(args, storage);
+    assert.equal(result.code, 0, result.output);
+    assert.match(result.output, message);
+  };
+  try {
+    const admin = app.client();
+    const login = () => admin('/api/auth/mock', json({ email: 'admin@company.test' }));
+    assert.equal(expect(await login(), 200).user.id, app.adminId);
+    const source = await readFile(join(root, 'backend/node/examples/nearest-coin.js'), 'utf8');
+    const algorithm = expect(
+      await admin('/api/algorithms', json({ name: 'file algorithm', source })),
+      201,
+    );
+    const tiles = Array(16).fill(0);
+    for (const index of [5, 6, 9, 10]) tiles[index] = 10;
+    const { map, state } = expect(
+      await admin(
+        '/api/admin/maps',
+        json({
+          name: 'file published map',
+          columns: 4,
+          rows: 4,
+          tiles,
+          settings: { ...DEFAULT_MAP_SETTINGS, actionMs: 50, runningTimeMs: 1000 },
+        }),
+      ),
+      201,
+    );
+    expect(
+      await admin(`/api/admin/maps/${map.id}/publish`, json({ revision: 1, expected: state })),
+      200,
+    );
+    const options = {
+      mapId: map.id,
+      dummyCount: 0,
+      blackMatter: false,
+      destroyWalls: false,
+      algorithmId: algorithm.id,
+    };
+    const id = expect(await admin('/api/matches', json(options)), 201).id;
+    const matchPath = '/api/matches/' + id;
+    expect(await admin(matchPath + '/events'), 200);
+    assert.equal(expect(await admin('/api/history'), 200).history[0].id, id);
+    const recorded = await admin(matchPath + '/recording');
+    expect(recorded, 200);
+    const accountPath = join(app.directory, 'operations/accounts/store.json');
+    let acknowledged = false;
+    const deadline = Date.now() + 6000;
+    while (!acknowledged && Date.now() < deadline) {
+      const snapshot = JSON.parse(await readFile(accountPath, 'utf8'));
+      acknowledged = snapshot.matches.some((match) => match.id === id && match.acknowledged);
+      if (!acknowledged) await wait(25);
+    }
+    assert.ok(acknowledged, 'File-mode result acknowledgement did not settle');
+    await app.stopHost(app.operations);
+    const originalMetadata = await readFile(accountPath, 'utf8');
+
+    await cli(['postgres-status'], /schema: v0 of v\d+/);
+    await cli(['migrate-postgres'], /schema v\d+ is current/);
+    const startOperations = () =>
+      app.launch('CoinHunter.Operations.Api', app.operations.port, storage);
+    await assert.rejects(startOperations, /maintenance migrate-operations --apply/);
+    await cli(
+      ['migrate-operations'],
+      /Dry run: 1 users, 0 identities, 1 algorithms, 1 matches, 1 history/,
+    );
+    await cli(
+      ['migrate-operations', '--apply'],
+      /Import committed:.*1 custom maps, 1 map revisions/,
+    );
+    await cli(['migrate-operations', '--apply'], /Already present:/);
+    assert.equal(await readFile(accountPath, 'utf8'), originalMetadata);
+
+    app.operations = await startOperations();
+    assert.equal(expect(await login(), 200).user.id, app.adminId);
+    assert.equal(expect(await admin('/api/algorithms/' + algorithm.id), 200).source, source);
+    assert.equal(expect(await admin(matchPath), 200).game.status, 'finished');
+    const importedRecording = await admin(matchPath + '/recording');
+    expect(importedRecording, 200);
+    assert.equal(importedRecording.text, recorded.text);
+    assert.deepEqual(expect(await admin(`/api/admin/maps/${map.id}/draft`), 200).map, map);
+    const duel = expect(
+      await admin('/api/matches', json({ ...options, mode: 'duel', opponentHistoryId: id })),
+      201,
+    ).id;
+    expect(await admin('/api/matches/' + duel, { method: 'DELETE' }), 200);
+    console.log(
+      'PASS file to PostgreSQL with real CLI, completed game, archive duel, map, and original bytes',
+    );
+  } finally {
+    await app.close();
+  }
+}
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const importFile = process.argv.includes('--postgresql-import');
   const postgres = process.argv.includes('--postgresql');
-  if (postgres && !process.env.COINHUNTER_TEST_POSTGRESQL)
+  if ((postgres || importFile) && !process.env.COINHUNTER_TEST_POSTGRESQL)
     throw new Error('Set COINHUNTER_TEST_POSTGRESQL to a disposable integration database.');
-  await verifySplitBackend({ postgres: postgres ? process.env.COINHUNTER_TEST_POSTGRESQL : '' });
+  if (importFile) await verifyOperationsImport(process.env.COINHUNTER_TEST_POSTGRESQL);
+  else
+    await verifySplitBackend({ postgres: postgres ? process.env.COINHUNTER_TEST_POSTGRESQL : '' });
 }

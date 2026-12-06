@@ -66,14 +66,16 @@ public sealed partial class PostgreSqlAccountStore : IAccountStore, IDisposable
 
     public Task<T> Read<T>(Func<JsonObject, T> read) => Read(read, Collections);
 
-    public async Task<T> Read<T>(Func<JsonObject, T> read, params string[] collections)
+    public Task<T> Read<T>(Func<JsonObject, T> read, params string[] collections) =>
+        ReadTransaction(async (connection, transaction) => read(await Load(connection, transaction, SelectCollections(collections))));
+
+    internal async Task<T> ReadTransaction<T>(Func<NpgsqlConnection, NpgsqlTransaction, Task<T>> read)
     {
         try
         {
             await using var connection = await database.OpenConnectionAsync();
             await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead);
-            var data = await Load(connection, transaction, SelectCollections(collections));
-            return read(data);
+            return await read(connection, transaction);
         }
         catch (NpgsqlException) { throw Unavailable(); }
         catch (TimeoutException) { throw Unavailable(); }
@@ -94,7 +96,7 @@ public sealed partial class PostgreSqlAccountStore : IAccountStore, IDisposable
             return result;
         });
 
-    private async Task<T> WriteTransaction<T>(Func<NpgsqlConnection, NpgsqlTransaction, Task<T>> write)
+    internal async Task<T> WriteTransaction<T>(Func<NpgsqlConnection, NpgsqlTransaction, Task<T>> write)
     {
         try
         {

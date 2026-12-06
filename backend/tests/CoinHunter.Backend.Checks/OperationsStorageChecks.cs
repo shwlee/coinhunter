@@ -30,6 +30,7 @@ internal static class OperationsStorageChecks
             var settings = new StorageSettings(config);
             var store = OperationsStorage.Create(config, settings);
             using var storeLease = (IDisposable)store;
+            await CheckMaps(settings, store);
             var sources = OperationsStorage.Sources(config, settings);
             var accounts = new AccountService(store, sources);
             var owner = (await accounts.Login("owner@company.test")).Text("id");
@@ -171,6 +172,104 @@ internal static class OperationsStorageChecks
         }
         finally { data.Delete(recursive: true); }
     }
+
+    private static async Task CheckMaps(StorageSettings settings, IAccountStore store)
+    {
+        var content = new GameContent(settings);
+        var maps = OperationsStorage.Maps(settings, content, store);
+        if (maps is PostgreSqlMapStore postgres)
+        {
+            var file = new FileMapStore(settings, content, store);
+            var legacy = await file.Save(NewMap("imported-map"), 0);
+            var legacyEntry = MapEntry(await file.Registry(), "imported-map");
+            var published = await file.SetState("imported-map", legacyEntry, 1, null);
+            await file.SetState("imported-map", published, null, false);
+            legacy["name"] = "Unpublished imported draft";
+            await file.Save(legacy, 1);
+            var defaultOrder = MapIds(await file.Registry());
+            await file.Reorder(defaultOrder.Reverse().ToArray(), defaultOrder);
+
+            await ExpectFault(() => postgres.VerifyFileMapCutover(file), 503);
+            Require(await postgres.ImportFileMaps(file, apply: false) == (1, 2, false) &&
+                !(await maps.Registry()).Any(entry => entry.Text("id") == "imported-map"), "Map dry run changed PostgreSQL.");
+            Require(await postgres.ImportFileMaps(file, apply: true) == (1, 2, false), "The file map was not imported.");
+            await postgres.VerifyFileMapCutover(file);
+            Require(await postgres.ImportFileMaps(file, apply: true) == (1, 2, true), "Identical map reimport was not idempotent.");
+            Require(JsonNode.DeepEquals(await maps.Registry(), await file.Registry()), "The file map registry or order changed during import.");
+            for (var version = 1; version <= 2; version++)
+                Require(JsonNode.DeepEquals(await maps.Get("imported-map", version), await file.Get("imported-map", version)),
+                    "An imported map revision changed.");
+            await ExpectFault(() => maps.Get("imported-map", published: true), 404);
+            var imported = MapEntry(await maps.Registry(), "imported-map");
+            await maps.SetState("imported-map", imported, null, true);
+            await ExpectFault(() => postgres.ImportFileMaps(file, apply: true), 409);
+            Require(MapEntry(await maps.Registry(), "imported-map").Bool("enabled") &&
+                !MapEntry(await file.Registry(), "imported-map").Bool("enabled"), "Conflicting reimport changed a registry.");
+            Console.WriteLine("PASS file map dry run, versioned import, repeat, and conflict protection.");
+        }
+
+        var initial = await maps.Registry();
+        var sample = initial.First(entry => entry.Text("source") == "sample").Text("id");
+        var sampleMap = await maps.Get(sample, published: true);
+        await ExpectFault(() => maps.Save(sampleMap, sampleMap.Int("revision")), 403);
+        var first = await maps.Save(NewMap("contract-map"), 0);
+        await ExpectFault(() => maps.Get("contract-map", published: true), 404);
+        var firstState = MapEntry(await maps.Registry(), "contract-map");
+        await maps.SetState("contract-map", firstState, 1, null);
+
+        var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var writers = new[] { "second a", "second b" }.Select(async name =>
+        {
+            var draft = first.CloneObject();
+            draft["name"] = name;
+            await start.Task;
+            try { return await maps.Save(draft, 1); }
+            catch (ServiceFault fault) when (fault.Status == 409) { return null; }
+        }).ToArray();
+        start.SetResult();
+        var latest = (await Task.WhenAll(writers)).Single(item => item is not null)!;
+        Require(JsonNode.DeepEquals(await maps.Get("contract-map"), latest) &&
+            JsonNode.DeepEquals(await maps.Get("contract-map", published: true), first),
+            "Saving a draft changed the published version or returned the wrong draft.");
+        var state = MapEntry(await maps.Registry(), "contract-map");
+        var hidden = await maps.SetState("contract-map", state, null, false);
+        await ExpectFault(() => maps.SetState("contract-map", state, 2, null), 409);
+        var republished = await maps.SetState("contract-map", hidden, 2, null);
+        Require(republished.Int("publishedRevision") == 2 && !republished.Bool("enabled"), "Publishing a hidden map made it visible.");
+        await maps.SetState("contract-map", republished, null, true);
+        Require(JsonNode.DeepEquals(await maps.Get("contract-map", published: true), latest) &&
+            JsonNode.DeepEquals(await maps.Get("contract-map", 1), first), "A map transition changed historical data.");
+
+        var asymmetric = NewMap("asymmetric-map");
+        asymmetric["tiles"]![5] = 30;
+        await maps.Save(asymmetric, 0);
+        var badState = MapEntry(await maps.Registry(), "asymmetric-map");
+        await ExpectFault(() => maps.SetState("asymmetric-map", badState, 1, null), 400);
+        Require(MapEntry(await maps.Registry(), "asymmetric-map")["publishedRevision"] is null,
+            "Failed publication changed the published revision.");
+        var order = MapIds(await maps.Registry());
+        var reversed = order.Reverse().ToArray();
+        await maps.Reorder(reversed, order);
+        await ExpectFault(() => maps.Reorder(order, order), 409);
+        Require(MapIds(await maps.Registry()).SequenceEqual(reversed), "The requested map order was not preserved.");
+        Console.WriteLine("PASS map drafts, concurrent save, publication, visibility, history and ordering.");
+
+        JsonObject NewMap(string id)
+        {
+            var tiles = Enumerable.Range(0, 16).Select(index => (JsonNode?)JsonValue.Create(
+                index is 5 or 6 or 9 or 10 ? 10 : 0)).ToArray();
+            return new JsonObject
+            {
+                ["id"] = id, ["name"] = id, ["description"] = "", ["columns"] = 4, ["rows"] = 4,
+                ["tiles"] = new JsonArray(tiles), ["settings"] = content.Defaults
+            };
+        }
+    }
+
+    private static JsonObject MapEntry(JsonArray entries, string id) =>
+        entries.OfType<JsonObject>().Single(entry => entry.Text("id") == id);
+
+    private static string[] MapIds(JsonArray entries) => entries.Select(entry => entry.Text("id")).ToArray();
 
     private static async Task<SourceReference> StoreCode(ISourceStore store, string code)
     {

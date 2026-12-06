@@ -9,7 +9,7 @@ internal static class PostgreSqlMigrationChecks
         if (string.IsNullOrWhiteSpace(connectionString))
             throw new InvalidOperationException("Set COINHUNTER_TEST_POSTGRESQL to an empty disposable database.");
         var status = await PostgreSqlAccountStore.GetSchemaStatus(connectionString);
-        Require(status.CurrentVersion == 0 && status.TargetVersion >= 2, "An empty migration test database is required.");
+        Require(status.CurrentVersion == 0 && status.TargetVersion >= 4, "An empty migration test database is required.");
         var target = status.TargetVersion;
         await using var database = NpgsqlDataSource.Create(connectionString);
 
@@ -26,6 +26,7 @@ internal static class PostgreSqlMigrationChecks
             Require(await Scalar<string>(database, "SELECT json_agg(row_to_json(v) ORDER BY version)::text FROM coinhunter_operations.schema_version AS v") == applied,
                 "Migration rerun changed applied history.");
             Console.WriteLine($"PASS PostgreSQL schema v0 → v{target}, concurrent initialization and idempotent rerun.");
+            await OperationsImportChecks.Run(root, connectionString);
             return;
         }
 
@@ -87,6 +88,25 @@ internal static class PostgreSqlMigrationChecks
             "Legacy registration fabricated an application timestamp.");
         Require(await Scalar<bool>(database, "SELECT to_regclass('coinhunter_operations.history_owner_played_at') IS NOT NULL"),
             "Upgrade did not add the history index.");
+
+        if (target == 4)
+        {
+            await Execute(database, """
+                DROP TABLE coinhunter_operations.map_display_order, coinhunter_operations.maps, coinhunter_operations.map_revisions;
+                DELETE FROM coinhunter_operations.schema_version WHERE version = 4;
+                """);
+            Require((await PostgreSqlAccountStore.GetSchemaStatus(connectionString)) is { CurrentVersion: 3, IsCurrent: false },
+                "A pre-map schema was not reported as pending.");
+            Require((await PostgreSqlAccountStore.Migrate(connectionString)).IsCurrent && await Scalar<string>(database, records) == before,
+                "Upgrading v3 to the map schema changed existing operation records.");
+        }
+        await Execute(database, "ALTER TABLE coinhunter_operations.maps DROP CONSTRAINT maps_published_revision_fkey");
+        await ExpectFault(() => PostgreSqlAccountStore.GetSchemaStatus(connectionString), "operations_database_schema");
+        await Execute(database, """
+            ALTER TABLE coinhunter_operations.maps ADD CONSTRAINT maps_published_revision_fkey
+            FOREIGN KEY (id, published_revision) REFERENCES coinhunter_operations.map_revisions (map_id, revision)
+            DEFERRABLE INITIALLY DEFERRED;
+            """);
 
         await Execute(database, "ALTER TABLE coinhunter_operations.matches DROP CONSTRAINT matches_pkey");
         await ExpectFault(() => PostgreSqlAccountStore.GetSchemaStatus(connectionString), "operations_database_schema");

@@ -26,7 +26,7 @@ var storage = new StorageSettings(builder.Configuration);
 if (isMaintenance)
 {
     try { await Maintenance.Run(args.Skip(1).ToArray(), storage, builder.Configuration); }
-    catch (Exception error) when (error is ServiceFault or IOException or InvalidOperationException or ArgumentException)
+    catch (Exception error) when (error is ServiceFault or IOException or InvalidDataException or System.Text.Json.JsonException or InvalidOperationException or ArgumentException)
     {
         Console.Error.WriteLine(error is ServiceFault ? error.Message : "Maintenance failed. Verify arguments, storage/export integrity, and stop Operations first.");
         Environment.ExitCode = 1;
@@ -40,7 +40,8 @@ builder.Services.AddSingleton<GameContent>();
 builder.Services.AddSingleton<AlgorithmLanguages>();
 builder.Services.AddSingleton<IAccountStore>(services => OperationsStorage.Create(services.GetRequiredService<IConfiguration>(), storage));
 builder.Services.AddSingleton<ISourceStore>(services => OperationsStorage.Sources(services.GetRequiredService<IConfiguration>(), storage));
-builder.Services.AddSingleton<IMapStore, FileMapStore>();
+builder.Services.AddSingleton<IMapStore>(services => OperationsStorage.Maps(storage,
+    services.GetRequiredService<GameContent>(), services.GetRequiredService<IAccountStore>()));
 builder.Services.AddSingleton<AccountService>();
 builder.Services.AddSingleton<SessionService>();
 builder.Services.AddSingleton<IGoogleIdentityVerifier, GoogleIdentityVerifier>();
@@ -73,7 +74,13 @@ var app = builder.Build();
 try
 {
     if (app.Services.GetRequiredService<IAccountStore>() is PostgreSqlAccountStore database)
+    {
         await database.VerifySchema();
+        await OperationsFileMigration.VerifyCutover(storage, database);
+        var content = app.Services.GetRequiredService<GameContent>();
+        var maps = (PostgreSqlMapStore)app.Services.GetRequiredService<IMapStore>();
+        await maps.VerifyFileMapCutover(new FileMapStore(storage, content, database));
+    }
 }
 catch (ServiceFault error)
 {

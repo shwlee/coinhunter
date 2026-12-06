@@ -11,12 +11,7 @@ public sealed class MapsController(SessionService sessions, IMapStore maps, Game
 {
     private async Task<JsonObject> Entry(string id) => (await maps.Registry()).OfType<JsonObject>().SingleOrDefault(entry => entry.Text("id") == id) ?? throw new ServiceFault(404, "맵을 찾을 수 없습니다.");
     [HttpGet("/api/maps")]
-    public async Task<IActionResult> Published()
-    {
-        var list = new JsonArray();
-        foreach (var entry in (await maps.Registry()).OfType<JsonObject>().Where(entry => entry.Bool("enabled") && entry["publishedRevision"] is not null)) list.Add(await maps.Get(entry.Text("id"), published: true));
-        return Ok(new { maps = list });
-    }
+    public async Task<IActionResult> Published() => Ok(new { maps = await maps.Published() });
     [HttpGet("/api/admin/maps")]
     public async Task<IActionResult> List()
     {

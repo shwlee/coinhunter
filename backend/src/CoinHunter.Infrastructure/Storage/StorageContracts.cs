@@ -88,6 +88,7 @@ public interface ISourceStore
 public interface IMapStore
 {
     Task<JsonArray> Registry();
+    Task<JsonArray> Published();
     Task<JsonObject> Get(string id, int? revision = null, bool published = false);
     Task<JsonObject> Save(JsonObject document, int expectedRevision);
     Task<JsonObject> SetState(string id, JsonObject expected, int? publishRevision, bool? enabled);

@@ -25,7 +25,11 @@ internal static class PostgreSqlMigrations
         await using var connection = await database.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
         var status = CheckHistory(await ReadHistory(connection, transaction, cancellationToken));
-        if (status.IsCurrent) await ValidateBaseline(connection, transaction, cancellationToken);
+        if (status.IsCurrent)
+        {
+            await ValidateBaseline(connection, transaction, cancellationToken);
+            await ValidateMapSchema(connection, transaction, cancellationToken);
+        }
         return status;
     }
 
@@ -36,7 +40,11 @@ internal static class PostgreSqlMigrations
         await AcquireWriterLock(connection, transaction);
         var status = CheckHistory(await ReadHistory(connection, transaction, CancellationToken.None));
         if (status.CurrentVersion > 0) await ValidateBaseline(connection, transaction);
-        if (status.IsCurrent) return status;
+        if (status.IsCurrent)
+        {
+            await ValidateMapSchema(connection, transaction);
+            return status;
+        }
 
         var baseline = Catalog.Value[0];
         if (status.CurrentVersion == 0)
@@ -63,6 +71,7 @@ internal static class PostgreSqlMigrations
 
         var updated = CheckHistory(await ReadHistory(connection, transaction, CancellationToken.None));
         if (!updated.IsCurrent) throw InvalidHistory("스키마 변경 후 적용 이력이 일치하지 않습니다.");
+        await ValidateMapSchema(connection, transaction);
         await transaction.CommitAsync();
         return updated;
     }
@@ -202,6 +211,60 @@ internal static class PostgreSqlMigrations
             """, connection, transaction);
         if (await constraints.ExecuteScalarAsync(cancellationToken) is string missing && missing.Length > 0)
             throw InvalidHistory($"DB에 기존 v1 스키마의 필수 제약이 없습니다. {missing}");
+    }
+
+    private static async Task ValidateMapSchema(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        CancellationToken cancellationToken = default)
+    {
+        await using var command = new NpgsqlCommand($"""
+            WITH expected_columns (table_name, column_name, data_type, is_nullable) AS (
+                VALUES ('maps', 'id', 'text', 'NO'), ('maps', 'draft_revision', 'integer', 'NO'),
+                       ('maps', 'published_revision', 'integer', 'YES'), ('maps', 'enabled', 'boolean', 'NO'),
+                       ('maps', 'sort_order', 'integer', 'NO'), ('map_revisions', 'map_id', 'text', 'NO'),
+                       ('map_revisions', 'revision', 'integer', 'NO'), ('map_revisions', 'document', 'jsonb', 'NO'),
+                       ('map_display_order', 'singleton', 'boolean', 'NO'), ('map_display_order', 'ids', 'text[]', 'NO')
+            ), expected_constraints (table_name, constraint_name, key_columns, referenced_table, referenced_columns, deferred) AS (
+                VALUES ('maps', 'maps_pkey', ARRAY['id'], NULL, NULL, false),
+                       ('maps', 'maps_draft_revision_fkey', ARRAY['id','draft_revision'], 'map_revisions', ARRAY['map_id','revision'], true),
+                       ('maps', 'maps_published_revision_fkey', ARRAY['id','published_revision'], 'map_revisions', ARRAY['map_id','revision'], true),
+                       ('map_revisions', 'map_revisions_pkey', ARRAY['map_id','revision'], NULL, NULL, false),
+                       ('map_revisions', 'map_revisions_map_id_fkey', ARRAY['map_id'], 'maps', ARRAY['id'], false),
+                       ('map_display_order', 'map_display_order_pkey', ARRAY['singleton'], NULL, NULL, false)
+            )
+            SELECT COALESCE((
+                SELECT format('%s.%s', e.table_name, e.column_name)
+                FROM expected_columns AS e WHERE NOT EXISTS (
+                    SELECT 1 FROM information_schema.columns AS c
+                    WHERE c.table_schema = '{Schema}' AND c.table_name = e.table_name AND c.column_name = e.column_name
+                    AND (CASE WHEN c.data_type = 'ARRAY' AND c.udt_name = '_text' THEN 'text[]' ELSE c.data_type END) = e.data_type
+                    AND c.is_nullable = e.is_nullable
+                )
+                UNION ALL
+                SELECT format('%s.%s', e.table_name, e.constraint_name)
+                FROM expected_constraints AS e WHERE NOT EXISTS (
+                    SELECT 1 FROM pg_catalog.pg_constraint AS c
+                    WHERE c.conrelid = to_regclass(format('%I.%I', '{Schema}', e.table_name))
+                    AND c.conname = e.constraint_name AND c.convalidated
+                    AND c.condeferrable = e.deferred AND c.condeferred = e.deferred
+                    AND e.key_columns = ARRAY(
+                        SELECT a.attname::text FROM unnest(c.conkey) WITH ORDINALITY AS k(number, position)
+                        JOIN pg_catalog.pg_attribute AS a ON a.attrelid = c.conrelid AND a.attnum = k.number
+                        ORDER BY k.position
+                    )
+                    AND (e.referenced_table IS NULL AND c.contype = 'p' OR
+                        e.referenced_table IS NOT NULL AND c.contype = 'f' AND c.confrelid =
+                            to_regclass(format('%I.%I', '{Schema}', COALESCE(e.referenced_table, e.table_name)))
+                        AND c.confdeltype = 'a' AND c.confupdtype = 'a' AND e.referenced_columns = ARRAY(
+                            SELECT a.attname::text FROM unnest(c.confkey) WITH ORDINALITY AS k(number, position)
+                            JOIN pg_catalog.pg_attribute AS a ON a.attrelid = c.confrelid AND a.attnum = k.number
+                            ORDER BY k.position
+                        ))
+                )
+                LIMIT 1
+            ), '')
+            """, connection, transaction);
+        if (await command.ExecuteScalarAsync(cancellationToken) is string missing && missing.Length > 0)
+            throw InvalidHistory($"DB에 맵 저장 필수 구조가 없습니다. {missing}");
     }
 
     private static async Task RecordBaseline(NpgsqlConnection connection, NpgsqlTransaction transaction, Migration baseline, bool legacy)

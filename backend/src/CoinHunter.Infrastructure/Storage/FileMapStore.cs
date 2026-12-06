@@ -64,44 +64,53 @@ public static partial class MapRules
 public sealed class FileMapStore(StorageSettings settings, GameContent content, IAccountStore writerLease) : IMapStore
 {
     private readonly SemaphoreSlim gate = new(1);
+    private readonly MapCatalog catalog = new(content);
     private string RegistryPath => Path.Combine(settings.DataRoot, "maps/registry.json");
     private Task<JsonObject> Custom() => AtomicFile.Read(RegistryPath, new JsonObject { ["schemaVersion"] = 1, ["maps"] = new JsonArray() });
+    private static IEnumerable<JsonObject> CustomEntries(JsonObject registry) => registry["maps"]!.AsArray().OfType<JsonObject>();
+    private static string[]? DisplayOrder(JsonObject registry) =>
+        (registry["displayOrder"] as JsonArray)?.Select(id => id!.GetValue<string>()).ToArray();
+    internal async Task<bool> HasSavedState()
+    {
+        var registry = await Custom();
+        return registry["maps"] is not JsonArray { Count: 0 } || registry["displayOrder"] is not null;
+    }
+
     private async Task<JsonArray> Entries()
     {
         _ = writerLease; // Same process owns the only operations writer lease.
         var custom = await Custom();
-        var values = content.Value["samples"]!.AsArray().Select(sample => sample!["entry"]!.CloneObject())
-            .Concat(custom["maps"]!.AsArray().OfType<JsonObject>().Select(entry => { var value = entry.CloneObject(); value["source"] = "custom"; return value; }))
-            .OrderBy(entry => entry.Int("order")).ThenBy(entry => entry.Text("id")).ToList();
-        if (values.Select(entry => entry.Text("id")).Distinct().Count() != values.Count) throw new InvalidDataException("Duplicate map id.");
-        if (custom["displayOrder"] is JsonArray order)
-        {
-            values = values.OrderBy(entry => { var index = order.ToList().FindIndex(id => id!.GetValue<string>() == entry.Text("id")); return index < 0 ? int.MaxValue : index; }).ToList();
-            for (var i = 0; i < values.Count; i++) values[i]["order"] = i + 1;
-        }
-        return new JsonArray(values.Select(value => (JsonNode)value).ToArray());
+        return catalog.Entries(CustomEntries(custom), DisplayOrder(custom));
     }
     public async Task<JsonArray> Registry() { await gate.WaitAsync(); try { return await Entries(); } finally { gate.Release(); } }
+    public async Task<JsonArray> Published()
+    {
+        await gate.WaitAsync();
+        try
+        {
+            var maps = new JsonArray();
+            foreach (var entry in (await Entries()).OfType<JsonObject>().Where(entry => entry.Bool("enabled") && entry["publishedRevision"] is not null))
+                maps.Add(await Read(entry, entry.Int("publishedRevision")));
+            return maps;
+        }
+        finally { gate.Release(); }
+    }
+
     private async Task<JsonObject> Read(JsonObject entry, int revision)
     {
         var id = entry.Text("id");
         if (!MapRules.IdPattern().IsMatch(id) || revision < 1) throw new ServiceFault(400, "맵 참조를 확인하세요.");
-        var map = entry.Text("source") == "sample"
-            ? content.Value["samples"]!.AsArray().Single(sample => sample!["entry"]!.Text("id") == id)!["document"]!.CloneObject()
-            : await AtomicFile.Read(Path.Combine(settings.DataRoot, "maps", id, revision + ".json"), new JsonObject());
-        if (map.Text("id") != id || map.Int("revision") != revision) throw new ServiceFault(404, "맵 버전을 찾을 수 없습니다.");
-        MapRules.Validate(map, content, false);
-        return map;
+        if (entry.Text("source") == "sample") return catalog.ReadSample(entry, revision);
+        var map = await AtomicFile.Read(Path.Combine(settings.DataRoot, "maps", id, revision + ".json"), new JsonObject());
+        return catalog.ValidateRevision(map, id, revision);
     }
     public async Task<JsonObject> Get(string id, int? revision = null, bool published = false)
     {
         await gate.WaitAsync();
         try
         {
-            var entry = (await Entries()).OfType<JsonObject>().SingleOrDefault(entry => entry.Text("id") == id) ?? throw new ServiceFault(404, "맵을 찾을 수 없습니다.");
-            if (published && (!entry.Bool("enabled") || entry["publishedRevision"] is null)) throw new ServiceFault(404, "게시된 맵을 찾을 수 없습니다.");
-            var version = revision ?? (published ? entry.Int("publishedRevision") : entry.Int("draftRevision", entry.Int("publishedRevision")));
-            return await Read(entry, version);
+            var entry = MapCatalog.Find((await Entries()).OfType<JsonObject>(), id) ?? throw new ServiceFault(404, "맵을 찾을 수 없습니다.");
+            return await Read(entry, MapCatalog.SelectRevision(entry, revision, published));
         }
         finally { gate.Release(); }
     }
@@ -111,16 +120,12 @@ public sealed class FileMapStore(StorageSettings settings, GameContent content, 
         try
         {
             var id = document.Text("id"); var entries = await Entries();
-            var current = entries.OfType<JsonObject>().SingleOrDefault(entry => entry.Text("id") == id);
-            if (current?.Text("source") == "sample") throw new ServiceFault(403, "기본 샘플은 읽기 전용입니다.");
-            if ((current?.Int("draftRevision") ?? 0) != expectedRevision) throw new ServiceFault(409, "맵이 변경되었습니다. 최신 버전을 다시 불러오세요.");
-            var saved = document.CloneObject(); saved["schemaVersion"] = 1; saved["revision"] = expectedRevision + 1;
-            MapRules.Validate(saved, content, false);
+            var saved = catalog.PrepareDraft(document, expectedRevision, MapCatalog.Find(entries.OfType<JsonObject>(), id));
             var registry = await Custom(); var list = registry["maps"]!.AsArray();
-            var entry = list.OfType<JsonObject>().SingleOrDefault(entry => entry.Text("id") == id);
+            var entry = MapCatalog.Find(CustomEntries(registry), id);
             if (entry is null)
             {
-                entry = new JsonObject { ["id"] = id, ["publishedRevision"] = null, ["enabled"] = false, ["order"] = entries.Count + 1 };
+                entry = MapCatalog.NewEntry(id, entries.Count + 1);
                 list.Add(entry);
             }
             entry["draftRevision"] = expectedRevision + 1;
@@ -136,26 +141,11 @@ public sealed class FileMapStore(StorageSettings settings, GameContent content, 
         try
         {
             var registry = await Custom();
-            var entry = registry["maps"]!.AsArray().OfType<JsonObject>().SingleOrDefault(entry => entry.Text("id") == id) ?? throw new ServiceFault(403, "관리자 맵을 선택하세요.");
-            if (expected.Int("draftRevision") < 1 || expected["publishedRevision"] is not null && expected.Int("publishedRevision") < 1 || expected["enabled"] is null) throw new ServiceFault(400, "이전 맵 상태를 확인하세요.");
-            _ = expected.Bool("enabled");
-            foreach (var key in new[] { "draftRevision", "publishedRevision", "enabled" })
-                if (!expected.ContainsKey(key) || !JsonNode.DeepEquals(entry[key], expected[key])) throw new ServiceFault(409, "맵 상태가 변경되었습니다. 최신 목록을 확인하세요.");
-            if (publishRevision is int revision)
-            {
-                if (entry.Int("draftRevision") != revision) throw new ServiceFault(409, "최신 저장 버전만 게시할 수 있습니다.");
-                var readEntry = entry.CloneObject(); readEntry["source"] = "custom";
-                MapRules.Validate(await Read(readEntry, revision), content, true);
-                if (entry["publishedRevision"] is null) entry["enabled"] = true;
-                entry["publishedRevision"] = revision;
-            }
-            else
-            {
-                if (entry["publishedRevision"] is null || enabled is null) throw new ServiceFault(400, "게시된 맵과 표시 설정을 확인하세요.");
-                entry["enabled"] = enabled;
-            }
+            var entry = MapCatalog.Find(CustomEntries(registry), id) ?? throw new ServiceFault(403, "관리자 맵을 선택하세요.");
+            var readEntry = MapCatalog.WithSource(entry);
+            await catalog.ApplyState(entry, expected, publishRevision, enabled, revision => Read(readEntry, revision));
             await AtomicFile.Json(RegistryPath, registry);
-            var result = entry.CloneObject(); result["source"] = "custom"; return result;
+            return MapCatalog.WithSource(entry);
         }
         finally { gate.Release(); }
     }
@@ -164,11 +154,52 @@ public sealed class FileMapStore(StorageSettings settings, GameContent content, 
         await gate.WaitAsync();
         try
         {
-            var current = (await Entries()).Select(entry => entry!.Text("id")).ToArray();
-            if (!expectedIds.SequenceEqual(current)) throw new ServiceFault(409, "맵 순서가 변경되었습니다.");
-            if (ids.Length != current.Length || ids.Distinct().Count() != ids.Length || ids.Except(current).Any()) throw new ServiceFault(400, "전체 맵을 중복 없이 지정하세요.");
+            MapCatalog.ValidateOrder(await Entries(), ids, expectedIds);
             var registry = await Custom(); registry["displayOrder"] = new JsonArray(ids.Select(id => (JsonNode)JsonValue.Create(id)!).ToArray());
             await AtomicFile.Json(RegistryPath, registry);
+        }
+        finally { gate.Release(); }
+    }
+
+    internal async Task<(List<(JsonObject Entry, List<JsonObject> Revisions)> Maps, string[]? Order)> ReadForImport()
+    {
+        await gate.WaitAsync();
+        try
+        {
+            var registry = await Custom();
+            if (registry.Int("schemaVersion") != 1 || registry["maps"] is not JsonArray rows ||
+                rows.Any(row => row is not JsonObject) ||
+                registry["displayOrder"] is not null &&
+                (registry["displayOrder"] is not JsonArray ordered ||
+                 ordered.Any(value => value is not JsonValue text || !text.TryGetValue<string>(out _))))
+                throw new ServiceFault(400, "파일 맵 목록 형식을 확인하세요.");
+            var order = DisplayOrder(registry);
+            if (order is not null && (order.Any(id => !MapRules.IdPattern().IsMatch(id)) || order.Distinct().Count() != order.Length))
+                throw new ServiceFault(400, "파일 맵 표시 순서를 확인하세요.");
+            var maps = new List<(JsonObject Entry, List<JsonObject> Revisions)>();
+            var ids = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var row in CustomEntries(registry))
+            {
+                var id = row.Text("id");
+                var published = row.Int("publishedRevision");
+                var draft = row.Int("draftRevision", published);
+                if (!MapRules.IdPattern().IsMatch(id) || !ids.Add(id) || catalog.SampleEntry(id) is not null ||
+                    draft < 1 || published < 0 || published > draft || row["publishedRevision"] is not null && published == 0 ||
+                    row["enabled"] is null || row.Bool("enabled") && published == 0)
+                    throw new ServiceFault(400, $"파일 맵 상태를 확인하세요. ({id})");
+                var entry = MapCatalog.WithSource(row);
+                entry["draftRevision"] = draft;
+                entry["order"] = row.Int("order");
+                var versions = new List<JsonObject>();
+                for (long version = 1; version <= draft; version++)
+                {
+                    var map = await Read(entry, (int)version);
+                    if (published == version) MapRules.Validate(map, content, true);
+                    versions.Add(map);
+                }
+                maps.Add((entry, versions));
+            }
+            return (maps, order);
         }
         finally { gate.Release(); }
     }

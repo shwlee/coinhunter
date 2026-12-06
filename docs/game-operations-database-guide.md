@@ -1,6 +1,6 @@
 # 게임 운영 서비스에서 PostgreSQL 사용하기
 
-.NET 운영 API는 PostgreSQL에 계정, Google 신원, 관리자 권한, 알고리즘 메타데이터와 검사 결과, 경기 상태·결과·이력을 저장한다. FE는 운영 API를 호출한다. 알고리즘 원문과 재대결용 코드 사본은 운영 서비스의 파일 볼륨에 보관한다. 맵 설정과 게임 엔진의 턴별 JSONL도 각 서비스의 파일 저장소에 보관한다.
+.NET 운영 API는 PostgreSQL에 계정, Google 신원, 관리자 권한, 알고리즘 메타데이터와 검사 결과, 경기 상태·결과·이력, 관리자 맵 리비전·게시 상태·표시 순서를 저장한다. FE는 운영 API를 호출한다. 알고리즘 원문과 재대결용 코드 사본은 운영 서비스의 파일 볼륨에 보관한다. 턴별 JSONL은 실행 서비스의 파일 볼륨에 보관한다.
 
 ## 로컬 설정
 
@@ -26,16 +26,16 @@ Windows 개발 환경의 테스트 DB 주소는 `127.0.0.1:5433`이고 데이터
    npm --prefix backend run maintenance -- migrate-postgres
    ```
 
-3. `backend/.env`에 `Backend__OperationsStore=postgresql`을 추가하고 루트에서 `npm start`를 실행한다. `npm start`의 FE·BE는 각각 `frontend/.env`, `backend/.env`를 읽는다. PowerShell에서 `$env:Backend__OperationsStore = 'postgresql'`로 지정한 값은 같은 이름의 파일 설정보다 우선한다.
+3. `backend/.env`에 `Backend__OperationsStore=postgresql`을 추가한다. 기존 파일 데이터가 있으면 아래 이전 절차를 먼저 수행하고 루트에서 `npm start`를 실행한다. `npm start`의 FE·BE는 각각 `frontend/.env`, `backend/.env`를 읽는다. PowerShell에서 `$env:Backend__OperationsStore = 'postgresql'`로 지정한 값은 같은 이름의 파일 설정보다 우선한다.
 
-`Backend__OperationsStore=file` 또는 설정이 비어 있으면 파일 모드로 시작한다. 빈 DB로 전환한 뒤에는 기존 파일 모드에서 작성한 알고리즘과 경기 이력을 별도 이전해야 한다.
+`Backend__OperationsStore=file` 또는 설정이 비어 있으면 파일 모드로 시작한다. 기존 데이터의 PostgreSQL 전환에는 `migrate-operations`를 사용한다.
 
 ## 기존 PostgreSQL DB 업그레이드
 
 - `postgres-status`는 현재 버전과 빌드가 요구하는 버전을 표시한다. 스키마가 비어 있으면 `v0`, 적용을 마쳤으면 `current`가 표시된다.
 - 운영 API를 종료한 상태에서 새 빌드의 `migrate-postgres`를 실행한다. 빈 DB는 모든 버전을 순서대로 적용한다. 기존 DB는 열 형식과 필수 기본 키·외래 키·유일 인덱스를 확인한 뒤 새 버전을 적용한다. 기존 v1은 검증을 통과하면 적용 이력을 등록한다. `initialize-postgres`도 같은 명령으로 동작한다.
 - 스키마 변경과 버전 기록은 같은 트랜잭션에서 처리한다. SQL 적용에 실패하면 이번 호출에서 실행한 변경이 롤백된다. 연결이 끊겨 적용 결과가 불확실하면 `postgres-status`로 확인한 뒤 다시 실행한다.
-- 적용된 버전은 SQL 체크섬과 함께 기록한다. 새 스키마 변경은 `backend/src/CoinHunter.Infrastructure/Storage/PostgreSql/`에 다음 번호의 SQL 파일로 추가한다. v2는 알고리즘 소유자와 경기 이력 조회 인덱스를 추가하며, v3는 경기 이력 인덱스를 커서 조회 순서에 맞춘다.
+- 적용된 버전은 SQL 체크섬과 함께 기록한다. 새 스키마 변경은 `backend/src/CoinHunter.Infrastructure/Storage/PostgreSql/`에 다음 번호의 SQL 파일로 추가한다. v2는 알고리즘 소유자와 경기 이력 조회 인덱스를 추가하며, v3는 경기 이력 인덱스를 커서 조회 순서에 맞춘다. v4는 맵 리비전·게시 상태·표시 순서 테이블을 추가한다.
 
 빌드 후 스키마 전용 회귀 검사를 실행하려면 각 검사마다 별도의 빈 DB를 준비하고 연결 문자열을 `COINHUNTER_TEST_POSTGRESQL`에 설정한다. 저장소 루트에서 아래 명령의 마지막 인자를 `fresh` 또는 `upgrade`로 지정한다.
 
@@ -43,6 +43,38 @@ Windows 개발 환경의 테스트 DB 주소는 `127.0.0.1:5433`이고 데이터
 $testBackendRoot = (Resolve-Path backend).Path
 dotnet run --project backend/tests/CoinHunter.Backend.Checks --no-build -- $testBackendRoot postgresql-migrations fresh
 ```
+
+## 기존 파일 운영 데이터를 PostgreSQL로 이전
+
+1. 파일 모드에서 진행 경기를 마치고 결과 반영을 기다린 뒤 운영 API를 종료한다. 기존 `Backend:DataRoot`의 `accounts/store.json`, `accounts/sources/`, `maps/`와 같은 시점의 실행 볼륨을 함께 백업한다.
+2. 같은 `Backend:DataRoot`를 유지하고 PostgreSQL 설정을 적용한다. `migrate-postgres`로 대상 DB 스키마를 준비한 뒤 사전 점검을 실행한다.
+
+   ```powershell
+   npm --prefix backend run maintenance -- migrate-operations
+   npm --prefix backend run maintenance -- migrate-operations --apply
+   ```
+
+3. 사전 점검에서 계정·Google 신원·알고리즘·완료 경기·경기 이력·코드 파일과 맵 리비전 수를 확인한다. 진행 중 경기나 종료 확인 대기가 있으면 파일 모드에서 정리한 뒤 다시 점검한다. 적용 후에 운영 API를 PostgreSQL 모드로 시작하고 재로그인한다.
+
+사용자 UUID·권한·Google 신원, 알고리즘 리비전, 완료 경기 결과와 로그 참조, 재대결용 코드, 맵의 게시 버전과 표시 순서를 보존한다. 파일 원문은 바이트와 SHA-256을 확인한 뒤 `accounts/postgresql-sources/`로 복사한다. 구형 인라인 원문은 파일로 변환한다. 세션은 새 로그인으로 발급하며, 실행 JSONL과 결과 영수증은 실행 볼륨을 계속 사용한다.
+
+대상 DB는 비어 있거나 이전 데이터와 정확히 일치해야 한다. 맵을 먼저 이전했다면 파일의 맵 상태와 일치할 때 재사용한다. PostgreSQL에서 새 쓰기를 열기 전에 같은 명령으로 이전 결과를 대조할 수 있다. DB 반영에 실패하면 계정·경기·맵 변경이 함께 롤백된다. 이미 복사한 원문은 보존하고 재시도에서 내용이 일치하는 파일을 재사용한다. 파일 모드 데이터가 있고 PostgreSQL 운영 테이블이 비어 있으면 새 운영 API가 이전을 안내하며 기동을 중단한다.
+
+## 맵만 PostgreSQL로 이전
+
+1. 운영 API를 종료하고 기존 `Backend:DataRoot` 아래의 `maps/`를 백업한다. 같은 데이터 루트와 PostgreSQL 연결을 설정하고 `migrate-postgres`로 v4를 적용한다.
+2. 저장소 루트에서 사전 점검을 실행한다. 검사한 맵과 리비전 수를 확인한 뒤 `--apply`를 실행한다.
+
+   ```powershell
+   npm --prefix backend run maintenance -- migrate-maps
+   npm --prefix backend run maintenance -- migrate-maps --apply
+   ```
+
+3. 운영 API를 시작하고 관리자 맵 목록에서 최신 초안·이전 리비전·게시 여부·표시 순서를 확인한다. 플레이 화면에서 기존 게시 맵을 선택해 실행한다.
+
+가져오기는 기존 파일을 보존하며, 같은 데이터가 이미 DB에 있으면 재실행할 수 있다. 대상 DB에 다른 맵이나 표시 순서가 있으면 충돌을 반환한다. 기존 파일 맵이 있는데 DB에 맵과 표시 순서가 모두 비어 있으면 운영 API가 이전을 안내하고 기동을 중단한다.
+
+맵 리비전과 최신 초안·게시 포인터는 같은 트랜잭션에서 반영한다. 기본 샘플의 내용은 빌드에 포함한 읽기 전용 맵을 사용하며, 관리자 맵과 함께 지정한 표시 순서는 DB에 저장한다.
 
 ## 연결과 저장 확인
 
@@ -93,4 +125,4 @@ PostgreSQL을 검증할 때는 빌드 후 `COINHUNTER_TEST_POSTGRESQL`에 별도
 - 배포 시 Azure Key Vault 연동으로 같은 구성 키 `ConnectionStrings:Operations`에 값을 공급하도록 계획하고 있다. 현재 구현은 운영 API 프로세스에 전달된 환경 변수로 연결할 수 있다.
 - `migrate-postgres`를 실행한 뒤 운영 API를 시작하고 준비 상태를 확인한다. 코드 원문과 경기 코드 사본을 재시작 후에도 읽을 수 있도록 운영 데이터 경로에 영구 볼륨을 연결한다. 백업·복원 시 DB와 원문 파일 볼륨의 시점을 함께 관리한다.
 
-배포 네트워크, 데이터 이전, 맵 저장 전환은 [운영 DB와 로그 저장 계획](game-operations-database-plan.md)에서 확인할 수 있다.
+실제 운영 전환, 백업 복원과 로그 운영은 [운영 DB와 로그 저장 계획](game-operations-database-plan.md)에서 확인할 수 있다.

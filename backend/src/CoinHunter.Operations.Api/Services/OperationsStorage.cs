@@ -22,6 +22,11 @@ public static class OperationsStorage
             ? new PostgreSqlAccountStore(settings, ConnectionString(configuration))
             : new FileAccountStore(settings);
 
+    public static IMapStore Maps(StorageSettings settings, GameContent content, IAccountStore store) =>
+        store is PostgreSqlAccountStore database
+            ? new PostgreSqlMapStore(database, content)
+            : new FileMapStore(settings, content, store);
+
     public static FileSourceStore Sources(IConfiguration configuration, StorageSettings settings) =>
         new(Path.Combine(settings.DataRoot, "accounts", UsesPostgreSql(configuration) ? "postgresql-sources" : "sources"),
             preserveLanguageExtension: true);
