@@ -227,17 +227,22 @@ try {
   const maps = (await (await page.request.get(base + '/api/maps')).json()).maps;
   const custom = maps.find((map) => map.name === 'split browser map');
   assert.ok(custom);
+  const removedResponse = await page.request.post(base + '/api/algorithms', {
+    data: { name: '다른 탭에서 삭제한 코드', source: example },
+  });
+  assert.equal(removedResponse.status(), 201, await removedResponse.text());
+  const removedCode = await removedResponse.json();
   await page.goto(base + '/game');
   await page.locator('#map-select option').first().waitFor({ state: 'attached' });
-  async function selectSavedMatch(algorithmId) {
-    await page.selectOption('#saved-current', algorithmId);
+  async function advanceToStart() {
     await page.click('#file-next');
     await page.locator('#settings-step').waitFor({ state: 'visible' });
     await page.selectOption('#map-select', custom.id);
     await page.click('#settings-next');
     await page.click('#position-next');
   }
-  await selectSavedMatch(homeAlgorithmId);
+  await page.selectOption('#saved-current', homeAlgorithmId);
+  await advanceToStart();
   assert.equal(
     (await page.request.delete(base + `/api/algorithms/${homeAlgorithmId}?revision=1`)).status(),
     200,
@@ -257,10 +262,48 @@ try {
     .waitFor({ state: 'detached' });
   assert.equal(await page.locator('#saved-current').inputValue(), '');
 
-  const matchAlgorithm = await (
-    await page.request.get(base + `/api/algorithms/${workbenchAlgorithmId}?metadata=1`)
-  ).json();
-  await selectSavedMatch(workbenchAlgorithmId);
+  assert.equal(
+    (await page.request.delete(base + `/api/algorithms/${removedCode.id}?revision=1`)).status(),
+    200,
+  );
+  const removedSource = page.waitForResponse(
+    (item) =>
+      item.url().endsWith(`/api/algorithms/${removedCode.id}/source`) && item.status() === 404,
+  );
+  await page.selectOption('#saved-current', removedCode.id);
+  await removedSource;
+  await page
+    .locator(`#saved-current option[value="${removedCode.id}"]`)
+    .waitFor({ state: 'detached' });
+  await page
+    .locator('#file-validation.error')
+    .filter({ hasText: '다른 코드를 선택하세요' })
+    .waitFor();
+  assert.equal(await page.locator('#saved-current').inputValue(), '');
+  assert.equal(await page.locator('#file-next').isDisabled(), true);
+
+  const codeUrl = base + `/api/algorithms/${workbenchAlgorithmId}`;
+  const currentAlgorithm = await (await page.request.get(codeUrl + '?metadata=1')).json();
+  await page.selectOption('#saved-current', workbenchAlgorithmId);
+  await page.waitForFunction(() => !document.querySelector('#file-next').disabled);
+  const revisedSource = example + '\n// refreshed for gameplay';
+  const revised = await page.request.put(codeUrl, {
+    data: {
+      name: currentAlgorithm.name,
+      revision: currentAlgorithm.revision,
+      source: revisedSource,
+    },
+  });
+  assert.equal(revised.status(), 200, await revised.text());
+  const matchAlgorithm = await revised.json();
+  const reloaded = page.waitForResponse(
+    (item) => item.url() === codeUrl + '/source' && item.status() === 200,
+  );
+  await page.click('#refresh-library');
+  assert.equal(await (await reloaded).text(), revisedSource);
+  const validation = page.waitForRequest((item) => item.url().includes('/api/game/validate?'));
+  await advanceToStart();
+  assert.equal((await validation).postData(), revisedSource);
   let releasePreparation;
   const preparationGate = new Promise((resolve) => (releasePreparation = resolve));
   const holdPreparation = async (route) => {

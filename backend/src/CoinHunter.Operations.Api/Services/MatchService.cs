@@ -31,18 +31,45 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
             if (mode == "duel" && (scope.Kind != "user" || dummy != 0 || string.IsNullOrEmpty(input.Text("opponentHistoryId"))) ||
                 mode == "practice" && input.ContainsKey("opponentHistoryId") || input.ContainsKey("opponentSource") || input.ContainsKey("opponentAlgorithmId"))
                 throw new ServiceFault(400, "이전 경기 대결은 로그인 후 본인의 경기 기록으로만 가능합니다.");
+            var algorithmId = input["algorithmId"] is null ? null : input.Text("algorithmId");
+            int? expectedRevision = input.ContainsKey("algorithmRevision") ? input.Int("algorithmRevision") : null;
+            if (expectedRevision is <= 0 || expectedRevision is not null && algorithmId is null)
+                throw new ServiceFault(400, "저장 알고리즘 ID와 1 이상의 리비전을 함께 지정하세요.");
+            if (algorithmId is not null)
+            {
+                if (scope.Kind != "user") throw new ServiceFault(401, "로그인이 필요합니다.");
+                if (upload is not null || input.ContainsKey("source")) throw new ServiceFault(400, "파일과 저장 알고리즘 중 하나만 선택하세요.");
+            }
+            else if (upload is null) throw new ServiceFault(400, "알고리즘 코드가 필요합니다.");
+
+            var requestKey = Guid.NewGuid();
+            if (idempotencyKey is not null && (!Guid.TryParseExact(idempotencyKey, "D", out requestKey) || requestKey == Guid.Empty))
+                throw new ServiceFault(400, "Idempotency-Key는 UUID 형식이어야 합니다.");
+            if (idempotencyKey is not null && await store.FindMatchRequest(owner, requestKey) is { } existing)
+            {
+                // A registered match owns its source snapshots even if the originals change.
+                var registered = existing["request"]!.Deserialize<ExecutionRequest>(Protocol.JsonOptions)!;
+                var hashes = registered.Participants.Select(player => player.Source.Sha256).ToArray();
+                if (upload is not null) hashes[0] = upload.Sha256;
+                var retryFingerprint = Fingerprint(input, hashes, registered.Participants.Select(player => player.Language).ToArray());
+                if (existing.Text("fingerprint") != retryFingerprint || existing.Bool("waitForStart") != waitForStart)
+                    throw new ServiceFault(409, "요청 ID의 내용이 이전과 다릅니다.");
+                if (waitForStart)
+                {
+                    var prepared = await execution.Call(HttpMethod.Get, $"/internal/v1/matches/{existing.Text("id")}");
+                    if (prepared.Text("state") != "prepared" || existing.Bool("startRequested") || existing.Text("stopReason").Length > 0)
+                        throw new ServiceFault(409, "준비가 끝난 대기 중 경기만 다시 확인할 수 있습니다.");
+                }
+                return existing.Text("id");
+            }
+
             var map = await maps.Get(input.Text("mapId"), published: true); MapRules.Validate(map, content, true);
             SourceReference primary;
             MatchAlgorithmSource? savedSource = null;
             string language = input.Text("language", "javascript");
-            int? expectedRevision = input.ContainsKey("algorithmRevision") ? input.Int("algorithmRevision") : null;
-            if (expectedRevision is <= 0 || expectedRevision is not null && input["algorithmId"] is null)
-                throw new ServiceFault(400, "저장 알고리즘 ID와 1 이상의 리비전을 함께 지정하세요.");
-            if (input["algorithmId"] is not null)
+            if (algorithmId is not null)
             {
-                if (scope.Kind != "user") throw new ServiceFault(401, "로그인이 필요합니다.");
-                if (upload is not null || input.ContainsKey("source")) throw new ServiceFault(400, "파일과 저장 알고리즘 중 하나만 선택하세요.");
-                var saved = await store.FindAlgorithm(scope.SubjectId.ToString(), input.Text("algorithmId"));
+                var saved = await store.FindAlgorithm(scope.SubjectId.ToString(), algorithmId);
                 savedSource = MatchAlgorithmSource.FromSaved(saved, expectedRevision);
                 language = saved.Text("language", "javascript");
                 if (input.ContainsKey("language") && input.Text("language") != language) throw new ServiceFault(400, "저장 알고리즘의 언어가 일치하지 않습니다.");
@@ -69,22 +96,6 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
                     var copied = await Exchange.Put(example); staged.Add(copied.SourceKey); sources.Add(copied);
                     languages.Add("javascript");
                 }
-            var requestKey = Guid.NewGuid();
-            if (idempotencyKey is not null && (!Guid.TryParseExact(idempotencyKey, "D", out requestKey) || requestKey == Guid.Empty)) throw new ServiceFault(400, "Idempotency-Key는 UUID 형식이어야 합니다.");
-            var fingerprintInput = input.CloneObject(); fingerprintInput.Remove("source");
-            var fingerprint = Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(Canonical(fingerprintInput)!.ToJsonString() + string.Join(',', sources.Select(source => source.Sha256)) + (languages.Any(value => value != "javascript") ? "/languages:" + string.Join(',', languages) : ""))));
-            var existing = await store.FindMatchRequest(owner, requestKey);
-            if (existing is not null)
-            {
-                if (existing.Text("fingerprint") != fingerprint || existing.Bool("waitForStart") != waitForStart) throw new ServiceFault(409, "요청 ID의 내용이 이전과 다릅니다.");
-                if (waitForStart)
-                {
-                    var prepared = await execution.Call(HttpMethod.Get, $"/internal/v1/matches/{existing.Text("id")}");
-                    if (prepared.Text("state") != "prepared" || existing.Bool("startRequested") || existing.Text("stopReason").Length > 0)
-                        throw new ServiceFault(409, "준비가 끝난 대기 중 경기만 다시 확인할 수 있습니다.");
-                }
-                return existing.Text("id");
-            }
             if ((await store.ActiveMatchIds(owner)).Length > 0)
                 throw new ServiceFault(409, "진행 중인 게임을 먼저 종료하세요.");
             // Revalidate immutable snapshots at server admission, including history opponents.
@@ -105,7 +116,8 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
             var match = new JsonObject
             {
                 ["id"] = id.ToString(), ["owner"] = owner, ["scope"] = JsonSerializer.SerializeToNode(scope, Protocol.JsonOptions),
-                ["requestKey"] = requestKey.ToString(), ["fingerprint"] = fingerprint, ["request"] = JsonSerializer.SerializeToNode(request, Protocol.JsonOptions),
+                ["requestKey"] = requestKey.ToString(), ["fingerprint"] = Fingerprint(input, sources.Select(source => source.Sha256), languages),
+                ["request"] = JsonSerializer.SerializeToNode(request, Protocol.JsonOptions),
                 ["mapName"] = map.Text("name"), ["createdAt"] = DateTimeOffset.UtcNow.ToString("O"), ["completed"] = false, ["applied"] = false
             };
             if (waitForStart) match["waitForStart"] = true;
@@ -141,6 +153,15 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
             finally { creation.Release(); }
         }
     }
+    private static string Fingerprint(JsonObject input, IEnumerable<string> hashes, IReadOnlyList<string> languages)
+    {
+        var options = input.CloneObject();
+        options.Remove("source");
+        var languageKey = languages.Any(value => value != "javascript") ? "/languages:" + string.Join(',', languages) : "";
+        return Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(
+            Canonical(options)!.ToJsonString() + string.Join(',', hashes) + languageKey)));
+    }
+
     private async Task<JsonObject> PrepareExecution(ExecutionRequest request)
     {
         var view = await execution.Call(HttpMethod.Post, "/internal/v1/matches", request, candidateValidation: request.Participants.Any(player => player.Language == "csharp"));

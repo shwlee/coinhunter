@@ -642,18 +642,19 @@ export async function verifySplitBackend({ postgres = '' } = {}) {
     });
     await check('Guest practice and signed-in historical duel preserve ownership', async () => {
       const options = { mapId: map.id, dummyCount: 0, blackMatter: false, destroyWalls: false };
-      const id = expect(
-        await guest('/api/matches', {
+      const upload = (body) =>
+        guest('/api/matches', {
           method: 'POST',
           headers: {
             'content-type': 'text/plain',
             'x-coinhunter-options': JSON.stringify(options),
             'idempotency-key': sharedRequestKey,
           },
-          body: example,
-        }),
-        201,
-      ).id;
+          body,
+        });
+      const id = expect(await upload(example), 201).id;
+      assert.equal(expect(await upload(example), 201).id, id);
+      expect(await upload(example + '\n// distinct upload'), 409);
       expect(await guest(`/api/matches/${id}`, { method: 'DELETE' }), 200);
       expect(await guest('/api/history'), 401);
       expect(
@@ -675,7 +676,7 @@ export async function verifySplitBackend({ postgres = '' } = {}) {
       expect(await admin(`/api/matches/${duel}`, { method: 'DELETE' }), 200);
     });
     await check(
-      'Deleting saved code blocks new preparation and preserves prepared and historical matches',
+      'Deleted code stays unavailable to new matches and the original request can recover its prepared match',
       async () => {
         const participant = app.client();
         expect(await participant('/api/auth/mock', json({ email: 'developer@company.test' })), 200);
@@ -685,11 +686,21 @@ export async function verifySplitBackend({ postgres = '' } = {}) {
           201,
         );
         const settings = { mapId: map.id, dummyCount: 0, blackMatter: false, destroyWalls: false };
-        const prepare = (client = participant, revision = saved.revision) =>
-          client(
-            '/api/matches/prepare',
-            json({ ...settings, algorithmId: saved.id, algorithmRevision: revision }),
-          );
+        const key = randomUUID();
+        const prepare = (
+          client = participant,
+          revision = saved.revision,
+          { requestKey, startSlot } = {},
+        ) => {
+          const request = json({
+            ...settings,
+            algorithmId: saved.id,
+            algorithmRevision: revision,
+            startSlot,
+          });
+          if (requestKey) request.headers['idempotency-key'] = requestKey;
+          return client('/api/matches/prepare', request);
+        };
         expect(await prepare(guest), 401);
         assert.equal(expect(await prepare(admin), 404).code, 'match_algorithm_unavailable');
         assert.equal(
@@ -697,7 +708,10 @@ export async function verifySplitBackend({ postgres = '' } = {}) {
           'match_algorithm_changed',
         );
 
-        const pending = expect(await prepare(), 201);
+        const pending = expect(
+          await prepare(participant, saved.revision, { requestKey: key }),
+          201,
+        );
         assert.equal(pending.state, 'prepared');
         expect(
           await participant(`/api/algorithms/${saved.id}?revision=${saved.revision}`, {
@@ -705,7 +719,20 @@ export async function verifySplitBackend({ postgres = '' } = {}) {
           }),
           200,
         );
-        assert.equal(expect(await prepare(), 404).code, 'match_algorithm_unavailable');
+        assert.deepEqual(
+          expect(await prepare(participant, saved.revision, { requestKey: key }), 201),
+          pending,
+        );
+        expect(await prepare(participant, saved.revision, { requestKey: key, startSlot: 1 }), 409);
+        assert.equal(
+          expect(await prepare(admin, saved.revision, { requestKey: key }), 404).code,
+          'match_algorithm_unavailable',
+        );
+        assert.equal(
+          expect(await prepare(participant, saved.revision, { requestKey: randomUUID() }), 404)
+            .code,
+          'match_algorithm_unavailable',
+        );
 
         const matchPath = `/api/matches/${pending.id}`;
         expect(await participant(matchPath + '/start', { method: 'POST' }), 200);

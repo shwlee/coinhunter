@@ -163,6 +163,25 @@ export function createAuthoring({
           return true;
         }
         const id = path.match(/^\/api\/algorithms\/([a-f0-9-]+)$/)?.[1];
+        if (id && request.method === 'DELETE') {
+          const revisions = url.searchParams.getAll('revision');
+          const revision = Number(revisions[0]);
+          if (
+            revisions.length !== 1 ||
+            !/^[0-9]+$/.test(revisions[0]) ||
+            revision < 1 ||
+            revision > 2147483647
+          ) {
+            json(response, 400, {
+              error: '삭제할 알고리즘의 리비전을 1 이상의 정수로 지정하세요.',
+              code: 'invalid_algorithm_revision',
+            });
+            return true;
+          }
+          await accounts.softDelete(user.id, id, revision);
+          json(response, 200, { ok: true });
+          return true;
+        }
         if (id && request.method === 'GET') {
           if (url.searchParams.get('metadata') === '1')
             json(response, 200, await accounts.metadata(user.id, id));

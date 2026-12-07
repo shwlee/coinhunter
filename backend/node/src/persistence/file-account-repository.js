@@ -35,6 +35,14 @@ function identityAccount(data, key) {
   if (!user) throw fail(503, '인증 신원에 연결된 계정을 찾을 수 없습니다.');
   return user;
 }
+function ownedAlgorithm(data, ownerId, id) {
+  return data.algorithms.find((item) => item.ownerId === ownerId && item.id === id);
+}
+function activeAlgorithm(data, ownerId, id) {
+  const item = ownedAlgorithm(data, ownerId, id);
+  if (!item || item.deletedAt != null) throw fail(404, '알고리즘을 찾을 수 없습니다.');
+  return item;
+}
 
 // One serving process plus local maintenance commands: lock the whole read/modify/write transaction.
 export class FileAccountRepository {
@@ -254,37 +262,33 @@ export class FileAccountRepository {
   list(ownerId) {
     return this.inspect((data) =>
       data.algorithms
-        .filter((a) => a.ownerId === ownerId)
+        .filter((a) => a.ownerId === ownerId && a.deletedAt == null)
         .map(({ sourceKey, ...metadata }) => metadata),
     );
   }
   get(ownerId, id) {
     return this.inspect(async (data) => {
-      const item = data.algorithms.find((a) => a.ownerId === ownerId && a.id === id);
-      if (!item) throw fail(404, '알고리즘을 찾을 수 없습니다.');
+      const item = activeAlgorithm(data, ownerId, id);
       const { sourceKey, ...metadata } = item;
       return { ...metadata, source: await this.sources.get(sourceKey) };
     });
   }
   metadata(ownerId, id) {
     return this.inspect((data) => {
-      const item = data.algorithms.find((a) => a.ownerId === ownerId && a.id === id);
-      if (!item) throw fail(404, '알고리즘을 찾을 수 없습니다.');
+      const item = activeAlgorithm(data, ownerId, id);
       const { sourceKey, ...metadata } = item;
       return metadata;
     });
   }
   sourcePath(ownerId, id) {
     return this.inspect((data) => {
-      const item = data.algorithms.find((a) => a.ownerId === ownerId && a.id === id);
-      if (!item) throw fail(404, '알고리즘을 찾을 수 없습니다.');
+      const item = activeAlgorithm(data, ownerId, id);
       return this.sources.path(item.sourceKey);
     });
   }
   openSource(ownerId, id) {
     return this.inspect(async (data) => {
-      const item = data.algorithms.find((a) => a.ownerId === ownerId && a.id === id);
-      if (!item) throw fail(404, '알고리즘을 찾을 수 없습니다.');
+      const item = activeAlgorithm(data, ownerId, id);
       const key = item.sourceKey;
       const handle = await open(this.sources.path(key), 'r');
       this.openSourceCounts.set(key, (this.openSourceCounts.get(key) || 0) + 1);
@@ -316,7 +320,7 @@ export class FileAccountRepository {
   }
   snapshotSource(ownerId, id, destination, expectedRevision) {
     return this.inspect(async (data) => {
-      const item = data.algorithms.find((a) => a.ownerId === ownerId && a.id === id);
+      const item = ownedAlgorithm(data, ownerId, id);
       if (!item || item.deletedAt != null)
         throw Object.assign(
           fail(404, '선택한 저장 알고리즘을 사용할 수 없습니다. 다른 코드를 선택하세요.'),
@@ -400,8 +404,7 @@ export class FileAccountRepository {
       const result = await this.change(async (data) => {
         let item;
         if (id) {
-          item = data.algorithms.find((a) => a.id === id && a.ownerId === ownerId);
-          if (!item) throw fail(404, '알고리즘을 찾을 수 없습니다.');
+          item = activeAlgorithm(data, ownerId, id);
           if (input.revision !== item.revision)
             throw fail(409, '다른 창에서 저장했습니다. 새 이름으로 저장하거나 다시 열어 주세요.');
           previous = item.sourceKey;
@@ -433,6 +436,18 @@ export class FileAccountRepository {
       if (staged) await this.sources.delete(staged).catch(() => {});
       throw error;
     }
+  }
+  softDelete(ownerId, id, expectedRevision) {
+    return this.change((data) => {
+      if (!data.users.some((user) => user.id === ownerId && user.active))
+        throw fail(403, '이용이 중지된 계정입니다.');
+      const item = ownedAlgorithm(data, ownerId, id);
+      if (!item) throw fail(404, '알고리즘을 찾을 수 없습니다.');
+      if (item.deletedAt != null) return;
+      if (item.revision !== expectedRevision)
+        throw fail(409, '알고리즘이 수정되었습니다. 최신 버전을 확인한 뒤 다시 삭제하세요.');
+      item.deletedAt = new Date().toISOString();
+    });
   }
   updateUser(id, input) {
     return this.change((data) => {

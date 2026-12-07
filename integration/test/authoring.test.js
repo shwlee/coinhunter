@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { FileAccountRepository } from '../../backend/node/src/persistence/file-account-repository.js';
@@ -35,6 +35,7 @@ test('local accounts persist, isolate code, reject conflicts and revoke disabled
     'openSource',
     'snapshotSource',
     'save',
+    'softDelete',
     'history',
     'historyEntry',
     'historySourcePath',
@@ -138,6 +139,40 @@ test('local accounts persist, isolate code, reject conflicts and revoke disabled
   assert.equal(matchResponse.status, 201);
   const match = await matchResponse.json();
   assert.equal((await call('/api/matches', 'POST', input, secondLogin.cookie)).status, 409);
+  const path = `/api/algorithms/${item.id}`;
+  const deleteCode = (cookie, query = '?revision=2') =>
+    call(path + query, 'DELETE', undefined, cookie);
+  assert.equal((await deleteCode('')).status, 401);
+  assert.equal((await deleteCode(admin.cookie)).status, 404);
+  assert.equal((await deleteCode(b.cookie)).status, 404);
+  assert.equal((await deleteCode(a.cookie, '?revision=2&revision=2')).status, 400);
+  assert.equal((await deleteCode(a.cookie, '?revision=1')).status, 409);
+  const original = await fileAccounts.sourcePath(a.user.id, item.id);
+  assert.equal((await deleteCode(a.cookie)).status, 200);
+  const deleted = (await fileAccounts.read()).algorithms.find((row) => row.id === item.id);
+  assert.ok(deleted.deletedAt);
+  assert.equal((await deleteCode(a.cookie)).status, 200);
+  assert.equal(
+    (await fileAccounts.read()).algorithms.find((row) => row.id === item.id).deletedAt,
+    deleted.deletedAt,
+  );
+  assert.deepEqual(
+    (await (await call('/api/algorithms', 'GET', undefined, a.cookie)).json()).algorithms,
+    [],
+  );
+  for (const suffix of ['', '/source', '?metadata=1'])
+    assert.equal((await call(path + suffix, 'GET', undefined, a.cookie)).status, 404);
+  assert.equal(
+    (await call(path, 'PUT', { name: 'restore', source, revision: 2 }, a.cookie)).status,
+    404,
+  );
+  await assert.rejects(
+    fileAccounts.snapshotSource(a.user.id, item.id, join(dir, 'deleted.js'), 2),
+    {
+      status: 404,
+    },
+  );
+  assert.equal(await readFile(original, 'utf8'), source);
   assert.equal((await call('/api/admin/users', 'GET', undefined, a.cookie)).status, 403);
   const google = await fileAccounts.loginIdentity(
     { provider: 'google', subject: 'private-admin-sub', email: admin.user.email },

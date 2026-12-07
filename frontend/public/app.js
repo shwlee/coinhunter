@@ -48,6 +48,7 @@ let sourceLanguage = 'javascript';
 let languageCapabilities = DEFAULT_CAPABILITIES;
 let validatingFile = false;
 let fileLoadVersion = 0;
+let refreshingLibrary = false;
 let finishStage = null;
 let finishTimer = null;
 let analysisOpen = false;
@@ -108,7 +109,10 @@ function active() {
   return game && (game.status === 'playing' || game.status === 'hurryup');
 }
 const isDuel = () => $('match-mode').value === 'duel';
-const filesReady = () => Boolean(source && (!isDuel() || (loggedIn && historyId)));
+const filesReady = () =>
+  Boolean(
+    source && !(savedAlgorithm && refreshingLibrary) && (!isDuel() || (loggedIn && historyId)),
+  );
 function controls() {
   if (window.parent !== window)
     window.parent.postMessage(
@@ -958,39 +962,48 @@ try {
     );
     const savedSelect = $('saved-current');
     let libraryRequest = 0;
+    const unavailableCode = '선택한 저장 알고리즘을 사용할 수 없습니다. 다른 코드를 선택하세요.';
     refreshLibrary = async () => {
       const request = ++libraryRequest;
-      const algorithms = await loadAccountList('/api/algorithms', 'algorithms');
-      const selectedId = savedSelect.value;
-      if (request !== libraryRequest || (selectedId && (busy || active()))) return;
-      savedSelect.replaceChildren(new Option('현재 코드 불러오기', ''));
-      for (const item of algorithms) {
-        const language = algorithmLanguage(item.language);
-        const reason = unavailableLanguage(languageCapabilities, language.id, loggedIn);
-        const option = new Option(`${item.name} · ${language.name}`, item.id);
-        option.disabled = Boolean(reason);
-        option.title = reason;
-        savedSelect.add(option);
-      }
-      if (
-        [...savedSelect.options].some((option) => option.value === selectedId && !option.disabled)
-      ) {
-        savedSelect.value = selectedId;
-      } else {
-        fileLoadVersion++;
-        clearSelectedCode();
-      }
+      refreshingLibrary = true;
       controls();
+      try {
+        const algorithms = await loadAccountList('/api/algorithms', 'algorithms');
+        const selectedId = savedSelect.value;
+        if (request !== libraryRequest || (selectedId && (busy || active()))) return;
+        savedSelect.replaceChildren(new Option('현재 코드 불러오기', ''));
+        for (const item of algorithms) {
+          const language = algorithmLanguage(item.language);
+          const reason = unavailableLanguage(languageCapabilities, language.id, loggedIn);
+          const option = new Option(`${item.name} · ${language.name}`, item.id);
+          option.disabled = Boolean(reason);
+          option.title = reason;
+          savedSelect.add(option);
+        }
+        if (!selectedId) return;
+        const selected = algorithms.find((item) => item.id === selectedId);
+        const option = [...savedSelect.options].find((item) => item.value === selectedId);
+        if (option && !option.disabled) {
+          savedSelect.value = selectedId;
+          if (savedAlgorithm?.revision !== selected.revision) await loadSavedAlgorithm();
+        } else {
+          fileLoadVersion++;
+          clearSelectedCode();
+          fileValidation(option?.title || unavailableCode, true);
+        }
+      } finally {
+        if (request === libraryRequest) {
+          refreshingLibrary = false;
+          controls();
+        }
+      }
     };
-    await refreshLibrary();
-    controls();
-    $('refresh-library').addEventListener('click', () => {
-      if (!busy && !active()) refreshLibrary().catch((error) => setError(error.message));
-    });
-    savedSelect.addEventListener('change', async () => {
+    async function loadSavedAlgorithm() {
       if (busy || active()) return;
       const selectedId = savedSelect.value;
       const version = ++fileLoadVersion;
+      const isCurrent = () =>
+        !busy && !active() && version === fileLoadVersion && savedSelect.value === selectedId;
       clearSelectedCode();
       $('algorithm-file').value = '';
       setError('');
@@ -998,6 +1011,14 @@ try {
       if (!selectedId) return;
       try {
         const response = await fetch(`/api/algorithms/${selectedId}/source`);
+        if (!isCurrent()) return;
+        if (response.status === 404) {
+          savedSelect.selectedOptions[0]?.remove();
+          savedSelect.value = '';
+          fileValidation(unavailableCode, true);
+          void refreshLibrary().catch((error) => setError(error.message));
+          return;
+        }
         if (!response.ok) throw new Error('저장된 코드를 불러오지 못했습니다.');
         const encoded = response.headers.get('X-Coinhunter-Metadata');
         if (!encoded) throw new Error('저장된 코드 정보를 불러오지 못했습니다.');
@@ -1005,8 +1026,7 @@ try {
         if (item.id !== selectedId || !Number.isInteger(item.revision) || item.revision < 1)
           throw new Error('저장된 코드의 리비전을 확인할 수 없습니다.');
         const text = await response.text();
-        if (busy || active() || version !== fileLoadVersion || savedSelect.value !== selectedId)
-          return;
+        if (!isCurrent()) return;
         const language = algorithmLanguage(item.language);
         await loadFile(new File([text], item.name + language.extension), {
           algorithm: { id: selectedId, revision: item.revision },
@@ -1015,7 +1035,12 @@ try {
       } catch (error) {
         if (version === fileLoadVersion) setError(error.message);
       }
+    }
+    await refreshLibrary();
+    $('refresh-library').addEventListener('click', () => {
+      if (!busy && !active()) refreshLibrary().catch((error) => setError(error.message));
     });
+    savedSelect.addEventListener('change', loadSavedAlgorithm);
   }
 } catch (error) {
   setError(error.message);
