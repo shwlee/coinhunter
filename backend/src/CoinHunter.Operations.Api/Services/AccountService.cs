@@ -80,6 +80,9 @@ public sealed class AccountService(IAccountStore store, ISourceStore sources)
 
     public async Task<JsonObject> Save(string owner, string? id, string name, int revision, Guid sourceKey, string? sourceHash = null, string? language = null) =>
         JsonData.Metadata(await store.SaveAlgorithm(new(owner, id, name, revision, sourceKey, sourceHash, language)));
+
+    public Task SoftDeleteAlgorithm(string owner, string id, int revision) =>
+        store.SoftDeleteAlgorithm(owner, id, revision);
     public Task<JsonObject[]> ValidationTargets(string owner, string hash, string language = "javascript") =>
         store.FindValidationTargets(owner, hash, language);
     public Task<bool> BeginValidation(string owner, string id, int revision, Guid sourceKey, JsonObject validation, string language, string? hash, Guid attempt)
@@ -90,7 +93,7 @@ public sealed class AccountService(IAccountStore store, ISourceStore sources)
         store.SaveAlgorithmValidation(new(owner, id, revision, sourceKey, validation, expectedLanguage, expectedHash, attempt, begin));
     public Task<bool> RecoverValidations(string version, string? csharpVersion = null, bool csharpEnabled = false) => store.Change(data =>
     {
-        foreach (var item in JsonData.Array(data, "algorithms").OfType<JsonObject>())
+        foreach (var item in JsonData.Array(data, "algorithms").OfType<JsonObject>().Where(item => item["deletedAt"] is null))
         {
             var validation = item["validation"] as JsonObject;
             if (validation?.Text("state") == "pending") { item["validation"] = new JsonObject { ["state"] = "unverified", ["message"] = "검사가 중단됐습니다. 다시 검사하세요." }; item.Remove("validationAttempt"); }

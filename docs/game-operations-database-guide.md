@@ -35,7 +35,8 @@ Windows 개발 환경의 테스트 DB 주소는 `127.0.0.1:5433`이고 데이터
 - `postgres-status`는 현재 버전과 빌드가 요구하는 버전을 표시한다. 스키마가 비어 있으면 `v0`, 적용을 마쳤으면 `current`가 표시된다.
 - 운영 API를 종료한 상태에서 새 빌드의 `migrate-postgres`를 실행한다. 빈 DB는 모든 버전을 순서대로 적용한다. 기존 DB는 열 형식과 필수 기본 키·외래 키·유일 인덱스를 확인한 뒤 새 버전을 적용한다. 기존 v1은 검증을 통과하면 적용 이력을 등록한다. `initialize-postgres`도 같은 명령으로 동작한다.
 - 스키마 변경과 버전 기록은 같은 트랜잭션에서 처리한다. SQL 적용에 실패하면 이번 호출에서 실행한 변경이 롤백된다. 연결이 끊겨 적용 결과가 불확실하면 `postgres-status`로 확인한 뒤 다시 실행한다.
-- 적용된 버전은 SQL 체크섬과 함께 기록한다. 새 스키마 변경은 `backend/src/CoinHunter.Infrastructure/Storage/PostgreSql/`에 다음 번호의 SQL 파일로 추가한다. v2는 알고리즘 소유자와 경기 이력 조회 인덱스를 추가하며, v3는 경기 이력 인덱스를 커서 조회 순서에 맞춘다. v4는 맵 리비전·게시 상태·표시 순서 테이블을 추가한다.
+- 적용된 버전은 SQL 체크섬과 함께 기록한다. 새 스키마 변경은 `backend/src/CoinHunter.Infrastructure/Storage/PostgreSql/`에 다음 번호의 SQL 파일로 추가한다. v2는 알고리즘 소유자와 경기 이력 조회 인덱스를 추가하며, v3는 경기 이력 인덱스를 커서 조회 순서에 맞춘다. v4는 맵 리비전·게시 상태·표시 순서 테이블을 추가한다. v5는 활성 알고리즘 목록의 부분 인덱스를 추가한다.
+- 파일 모드와 PostgreSQL 모두 알고리즘 메타데이터에 UTC `deletedAt`을 기록한다. 기존 레코드는 삭제 시각이 없으면 활성 상태다. 삭제된 레코드의 원문 참조는 유지되므로 데이터 이전과 `reconcile`에서 원문 파일을 보존한다.
 
 빌드 후 스키마 전용 회귀 검사를 실행하려면 각 검사마다 별도의 빈 DB를 준비하고 연결 문자열을 `COINHUNTER_TEST_POSTGRESQL`에 설정한다. 저장소 루트에서 아래 명령의 마지막 인자를 `fresh` 또는 `upgrade`로 지정한다.
 
@@ -62,7 +63,7 @@ dotnet run --project backend/tests/CoinHunter.Backend.Checks --no-build -- $test
 
 ## 맵만 PostgreSQL로 이전
 
-1. 운영 API를 종료하고 기존 `Backend:DataRoot` 아래의 `maps/`를 백업한다. 같은 데이터 루트와 PostgreSQL 연결을 설정하고 `migrate-postgres`로 v4를 적용한다.
+1. 운영 API를 종료하고 기존 `Backend:DataRoot` 아래의 `maps/`를 백업한다. 같은 데이터 루트와 PostgreSQL 연결을 설정하고 `migrate-postgres`로 현재 빌드의 스키마를 적용한다.
 2. 저장소 루트에서 사전 점검을 실행한다. 검사한 맵과 리비전 수를 확인한 뒤 `--apply`를 실행한다.
 
    ```powershell

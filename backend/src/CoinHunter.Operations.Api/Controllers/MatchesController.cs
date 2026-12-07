@@ -26,7 +26,8 @@ public sealed class MatchesController(SessionService sessions, MatchService matc
             var header = Request.Headers["X-Coinhunter-Options"];
             if (header.Count != 1 || header[0]!.Length > 4096) throw new ServiceFault(400, "경기 설정을 확인하세요.");
             options = JsonNode.Parse(header[0]!) as JsonObject ?? throw new ServiceFault(400, "경기 설정이 필요합니다.");
-            if (options.ContainsKey("source") || options.ContainsKey("algorithmId")) throw new ServiceFault(400, "코드 파일 하나만 선택하세요.");
+            if (options.ContainsKey("source") || options.ContainsKey("algorithmId") || options.ContainsKey("algorithmRevision"))
+                throw new ServiceFault(400, "코드 파일 하나만 선택하세요.");
             source = await input.Upload(Request);
         }
         else

@@ -7,9 +7,19 @@ import { CHARACTERS } from './shared/characters.js';
 
 const $ = (id) => document.getElementById(id);
 const stores = {
-  codes: { path: '/api/algorithms', key: 'algorithms', items: [], pending: true },
-  history: { path: '/api/history', key: 'history', items: [], pending: true, cursor: true },
+  codes: { path: '/api/algorithms', key: 'algorithms', items: [], pending: true, request: 0 },
+  history: {
+    path: '/api/history',
+    key: 'history',
+    items: [],
+    pending: true,
+    request: 0,
+    cursor: true,
+  },
 };
+const deleteDialog = $('delete-code-dialog');
+const cancelCodeDelete = $('cancel-code-delete');
+const confirmCodeDelete = $('confirm-code-delete');
 const maps = new Map();
 const thumbnails = new Map();
 const shortDate = new Intl.DateTimeFormat('ko-KR', { month: '2-digit', day: '2-digit' });
@@ -18,6 +28,7 @@ const number = new Intl.NumberFormat('ko-KR');
 const guidPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 let user;
 let detailRequest;
+let deleteTarget;
 
 function element(tag, className = '', text = '') {
   const node = document.createElement(tag);
@@ -256,7 +267,18 @@ function renderTable(kind) {
       row.insertCell().textContent = date(item.playedAt, fullDate);
       row.insertCell().append(element('strong', 'score', score(item)));
     }
-    row.insertCell().append(link(href, isCodes ? '편집' : '결과·로그 보기', 'text-link', true));
+    const actions = row.insertCell();
+    if (isCodes) {
+      const group = element('div', 'code-actions');
+      const remove = element('button', 'text-link delete-code-button', '삭제');
+      remove.type = 'button';
+      remove.dataset.deleteCode = item.id;
+      remove.setAttribute('aria-label', item.name + ' 삭제');
+      remove.setAttribute('aria-haspopup', 'dialog');
+      remove.onclick = () => openCodeDeletion(item);
+      group.append(link(href, '편집', 'text-link', true), remove);
+      actions.append(group);
+    } else actions.append(link(href, '결과·로그 보기', 'text-link', true));
   }
   scroller.append(table);
   panel.append(scroller);
@@ -380,9 +402,11 @@ function render({ focus = false } = {}) {
   updateCurrent($('nav-history'), page === 'history');
   $('overview').hidden = page !== 'home';
   $('workspace-page').hidden = page === 'home';
+  const deleteStatus = $('code-delete-status');
+  deleteStatus.hidden = page !== 'codes' || !deleteStatus.textContent;
+  renderPreview('codes');
   detailRequest?.abort();
   if (page === 'home') {
-    renderPreview('codes');
     renderPreview('history');
     document.title = '홈 · Coin Hunter';
     return;
@@ -412,24 +436,84 @@ function render({ focus = false } = {}) {
 
 async function refresh(kind) {
   const store = stores[kind];
+  const request = ++store.request;
   store.pending = true;
   store.error = '';
   render();
   try {
-    store.items = await loadAccountList(store.path, store.key, { cursor: store.cursor });
+    const items = await loadAccountList(store.path, store.key, { cursor: store.cursor });
+    if (request !== store.request) return;
+    store.items = items;
     if (kind === 'codes') {
       store.items.sort((a, b) =>
         String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')),
       );
     }
   } catch (error) {
+    if (request !== store.request) return;
     if (error.status === 401) location.replace('/signin');
     else store.error = error.message || '목록을 불러오지 못했습니다.';
   } finally {
-    store.pending = false;
-    render();
+    if (request === store.request) {
+      store.pending = false;
+      render();
+    }
   }
 }
+
+function openCodeDeletion(item) {
+  if (deleteDialog.open) return;
+  deleteTarget = item;
+  $('delete-code-name').textContent = item.name;
+  $('delete-code-error').hidden = true;
+  $('code-delete-status').textContent = '';
+  $('code-delete-status').hidden = true;
+  confirmCodeDelete.disabled = false;
+  deleteDialog.showModal();
+}
+cancelCodeDelete.onclick = () => deleteDialog.close();
+deleteDialog.oncancel = (event) => {
+  if (cancelCodeDelete.disabled) event.preventDefault();
+};
+deleteDialog.onclose = () => {
+  if (deleteDialog.open) return;
+  const id = deleteTarget?.id;
+  deleteTarget = null;
+  if (!id || view().page !== 'codes') return;
+  const trigger = document.querySelector(`[data-delete-code="${CSS.escape(id)}"]`);
+  (trigger ?? $('workspace-title')).focus({ preventScroll: true });
+};
+$('delete-code-form').onsubmit = async (event) => {
+  event.preventDefault();
+  if (!deleteTarget || confirmCodeDelete.disabled) return;
+  const { id, name, revision } = deleteTarget;
+  const errorMessage = $('delete-code-error');
+  let stale = false;
+  errorMessage.hidden = true;
+  confirmCodeDelete.disabled = cancelCodeDelete.disabled = true;
+  confirmCodeDelete.textContent = '삭제 중…';
+  try {
+    const query = new URLSearchParams({ revision });
+    await api(`/api/algorithms/${encodeURIComponent(id)}?${query}`, { method: 'DELETE' });
+    stores.codes.items = stores.codes.items.filter((item) => item.id !== id);
+    $('code-delete-status').textContent = `“${name}” 코드를 삭제했습니다.`;
+    deleteDialog.close();
+    void refresh('codes');
+  } catch (error) {
+    if (error.status === 401) {
+      location.replace('/signin');
+      return;
+    }
+    stale = error.status === 409 || error.status === 404;
+    errorMessage.textContent = error.message;
+    errorMessage.hidden = false;
+    if (stale) void refresh('codes');
+  } finally {
+    confirmCodeDelete.textContent = '삭제';
+    confirmCodeDelete.disabled = stale;
+    cancelCodeDelete.disabled = false;
+  }
+};
 
 function portrait(canvas, avatarId) {
   const ctx = canvas.getContext('2d');

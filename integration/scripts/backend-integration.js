@@ -246,7 +246,12 @@ export async function verifySplitBackend({ postgres = '' } = {}) {
     return response.body;
   };
   const example = await readFile(join(root, 'backend/node/examples/nearest-coin.js'), 'utf8');
-  let algorithm, map, state, matchId, mapCopy, mapOrder;
+  const sourceDirectory = join(
+    app.directory,
+    'operations/accounts',
+    postgres ? 'postgresql-sources' : 'sources',
+  );
+  let algorithm, map, state, matchId, mapCopy, mapOrder, deletedMatchSource;
   const sharedRequestKey = randomUUID();
   try {
     await check('Business readiness and internal/browser authorization boundaries', async () => {
@@ -367,12 +372,7 @@ export async function verifySplitBackend({ postgres = '' } = {}) {
           409,
         );
         const storePath = join(app.directory, 'operations/accounts/store.json');
-        const directory = join(
-          app.directory,
-          'operations/accounts',
-          postgres ? 'postgresql-sources' : 'sources',
-        );
-        const files = await readdir(directory);
+        const files = await readdir(sourceDirectory);
         assert.equal(files.length, 2, 'Only the original and the winning revision files remain.');
         if (postgres) {
           await assert.rejects(readFile(storePath), { code: 'ENOENT' });
@@ -381,6 +381,72 @@ export async function verifySplitBackend({ postgres = '' } = {}) {
           assert.equal(metadata.algorithms[0].source, undefined);
           assert.ok(metadata.algorithms[0].sourceKey);
         }
+      },
+    );
+    await check(
+      'Algorithm deletion is owner-only, revision-checked, repeatable and preserves stored files',
+      async () => {
+        const write = json({ name: 'algorithm for deletion', source: example });
+        const saved = expect(await other('/api/algorithms', write), 201);
+        const path = `/api/algorithms/${saved.id}`;
+        const deleteRevision = (revision, client = other) =>
+          client(`${path}?revision=${revision}`, { method: 'DELETE' });
+        const updateRevision = (revision) =>
+          other(path, {
+            ...json({ name: saved.name, source: example + '\n// updated', revision }),
+            method: 'PUT',
+          });
+        expect(await deleteRevision(1, guest), 401);
+        expect(await deleteRevision(1, admin), 404);
+        expect(
+          await other(`/api/algorithms/${randomUUID()}?revision=1`, { method: 'DELETE' }),
+          404,
+        );
+        expect(
+          await other(path + '?revision=1', {
+            method: 'DELETE',
+            headers: { origin: 'https://other.example' },
+          }),
+          403,
+        );
+        for (const query of ['', '?revision=0', '?revision=no', '?revision=1&revision=1']) {
+          assert.equal(
+            expect(await other(path + query, { method: 'DELETE' }), 400).code,
+            'invalid_algorithm_revision',
+          );
+        }
+        const updated = expect(await updateRevision(1), 200);
+        assert.equal(updated.revision, 2);
+        expect(await deleteRevision(1), 409);
+        assert.equal(expect(await other(path + '?metadata=1'), 200).revision, 2);
+
+        const before = await readdir(sourceDirectory);
+        const [saveResult, deleteResult] = await Promise.all([
+          updateRevision(2),
+          deleteRevision(2),
+        ]);
+        const currentRevision =
+          saveResult.status === 200 ? expect(saveResult, 200).revision : updated.revision;
+        if (saveResult.status === 200) {
+          expect(deleteResult, 409);
+          assert.equal(currentRevision, 3);
+        } else {
+          expect(saveResult, 404);
+          assert.deepEqual(expect(deleteResult, 200), { ok: true });
+        }
+        assert.deepEqual(expect(await deleteRevision(currentRevision), 200), { ok: true });
+        assert.deepEqual(expect(await deleteRevision(currentRevision), 200), { ok: true });
+        expect(await deleteRevision(currentRevision, admin), 404);
+        for (const suffix of ['', '?metadata=1', '/source'])
+          expect(await other(path + suffix), 404);
+        expect(await updateRevision(currentRevision), 404);
+        expect(await other(path + '/validate', { method: 'POST' }), 404);
+        assert.deepEqual(expect(await other('/api/algorithms?limit=1'), 200).algorithms, []);
+        const after = new Set(await readdir(sourceDirectory));
+        assert.ok(
+          before.every((file) => after.has(file)),
+          'Deletion removed an original source file.',
+        );
       },
     );
     await check(
@@ -609,6 +675,60 @@ export async function verifySplitBackend({ postgres = '' } = {}) {
       expect(await admin(`/api/matches/${duel}`, { method: 'DELETE' }), 200);
     });
     await check(
+      'Deleting saved code blocks new preparation and preserves prepared and historical matches',
+      async () => {
+        const participant = app.client();
+        expect(await participant('/api/auth/mock', json({ email: 'developer@company.test' })), 200);
+        const source = example + '\n// preserved original and match source';
+        const saved = expect(
+          await participant('/api/algorithms', json({ name: 'prepare before deletion', source })),
+          201,
+        );
+        const settings = { mapId: map.id, dummyCount: 0, blackMatter: false, destroyWalls: false };
+        const prepare = (client = participant, revision = saved.revision) =>
+          client(
+            '/api/matches/prepare',
+            json({ ...settings, algorithmId: saved.id, algorithmRevision: revision }),
+          );
+        expect(await prepare(guest), 401);
+        assert.equal(expect(await prepare(admin), 404).code, 'match_algorithm_unavailable');
+        assert.equal(
+          expect(await prepare(participant, saved.revision + 1), 409).code,
+          'match_algorithm_changed',
+        );
+
+        const pending = expect(await prepare(), 201);
+        assert.equal(pending.state, 'prepared');
+        expect(
+          await participant(`/api/algorithms/${saved.id}?revision=${saved.revision}`, {
+            method: 'DELETE',
+          }),
+          200,
+        );
+        assert.equal(expect(await prepare(), 404).code, 'match_algorithm_unavailable');
+
+        const matchPath = `/api/matches/${pending.id}`;
+        expect(await participant(matchPath + '/start', { method: 'POST' }), 200);
+        const events = await participant(matchPath + '/events');
+        expect(events, 200);
+        assert.match(events.text, /finished/);
+        const history = expect(await participant('/api/history'), 200).history.find(
+          (row) => row.matchId === pending.id,
+        );
+        assert.equal(history?.sourceHash, saved.sourceHash);
+        expect(await participant(matchPath + '/recording'), 200);
+        const retainedFiles = [];
+        for (const file of (await readdir(sourceDirectory)).filter((name) =>
+          name.endsWith('.js'),
+        )) {
+          const path = join(sourceDirectory, file);
+          if ((await readFile(path, 'utf8')) === source) retainedFiles.push(path);
+        }
+        assert.equal(retainedFiles.length, 2, 'Expected the original and its match snapshot.');
+        deletedMatchSource = { saved, history, source, retainedFiles, settings };
+      },
+    );
+    await check(
       'Operations outage/restart retains engine progress and applies final once',
       async () => {
         const id = expect(
@@ -713,11 +833,6 @@ export async function verifySplitBackend({ postgres = '' } = {}) {
       const login = await other('/api/auth/mock', json({ email: 'tester@company.test' }));
       const userId = expect(login, 200).user.id;
       const cookie = login.headers['set-cookie'].map((value) => value.split(';')[0]).join('; ');
-      const sourceDirectory = join(
-        app.directory,
-        'operations/accounts',
-        postgres ? 'postgresql-sources' : 'sources',
-      );
       const previousFiles = (await readdir(sourceDirectory)).sort();
       const upload = http.request({
         hostname: '127.0.0.1',
@@ -781,6 +896,39 @@ export async function verifySplitBackend({ postgres = '' } = {}) {
         }
       },
     );
+    await check('Reconciliation preserves deleted code and its playable match record', async () => {
+      const { saved, history, source, retainedFiles, settings } = deletedMatchSource;
+      const orphan = join(sourceDirectory, randomUUID() + '.js');
+      await writeFile(orphan, '// unreferenced source fixture', { flag: 'wx' });
+      const cleanup = await app.maintenance(['reconcile', '--apply']);
+      assert.equal(cleanup.code, 0, cleanup.output);
+      await assert.rejects(readFile(orphan), { code: 'ENOENT' });
+      for (const file of retainedFiles) assert.equal(await readFile(file, 'utf8'), source);
+
+      app.operations = await app.launch('CoinHunter.Operations.Api', app.operations.port);
+      const participant = app.client();
+      expect(await participant('/api/auth/mock', json({ email: 'developer@company.test' })), 200);
+      const path = `/api/algorithms/${saved.id}`;
+      expect(await participant(path + '/source'), 404);
+      assert.deepEqual(expect(await participant('/api/algorithms'), 200).algorithms, []);
+      assert.deepEqual(
+        expect(await participant(`${path}?revision=${saved.revision}`, { method: 'DELETE' }), 200),
+        { ok: true },
+      );
+      assert.deepEqual(
+        expect(await participant('/api/history'), 200).history.find((row) => row.id === history.id),
+        history,
+      );
+      expect(await participant(`/api/matches/${history.matchId}/recording`), 200);
+      const replay = expect(
+        await participant(
+          '/api/matches/prepare',
+          json({ ...settings, mode: 'duel', opponentHistoryId: history.id, source: example }),
+        ),
+        201,
+      );
+      expect(await participant(`/api/matches/${replay.id}`, { method: 'DELETE' }), 200);
+    });
     console.log(`Split backend: ${checks} integration groups passed.`);
   } catch (error) {
     console.error('Integration fixtures retained at ' + app.directory);

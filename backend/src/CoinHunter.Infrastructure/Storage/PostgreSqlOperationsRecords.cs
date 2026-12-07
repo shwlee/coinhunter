@@ -6,14 +6,18 @@ namespace CoinHunter.Infrastructure.Storage;
 
 public sealed partial class PostgreSqlAccountStore
 {
+    private const string ActiveAlgorithm = "payload->>'deletedAt' IS NULL";
+
     public Task<JsonObject?> FindActiveUser(string id) =>
         Lookup($"SELECT payload FROM {Schema}.users WHERE id = $1 AND payload->'active' = 'true'::jsonb", id);
 
     public Task<JsonObject?> FindAlgorithm(string owner, string id, bool history = false) =>
-        Lookup($"SELECT payload FROM {Schema}.{(history ? "history" : "algorithms")} WHERE owner_id = $1 AND id = $2", owner, id);
+        Lookup(history
+            ? $"SELECT payload FROM {Schema}.history WHERE owner_id = $1 AND id = $2"
+            : $"SELECT payload FROM {Schema}.algorithms WHERE owner_id = $1 AND id = $2 AND {ActiveAlgorithm}", owner, id);
 
     public Task<OperationsList> ListAlgorithms(string owner, OperationsPage? page = null) =>
-        ReadList($"SELECT payload FROM {Schema}.algorithms WHERE owner_id = $1 ORDER BY ordinal", owner, page);
+        ReadList($"SELECT payload FROM {Schema}.algorithms WHERE owner_id = $1 AND {ActiveAlgorithm} ORDER BY ordinal", owner, page);
 
     public Task<HistoryList> ListHistory(string owner, HistoryPage? page = null) => ReadDatabase(async () =>
     {
@@ -32,22 +36,36 @@ public sealed partial class PostgreSqlAccountStore
 
     public Task<JsonObject> SaveAlgorithm(AlgorithmWrite write) => WriteTransaction(async (connection, transaction) =>
     {
-        await using var owner = new NpgsqlCommand($"""
-            SELECT EXISTS (SELECT 1 FROM {Schema}.users WHERE id = $1 AND payload->'active' = 'true'::jsonb)
-            """, connection, transaction);
-        AddParameters(owner, write.Owner);
-        if (await owner.ExecuteScalarAsync() is not true) throw new ServiceFault(403, "이용이 중지된 계정입니다.");
+        await RequireActiveWriter(connection, transaction, write.Owner);
         var current = write.Id is null ? null : await ReadAlgorithmForWrite(connection, transaction, write.Owner, write.Id);
         var item = OperationsRecords.ApplyAlgorithmWrite(current, write);
         await WriteRecord(connection, transaction, "algorithms", item);
         return item;
     });
 
+    public Task SoftDeleteAlgorithm(string owner, string id, int expectedRevision) => WriteTransaction(async (connection, transaction) =>
+    {
+        await RequireActiveWriter(connection, transaction, owner);
+        var item = await ReadAlgorithmForWrite(connection, transaction, owner, id);
+        if (!OperationsRecords.ApplyAlgorithmDeletion(item, owner, expectedRevision)) return false;
+        await WriteRecord(connection, transaction, "algorithms", item);
+        return true;
+    });
+
+    private static async Task RequireActiveWriter(NpgsqlConnection connection, NpgsqlTransaction transaction, string ownerId)
+    {
+        await using var owner = new NpgsqlCommand($"""
+            SELECT EXISTS (SELECT 1 FROM {Schema}.users WHERE id = $1 AND payload->'active' = 'true'::jsonb)
+            """, connection, transaction);
+        AddParameters(owner, ownerId);
+        if (await owner.ExecuteScalarAsync() is not true) throw new ServiceFault(403, "이용이 중지된 계정입니다.");
+    }
+
     public Task<JsonObject[]> FindValidationTargets(string owner, string sourceHash, string language) => ReadDatabase(async () =>
     {
         await using var command = database.CreateCommand($"""
             SELECT payload FROM {Schema}.algorithms
-            WHERE owner_id = $1 AND payload->>'sourceHash' = $2 AND COALESCE(payload->>'language', 'javascript') = $3
+            WHERE owner_id = $1 AND {ActiveAlgorithm} AND payload->>'sourceHash' = $2 AND COALESCE(payload->>'language', 'javascript') = $3
             ORDER BY ordinal
             """);
         AddParameters(command, owner, sourceHash, language);
@@ -80,6 +98,15 @@ public sealed partial class PostgreSqlAccountStore
         var ids = new List<string>();
         while (await reader.ReadAsync()) ids.Add(reader.GetString(0));
         return ids.ToArray();
+    });
+
+    public Task RegisterMatch(JsonObject match, string? userId, MatchAlgorithmSource? source) => WriteTransaction(async (connection, transaction) =>
+    {
+        if (userId is not null) await RequireActiveWriter(connection, transaction, userId);
+        if (source is not null)
+            source.RequireCurrent(userId is null ? null : await ReadAlgorithmForWrite(connection, transaction, userId, source.Id));
+        await WriteRecord(connection, transaction, "matches", match, insertOnly: true);
+        return true;
     });
 
     public Task FinalizeMatch(MatchCompletion completion) => WriteTransaction(async (connection, transaction) =>

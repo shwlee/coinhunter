@@ -29,6 +29,7 @@ internal static class PostgreSqlMigrations
         {
             await ValidateBaseline(connection, transaction, cancellationToken);
             await ValidateMapSchema(connection, transaction, cancellationToken);
+            await ValidateAlgorithmIndex(connection, transaction, cancellationToken);
         }
         return status;
     }
@@ -43,6 +44,7 @@ internal static class PostgreSqlMigrations
         if (status.IsCurrent)
         {
             await ValidateMapSchema(connection, transaction);
+            await ValidateAlgorithmIndex(connection, transaction);
             return status;
         }
 
@@ -72,6 +74,7 @@ internal static class PostgreSqlMigrations
         var updated = CheckHistory(await ReadHistory(connection, transaction, CancellationToken.None));
         if (!updated.IsCurrent) throw InvalidHistory("스키마 변경 후 적용 이력이 일치하지 않습니다.");
         await ValidateMapSchema(connection, transaction);
+        await ValidateAlgorithmIndex(connection, transaction);
         await transaction.CommitAsync();
         return updated;
     }
@@ -265,6 +268,24 @@ internal static class PostgreSqlMigrations
             """, connection, transaction);
         if (await command.ExecuteScalarAsync(cancellationToken) is string missing && missing.Length > 0)
             throw InvalidHistory($"DB에 맵 저장 필수 구조가 없습니다. {missing}");
+    }
+
+    private static async Task ValidateAlgorithmIndex(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        CancellationToken cancellationToken = default)
+    {
+        await using var command = new NpgsqlCommand($"""
+            SELECT EXISTS (
+                SELECT 1 FROM pg_catalog.pg_index AS i
+                WHERE i.indexrelid = to_regclass('{Schema}.algorithms_active_owner_ordinal')
+                AND i.indrelid = to_regclass('{Schema}.algorithms')
+                AND i.indisvalid AND i.indisready AND i.indnkeyatts = 2
+                AND pg_catalog.pg_get_indexdef(i.indexrelid, 1, true) = 'owner_id'
+                AND pg_catalog.pg_get_indexdef(i.indexrelid, 2, true) = 'ordinal'
+                AND pg_catalog.pg_get_expr(i.indpred, i.indrelid) = '((payload ->> ''deletedAt''::text) IS NULL)'
+            )
+            """, connection, transaction);
+        if (!Equals(await command.ExecuteScalarAsync(cancellationToken), true))
+            throw InvalidHistory("DB에 활성 알고리즘 목록 인덱스가 없습니다.");
     }
 
     private static async Task RecordBaseline(NpgsqlConnection connection, NpgsqlTransaction transaction, Migration baseline, bool legacy)

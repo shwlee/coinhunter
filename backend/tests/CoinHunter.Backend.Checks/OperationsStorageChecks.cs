@@ -89,6 +89,7 @@ internal static class OperationsStorageChecks
             var matchId = await RegisterMatch(store, owner);
             var originalKey = Guid.Parse(latest.Text("sourceKey"));
             var sourceReference = await sources.Describe(originalKey);
+            await ExpectFault(() => RegisterMatch(store, owner, MatchAlgorithmSource.FromSaved(saved, 1)), 409);
             var archiveKey = Guid.NewGuid();
             var archived = await sources.EnsureSnapshot(archiveKey, sourceReference, () => sources.Open(originalKey), "javascript");
             var reused = await sources.EnsureSnapshot(archiveKey, sourceReference, () => throw new IOException("Source was already exchanged"), "javascript");
@@ -168,6 +169,44 @@ internal static class OperationsStorageChecks
             Require((await store.ListHistory(owner, new(1, null))).Items.Single()?.Text("id") == newer,
                 "A refreshed history page did not include the newer game.");
             Console.WriteLine("PASS stable owner-scoped history paging.");
+
+            var remaining = await store.SaveAlgorithm(new(owner, null, "remaining", 0, original.SourceKey, original.Sha256, "javascript"));
+            await ExpectFault(() => store.SoftDeleteAlgorithm(other, otherAlgorithm.Text("id"), 1), 403);
+            await ExpectFault(() => store.SoftDeleteAlgorithm(owner, otherAlgorithm.Text("id"), 1), 404);
+            await ExpectFault(() => store.SoftDeleteAlgorithm(owner, algorithmId, 1), 409);
+            Require(await store.FindAlgorithm(owner, algorithmId) is not null, "A stale delete hid an active algorithm.");
+
+            var currentInspection = inspection with { Revision = 2, SourceKey = originalKey, SourceHash = sourceReference.Sha256 };
+            Require(await store.SaveAlgorithmValidation(currentInspection), "The current validation could not begin.");
+            var beforeDelete = await accounts.Algorithm(owner, algorithmId);
+            var selectedForMatch = MatchAlgorithmSource.FromSaved(beforeDelete, 2);
+            await store.SoftDeleteAlgorithm(owner, algorithmId, 2);
+            await ExpectFault(() => RegisterMatch(store, owner, selectedForMatch), 404);
+            Require((await store.ActiveMatchIds(owner)).Length == 0, "A deleted algorithm registered a new match.");
+            Require(await store.FindAlgorithm(owner, algorithmId) is null && (await store.ListAlgorithms(owner)).Items.Count == 1,
+                "The deleted algorithm is still visible.");
+            var remainingPage = await store.ListAlgorithms(owner, new(0, 1));
+            Require(remainingPage.Items.Single()?.Text("id") == remaining.Text("id") && remainingPage.NextOffset is null,
+                "A deleted algorithm changed active list paging.");
+            Require((await store.FindValidationTargets(owner, sourceReference.Sha256, "javascript")).Length == 0 &&
+                !await store.SaveAlgorithmValidation(currentInspection with { Begin = false, Validation = new JsonObject { ["state"] = "passed" } }),
+                "A deleted algorithm is still a validation target.");
+            await ExpectFault(() => store.SaveAlgorithm(new(owner, algorithmId, "deleted", 2,
+                original.SourceKey, original.Sha256, "javascript")), 404);
+
+            Task<JsonObject> ReadDeleted() => store.Read(rows => JsonData.Find(rows, "algorithms", algorithmId), "algorithms");
+            var deleted = await ReadDeleted();
+            Require(DateTimeOffset.TryParseExact(deleted.Text("deletedAt"), "O", null, System.Globalization.DateTimeStyles.None, out var deletedAt) &&
+                deletedAt.Offset == TimeSpan.Zero, "The deletion timestamp was not stored in UTC.");
+            await store.SoftDeleteAlgorithm(owner, algorithmId, 2);
+            await accounts.RecoverValidations("regression-fixture");
+            Require(JsonNode.DeepEquals(deleted, await ReadDeleted()), "A duplicate deletion or validation recovery changed the deleted row.");
+            deleted.Remove("deletedAt");
+            Require(JsonNode.DeepEquals(deleted, beforeDelete), "Deletion changed the existing algorithm metadata.");
+            Require(await sources.Describe(originalKey) == sourceReference, "Deletion removed or changed the source file.");
+            Require(JsonNode.DeepEquals(firstHistory, await accounts.Algorithm(owner, matchId, history: true)) &&
+                (await sources.Describe(chosenSource)).Sha256 == archived.Sha256, "Deleting an algorithm changed the game history source.");
+            Console.WriteLine("PASS source-preserving algorithm soft deletion, ownership, revision, paging and validation isolation.");
             Console.WriteLine($"Operations storage contract passed ({mode}).");
         }
         finally { data.Delete(recursive: true); }
@@ -277,15 +316,15 @@ internal static class OperationsStorageChecks
         return await store.Put(bytes);
     }
 
-    private static Task<string> RegisterMatch(IAccountStore store, string owner) => store.Change(data =>
+    private static async Task<string> RegisterMatch(IAccountStore store, string owner, MatchAlgorithmSource? source = null)
     {
         var id = Guid.NewGuid().ToString();
-        JsonData.Array(data, "matches").Add(new JsonObject
+        await store.RegisterMatch(new JsonObject
         {
             ["id"] = id, ["owner"] = "user:" + owner, ["requestKey"] = Guid.NewGuid().ToString(), ["completed"] = false
-        });
-        return Task.FromResult(id);
-    }, "matches");
+        }, owner, source);
+        return id;
+    }
 
     private static MatchCompletion Complete(string id, string owner, Guid key, string playedAt) => new(
         id, new string('A', 64), new JsonObject { ["sequence"] = 41 }, null,

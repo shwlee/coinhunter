@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json.Nodes;
 using CoinHunter.Infrastructure.Storage;
 using CoinHunter.Operations.Api.Services;
@@ -60,6 +61,15 @@ public sealed class AlgorithmsController(SessionService sessions, AccountService
         }
         await validation.Queue(user.Text("id"), result, source.SourceKey);
         return StatusCode(id.HasValue ? 200 : 201, result);
+    }
+    [HttpDelete("/api/algorithms/{id:guid}")]
+    public async Task<IActionResult> Delete(Guid id)
+    {
+        var user = await sessions.Require(HttpContext);
+        if (!int.TryParse(Request.Query["revision"].ToString(), NumberStyles.None, CultureInfo.InvariantCulture, out var revision) || revision < 1)
+            throw new ServiceFault(400, "삭제할 알고리즘의 리비전을 1 이상의 정수로 지정하세요.", "invalid_algorithm_revision");
+        await accounts.SoftDeleteAlgorithm(user.Text("id"), id.ToString(), revision);
+        return Ok(new { ok = true });
     }
     [HttpGet("/api/algorithms/{id:guid}")]
     public async Task<IActionResult> Get(Guid id)

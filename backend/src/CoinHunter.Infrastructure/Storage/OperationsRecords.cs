@@ -10,6 +10,26 @@ public sealed record AlgorithmWrite(string Owner, string? Id, string Name, int E
 public sealed record AlgorithmValidationWrite(string Owner, string Id, int Revision, Guid SourceKey, JsonObject Validation,
     string? Language, string? SourceHash, Guid? Attempt, bool Begin);
 public sealed record MatchCompletion(string Id, string ResultHash, JsonObject? Snapshot, JsonNode? Recording, JsonObject? History);
+public sealed record MatchAlgorithmSource(string Id, int Revision, Guid SourceKey)
+{
+    public static MatchAlgorithmSource FromSaved(JsonObject? item, int? expectedRevision)
+    {
+        if (item is null || !OperationsRecords.IsActiveAlgorithm(item))
+            throw new ServiceFault(404, "선택한 저장 알고리즘을 사용할 수 없습니다. 다른 코드를 선택하세요.", "match_algorithm_unavailable");
+        var revision = item.Int("revision");
+        if (expectedRevision.HasValue && expectedRevision.Value != revision) throw RevisionConflict();
+        return new(item.Text("id"), revision, Guid.Parse(item.Text("sourceKey")));
+    }
+
+    internal void RequireCurrent(JsonObject? item)
+    {
+        if (FromSaved(item, Revision) != this) throw RevisionConflict();
+    }
+
+    private static ServiceFault RevisionConflict() =>
+        new(409, "선택한 알고리즘이 수정되었습니다. 최신 코드를 다시 선택하세요.", "match_algorithm_changed");
+}
+
 public sealed record OperationsPage
 {
     public int Offset { get; }
@@ -76,6 +96,8 @@ public sealed record HistoryList(JsonArray Items, HistoryCursor? NextCursor);
 
 internal static class OperationsRecords
 {
+    public static bool IsActiveAlgorithm(JsonObject item) => item["deletedAt"] is null;
+
     public static IEnumerable<JsonObject> Rows(JsonObject data, string collection) =>
         JsonData.Array(data, collection).OfType<JsonObject>();
 
@@ -135,7 +157,7 @@ internal static class OperationsRecords
             throw new ServiceFault(400, "이름은 1~80자로 입력하세요.");
         if (write.Id is not null)
         {
-            if (current is null || current.Text("ownerId") != write.Owner)
+            if (current is null || current.Text("ownerId") != write.Owner || !IsActiveAlgorithm(current))
                 throw new ServiceFault(404, "알고리즘을 찾을 수 없습니다.");
             if (current.Int("revision") != write.ExpectedRevision)
                 throw new ServiceFault(409, "다른 창에서 저장했습니다. 다시 불러오거나 새 이름으로 저장하세요.");
@@ -161,9 +183,22 @@ internal static class OperationsRecords
         return item;
     }
 
+    public static bool ApplyAlgorithmDeletion([NotNullWhen(true)] JsonObject? item, string owner, int expectedRevision)
+    {
+        if (item is null || item.Text("ownerId") != owner)
+            throw new ServiceFault(404, "알고리즘을 찾을 수 없습니다.");
+        if (!IsActiveAlgorithm(item)) return false;
+        if (item.Int("revision") != expectedRevision)
+            throw new ServiceFault(409, "알고리즘이 수정되었습니다. 최신 버전을 확인한 뒤 다시 삭제하세요.");
+
+        item["deletedAt"] = DateTimeOffset.UtcNow.ToString("O");
+        return true;
+    }
+
     public static bool ApplyValidationWrite(JsonObject? item, AlgorithmValidationWrite write)
     {
-        if (item is null || item.Int("revision") != write.Revision || item.Text("sourceKey") != write.SourceKey.ToString()) return false;
+        if (item is null || !IsActiveAlgorithm(item) ||
+            item.Int("revision") != write.Revision || item.Text("sourceKey") != write.SourceKey.ToString()) return false;
         if (write.Language is not null && item.Text("language", "javascript") != write.Language ||
             write.SourceHash is not null && item.Text("sourceHash") != write.SourceHash) return false;
         if (item.Text("language") == "csharp" && (write.Language != "csharp" || write.SourceHash != item.Text("sourceHash") ||

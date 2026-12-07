@@ -509,6 +509,25 @@ button:disabled {
   text-align: right;
   white-space: nowrap;
 }
+.code-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+}
+.delete-code-button {
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+  color: #ffc0b6;
+}
+.delete-code-button:hover {
+  color: #ffe0db;
+}
+.code-delete-status {
+  margin: 0 0 12px;
+  color: var(--lime);
+  overflow-wrap: anywhere;
+}
 .record-table tbody tr:hover {
   background: #253b50;
 }
@@ -568,7 +587,7 @@ button:disabled {
 .analysis-group {
   background: #1e3449;
 }
-:is(#profile-dialog, #new-dialog) {
+:is(#profile-dialog, #new-dialog, #delete-code-dialog) {
   max-width: min(460px, calc(100vw - 30px));
   width: 100%;
   padding: 22px;
@@ -577,10 +596,10 @@ button:disabled {
   border: 1px solid var(--line);
   border-radius: 13px;
 }
-:is(#profile-dialog, #new-dialog)::backdrop {
+:is(#profile-dialog, #new-dialog, #delete-code-dialog)::backdrop {
   background: #070d16bb;
 }
-:is(#profile-dialog, #new-dialog) h2 {
+:is(#profile-dialog, #new-dialog, #delete-code-dialog) h2 {
   margin-top: 0;
 }
 #profile-dialog fieldset {
@@ -635,8 +654,21 @@ button:disabled {
 .dialog-actions {
   justify-content: flex-end;
 }
+#delete-code-description {
+  margin: 0 0 18px;
+  overflow-wrap: anywhere;
+}
+.delete-confirm {
+  border-color: #ffb3a8;
+  background: #ffb3a8;
+  color: #351a1e;
+}
+.delete-confirm:hover:not(:disabled) {
+  background: #ffc7bf;
+}
 #profile-error,
-#new-error {
+#new-error,
+#delete-code-error {
   color: #ffc9a3;
   font-size: 0.88rem;
 }

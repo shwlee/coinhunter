@@ -72,6 +72,11 @@ test('source files stay separate from account and match metadata', async (t) => 
   await assert.rejects(readFile(join(dir, 'sources', `${firstKey}.js`)), { code: 'ENOENT' });
   assert.equal((await repository.get(user.id, updated.id)).source, updated.source);
   assert.equal(await readFile(snapshot, 'utf8'), source);
+  await assert.rejects(repository.snapshotSource(user.id, first.id, snapshot, first.revision), {
+    status: 409,
+    matchCode: 'match_algorithm_changed',
+  });
+  assert.equal(await readFile(snapshot, 'utf8'), source);
 
   await repository.recordMatch(user.id, { score: 5, source });
   metadata = JSON.parse(await readFile(file, 'utf8'));

@@ -33,16 +33,21 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
                 throw new ServiceFault(400, "이전 경기 대결은 로그인 후 본인의 경기 기록으로만 가능합니다.");
             var map = await maps.Get(input.Text("mapId"), published: true); MapRules.Validate(map, content, true);
             SourceReference primary;
+            MatchAlgorithmSource? savedSource = null;
             string language = input.Text("language", "javascript");
+            int? expectedRevision = input.ContainsKey("algorithmRevision") ? input.Int("algorithmRevision") : null;
+            if (expectedRevision is <= 0 || expectedRevision is not null && input["algorithmId"] is null)
+                throw new ServiceFault(400, "저장 알고리즘 ID와 1 이상의 리비전을 함께 지정하세요.");
             if (input["algorithmId"] is not null)
             {
                 if (scope.Kind != "user") throw new ServiceFault(401, "로그인이 필요합니다.");
                 if (upload is not null || input.ContainsKey("source")) throw new ServiceFault(400, "파일과 저장 알고리즘 중 하나만 선택하세요.");
-                var saved = await accounts.Algorithm(scope.SubjectId.ToString(), input.Text("algorithmId"));
+                var saved = await store.FindAlgorithm(scope.SubjectId.ToString(), input.Text("algorithmId"));
+                savedSource = MatchAlgorithmSource.FromSaved(saved, expectedRevision);
                 language = saved.Text("language", "javascript");
                 if (input.ContainsKey("language") && input.Text("language") != language) throw new ServiceFault(400, "저장 알고리즘의 언어가 일치하지 않습니다.");
                 languagePolicy.Require(language, true);
-                primary = await accounts.Sources.Copy(Guid.Parse(saved.Text("sourceKey")), Exchange, language);
+                primary = await accounts.Sources.Copy(savedSource.SourceKey, Exchange, language);
                 staged.Add(primary.SourceKey);
             }
             else primary = upload ?? throw new ServiceFault(400, "알고리즘 코드가 필요합니다.");
@@ -97,14 +102,15 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
                 Participants = sources.Select((source, index) => new ParticipantRequest { PlayerId = index, RunId = Guid.NewGuid(), Language = languages[index], Source = source, StartSlot = slots[index], CharacterId = index == 0 ? character : mode == "duel" ? character == "pengko" ? "nyangtami" : "pengko" : "kobi" }).ToArray(),
                 Options = new MatchOptions { Mode = mode, BlackMatter = input.Bool("blackMatter"), DestroyWalls = input.Bool("destroyWalls") }
             };
-            await store.Change(data =>
+            var match = new JsonObject
             {
-                if (scope.Kind == "user" && !JsonData.Array(data, "users").OfType<JsonObject>().Any(user => user.Text("id") == scope.SubjectId.ToString() && user.Bool("active")))
-                    throw new ServiceFault(403, "이용할 수 없는 계정입니다.");
-                JsonData.Array(data, "matches").Add(new JsonObject { ["id"] = id.ToString(), ["owner"] = owner, ["scope"] = JsonSerializer.SerializeToNode(scope, Protocol.JsonOptions), ["requestKey"] = requestKey.ToString(), ["fingerprint"] = fingerprint, ["request"] = JsonSerializer.SerializeToNode(request, Protocol.JsonOptions), ["mapName"] = map.Text("name"), ["createdAt"] = DateTimeOffset.UtcNow.ToString("O"), ["completed"] = false, ["applied"] = false });
-                if (waitForStart) JsonData.Find(data, "matches", id.ToString())["waitForStart"] = true;
-                return Task.FromResult(true);
-            }, "users", "matches");
+                ["id"] = id.ToString(), ["owner"] = owner, ["scope"] = JsonSerializer.SerializeToNode(scope, Protocol.JsonOptions),
+                ["requestKey"] = requestKey.ToString(), ["fingerprint"] = fingerprint, ["request"] = JsonSerializer.SerializeToNode(request, Protocol.JsonOptions),
+                ["mapName"] = map.Text("name"), ["createdAt"] = DateTimeOffset.UtcNow.ToString("O"), ["completed"] = false, ["applied"] = false
+            };
+            if (waitForStart) match["waitForStart"] = true;
+            // Register against the selected revision under the same writer lock as saves and deletions.
+            await store.RegisterMatch(match, scope.Kind == "user" ? scope.SubjectId.ToString() : null, savedSource);
             committed = true;
             try
             {

@@ -314,10 +314,23 @@ export class FileAccountRepository {
     if (this.openSourceCounts.has(key)) this.retiredSources.add(key);
     else await this.sources.delete(key).catch(() => {});
   }
-  snapshotSource(ownerId, id, destination) {
+  snapshotSource(ownerId, id, destination, expectedRevision) {
     return this.inspect(async (data) => {
       const item = data.algorithms.find((a) => a.ownerId === ownerId && a.id === id);
-      if (!item) throw fail(404, '알고리즘을 찾을 수 없습니다.');
+      if (!item || item.deletedAt != null)
+        throw Object.assign(
+          fail(404, '선택한 저장 알고리즘을 사용할 수 없습니다. 다른 코드를 선택하세요.'),
+          {
+            matchCode: 'match_algorithm_unavailable',
+          },
+        );
+      if (expectedRevision !== undefined && item.revision !== expectedRevision)
+        throw Object.assign(
+          fail(409, '선택한 알고리즘이 수정되었습니다. 최신 코드를 다시 선택하세요.'),
+          {
+            matchCode: 'match_algorithm_changed',
+          },
+        );
       await withCopySpace(this.sources.path(item.sourceKey), dirname(destination), () =>
         copyFile(this.sources.path(item.sourceKey), destination),
       );

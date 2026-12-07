@@ -61,13 +61,13 @@ export function createGameServer({
   });
   const temporarySourcePath = (directory) =>
     resolve(directory, `${process.pid}-${randomUUID()}.js`);
-  async function snapshotStoredSource(ownerId, algorithmId) {
+  async function snapshotStoredSource(ownerId, algorithmId, revision) {
     const directory = resolve(uploadDirectory);
     const path = temporarySourcePath(directory);
     try {
       await uploadCleanup;
       await mkdir(directory, { recursive: true });
-      return await authoring.accounts.snapshotSource(ownerId, algorithmId, path);
+      return await authoring.accounts.snapshotSource(ownerId, algorithmId, path, revision);
     } catch (error) {
       await unlink(path).catch(() => {});
       throw error;
@@ -282,6 +282,15 @@ export function createGameServer({
           if (input.source !== undefined)
             throw new Error('파일과 저장 알고리즘 중 하나만 선택하세요.');
         }
+        if (
+          input.algorithmRevision !== undefined &&
+          (input.algorithmId === undefined ||
+            !Number.isInteger(input.algorithmRevision) ||
+            input.algorithmRevision < 1)
+        ) {
+          json(response, 400, { error: '저장 알고리즘 ID와 1 이상의 리비전을 함께 지정하세요.' });
+          return;
+        }
         const mode = input.mode ?? 'practice';
         let opponentSourcePath = null;
         if (mode === 'duel') {
@@ -347,7 +356,7 @@ export function createGameServer({
           const uploadPath = raw ? await readSourceFile(request) : null;
           const snapshotPath =
             input.algorithmId !== undefined
-              ? await snapshotStoredSource(user.id, input.algorithmId)
+              ? await snapshotStoredSource(user.id, input.algorithmId, input.algorithmRevision)
               : null;
           sourcePath = uploadPath || snapshotPath;
           const primarySource = sourcePath ? { path: sourcePath } : input.source;
@@ -519,7 +528,10 @@ export function createGameServer({
       json(response, 404, { error: '요청을 찾을 수 없습니다.' });
     } catch (error) {
       if (!response.headersSent)
-        json(response, error.status || 400, { error: String(error.message).slice(0, 500) });
+        json(response, error.status || 400, {
+          error: String(error.message).slice(0, 500),
+          code: error.matchCode,
+        });
       else response.end();
     }
   });

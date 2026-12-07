@@ -21,23 +21,31 @@ public interface IAccountStore
     Task<JsonObject?> FindAlgorithm(string owner, string id, bool history = false)
     {
         var collection = history ? "history" : "algorithms";
-        return Read(data => OperationsRecords.Find(data, collection, id, item => item.Text("ownerId") == owner), collection);
+        return Read(data => OperationsRecords.Find(data, collection, id,
+            item => item.Text("ownerId") == owner && (history || OperationsRecords.IsActiveAlgorithm(item))), collection);
     }
     Task<OperationsList> ListAlgorithms(string owner, OperationsPage? page = null) => Read(data =>
-        OperationsRecords.Page(OperationsRecords.Rows(data, "algorithms").Where(item => item.Text("ownerId") == owner), page), "algorithms");
+        OperationsRecords.Page(OperationsRecords.Rows(data, "algorithms")
+            .Where(item => item.Text("ownerId") == owner && OperationsRecords.IsActiveAlgorithm(item)), page), "algorithms");
     Task<HistoryList> ListHistory(string owner, HistoryPage? page = null) => Read(data =>
         OperationsRecords.HistoryPage(OperationsRecords.Rows(data, "history").Where(item => item.Text("ownerId") == owner), page), "history");
     Task<JsonObject> SaveAlgorithm(AlgorithmWrite write) => Change(data =>
     {
-        if (!OperationsRecords.Rows(data, "users").Any(user => user.Text("id") == write.Owner && user.Bool("active")))
-            throw new ServiceFault(403, "이용이 중지된 계정입니다.");
+        RequireActiveWriter(data, write.Owner);
         var current = write.Id is null ? null : OperationsRecords.Rows(data, "algorithms").SingleOrDefault(item => item.Text("id") == write.Id);
         var updated = OperationsRecords.ApplyAlgorithmWrite(current, write);
         if (current is null) JsonData.Array(data, "algorithms").Add(updated);
         return Task.FromResult(updated.CloneObject());
     }, "users", "algorithms");
+    Task SoftDeleteAlgorithm(string owner, string id, int expectedRevision) => Change(data =>
+    {
+        RequireActiveWriter(data, owner);
+        var item = OperationsRecords.Rows(data, "algorithms").SingleOrDefault(row => row.Text("id") == id);
+        return Task.FromResult(OperationsRecords.ApplyAlgorithmDeletion(item, owner, expectedRevision));
+    }, "users", "algorithms");
     Task<JsonObject[]> FindValidationTargets(string owner, string sourceHash, string language) => Read(data => OperationsRecords.Rows(data, "algorithms")
-        .Where(item => item.Text("ownerId") == owner && item.Text("sourceHash") == sourceHash && item.Text("language", "javascript") == language)
+        .Where(item => OperationsRecords.IsActiveAlgorithm(item) && item.Text("ownerId") == owner &&
+            item.Text("sourceHash") == sourceHash && item.Text("language", "javascript") == language)
         .Select(item => item.CloneObject()).ToArray(), "algorithms");
     Task<bool> SaveAlgorithmValidation(AlgorithmValidationWrite write) => Change(data =>
     {
@@ -45,6 +53,11 @@ public interface IAccountStore
         var item = OperationsRecords.Rows(data, "algorithms").SingleOrDefault(row => row.Text("id") == write.Id && row.Text("ownerId") == write.Owner);
         return Task.FromResult(active && OperationsRecords.ApplyValidationWrite(item, write));
     }, "users", "algorithms");
+    private static void RequireActiveWriter(JsonObject data, string owner)
+    {
+        if (!OperationsRecords.Rows(data, "users").Any(user => user.Text("id") == owner && user.Bool("active")))
+            throw new ServiceFault(403, "이용이 중지된 계정입니다.");
+    }
 
     Task<JsonObject?> FindMatch(string id, string? owner = null) => Read(data =>
         OperationsRecords.Find(data, "matches", id, item => owner is null || item.Text("owner") == owner), "matches");
@@ -52,6 +65,17 @@ public interface IAccountStore
         .SingleOrDefault(item => item.Text("owner") == owner && item.Text("requestKey") == requestKey.ToString())?.CloneObject(), "matches");
     Task<string[]> ActiveMatchIds(string owner) => Read(data => OperationsRecords.Rows(data, "matches")
         .Where(item => item.Text("owner") == owner && !item.Bool("completed")).Select(item => item.Text("id")).ToArray(), "matches");
+    Task RegisterMatch(JsonObject match, string? userId, MatchAlgorithmSource? source) => Change(data =>
+    {
+        if (userId is not null) RequireActiveWriter(data, userId);
+        if (source is not null)
+        {
+            var item = OperationsRecords.Find(data, "algorithms", source.Id, row => row.Text("ownerId") == userId);
+            source.RequireCurrent(item);
+        }
+        JsonData.Array(data, "matches").Add(match);
+        return Task.FromResult(true);
+    }, source is null ? ["users", "matches"] : ["users", "matches", "algorithms"]);
     Task<JsonObject[]> PendingMatches() => Read(data => OperationsRecords.Rows(data, "matches")
         .Where(item => !item.Bool("completed") || !item.Bool("acknowledged")).Select(item => item.CloneObject()).ToArray(), "matches");
     Task FinalizeMatch(MatchCompletion completion) => Change(data =>

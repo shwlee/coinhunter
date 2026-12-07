@@ -4,7 +4,11 @@ import { resolve } from 'node:path';
 import { chromium } from 'playwright-core';
 import { launchSplit, request } from './backend-integration.js';
 
-const app = await launchSplit();
+const usePostgres = process.argv.includes('--postgresql');
+const postgres = usePostgres ? process.env.COINHUNTER_TEST_POSTGRESQL : '';
+if (usePostgres && !postgres)
+  throw new Error('Set COINHUNTER_TEST_POSTGRESQL to a disposable browser test database.');
+const app = await launchSplit({ postgres });
 const base = `http://127.0.0.1:${app.publicPort}`;
 let browser;
 try {
@@ -200,6 +204,7 @@ try {
   await frame.locator('#start-button').click();
   const response = await created;
   assert.equal(response.status(), 201, await response.text());
+  assert.equal(response.request().postData(), example);
   await frame.locator('#test-score').waitFor({ state: 'visible' });
   await frame.locator('#stop-button').waitFor({ state: 'visible' });
   const matchId = (await response.json()).id;
@@ -224,16 +229,38 @@ try {
   assert.ok(custom);
   await page.goto(base + '/game');
   await page.locator('#map-select option').first().waitFor({ state: 'attached' });
-  await page.setInputFiles('#algorithm-file', {
-    name: 'nearest-coin.js',
-    mimeType: 'text/plain',
-    buffer: Buffer.from(example),
-  });
-  await page.click('#file-next');
-  await page.locator('#settings-step').waitFor({ state: 'visible' });
-  await page.selectOption('#map-select', custom.id);
-  await page.click('#settings-next');
-  await page.click('#position-next');
+  async function selectSavedMatch(algorithmId) {
+    await page.selectOption('#saved-current', algorithmId);
+    await page.click('#file-next');
+    await page.locator('#settings-step').waitFor({ state: 'visible' });
+    await page.selectOption('#map-select', custom.id);
+    await page.click('#settings-next');
+    await page.click('#position-next');
+  }
+  await selectSavedMatch(homeAlgorithmId);
+  assert.equal(
+    (await page.request.delete(base + `/api/algorithms/${homeAlgorithmId}?revision=1`)).status(),
+    200,
+  );
+  const unavailable = page.waitForResponse(
+    (item) => item.url().endsWith('/api/matches/prepare') && item.status() === 404,
+  );
+  await page.click('#start-button');
+  assert.equal((await (await unavailable).json()).code, 'match_algorithm_unavailable');
+  await page.locator('#file-step').waitFor({ state: 'visible' });
+  await page
+    .locator('#file-validation.error')
+    .filter({ hasText: '다른 코드를 선택하세요' })
+    .waitFor();
+  await page
+    .locator(`#saved-current option[value="${homeAlgorithmId}"]`)
+    .waitFor({ state: 'detached' });
+  assert.equal(await page.locator('#saved-current').inputValue(), '');
+
+  const matchAlgorithm = await (
+    await page.request.get(base + `/api/algorithms/${workbenchAlgorithmId}?metadata=1`)
+  ).json();
+  await selectSavedMatch(workbenchAlgorithmId);
   let releasePreparation;
   const preparationGate = new Promise((resolve) => (releasePreparation = resolve));
   const holdPreparation = async (route) => {
@@ -258,6 +285,10 @@ try {
   }
   const preparedResponse = await prepared;
   assert.equal(preparedResponse.status(), 201, await preparedResponse.text());
+  const matchInput = preparedResponse.request().postDataJSON();
+  assert.equal(matchInput.algorithmId, workbenchAlgorithmId);
+  assert.equal(matchInput.algorithmRevision, matchAlgorithm.revision);
+  assert.equal(Object.hasOwn(matchInput, 'source'), false);
   const { id, state } = await preparedResponse.json();
   assert.equal(state, 'prepared');
   await page.locator('#countdown-number').filter({ hasText: /^2$/ }).waitFor();
@@ -363,6 +394,61 @@ try {
   await directEditor.click('#workbench-back');
   await directEditor.waitForURL(base + '/');
   await directEditor.close();
+
+  const createdForDeletion = await page.request.post(base + '/api/algorithms', {
+    data: { name: '삭제 확인용 코드', source: example },
+  });
+  assert.equal(createdForDeletion.status(), 201, await createdForDeletion.text());
+  const deletionTarget = await createdForDeletion.json();
+  const deletionPath = `/api/algorithms/${deletionTarget.id}`;
+  const deletionLink = `/editor?algorithmId=${deletionTarget.id}`;
+  const deleteButton = page.locator(`[data-delete-code="${deletionTarget.id}"]`);
+  const deleteModal = page.getByRole('dialog', { name: '알고리즘 삭제' });
+  await page.reload();
+  await deleteButton.click();
+  assert.equal(await deleteModal.locator('#delete-code-name').textContent(), '삭제 확인용 코드');
+  await page.keyboard.press('Escape');
+  await deleteModal.waitFor({ state: 'hidden' });
+  assert.equal((await page.request.get(base + deletionPath)).status(), 200);
+
+  await deleteButton.click();
+  const revisedName = '다른 탭에서 수정한 코드';
+  const revisedToDelete = await page.request.put(base + deletionPath, {
+    data: { name: revisedName, source: example, revision: deletionTarget.revision },
+  });
+  assert.equal(revisedToDelete.status(), 200, await revisedToDelete.text());
+  await deleteModal.getByRole('button', { name: '삭제', exact: true }).click();
+  await deleteModal
+    .getByRole('alert')
+    .filter({ hasText: /최신 버전/ })
+    .waitFor();
+  assert.equal(await deleteModal.locator('#confirm-code-delete').isDisabled(), true);
+  await deleteModal.getByRole('button', { name: '취소' }).click();
+  await page.locator('#workspace-body').getByText(revisedName, { exact: true }).waitFor();
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await deleteButton.click();
+  assert.equal(await deleteModal.locator('#delete-code-name').textContent(), revisedName);
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await deleteModal.getByRole('button', { name: '삭제', exact: true }).click();
+  await page
+    .locator('#code-delete-status')
+    .filter({ hasText: /코드를 삭제했습니다/ })
+    .waitFor();
+  await deleteButton.waitFor({ state: 'detached' });
+  assert.equal(await page.locator(`#sidebar-codes a[href="${deletionLink}"]`).count(), 0);
+  assert.equal(await page.locator(`#recent-codes a[href="${deletionLink}"]`).count(), 0);
+  assert.equal((await page.request.get(base + deletionPath)).status(), 404);
+  const deletedEditor = await context.newPage();
+  await deletedEditor.goto(base + deletionLink);
+  await deletedEditor
+    .locator('#notice')
+    .filter({ hasText: '저장된 코드를 불러오지 못했습니다' })
+    .waitFor();
+  assert.notEqual(await deletedEditor.locator('#code').inputValue(), example);
+  await deletedEditor.close();
+  await page.setViewportSize({ width: 1440, height: 980 });
+
   await page.goto(base + '/#history');
   await page
     .locator('#workspace-title')
@@ -386,7 +472,7 @@ try {
   assert.deepEqual(errors, []);
   assert.deepEqual(failedRequests, []);
   console.log(
-    'PASS split browser: profile, home, code navigation, editor, test iframe, map publication, game, record logs and historical duel.',
+    `PASS split browser (${usePostgres ? 'PostgreSQL' : 'file'}): profile, home, code navigation and deletion, editor, test iframe, map publication, game, record logs and historical duel.`,
   );
 } finally {
   await browser?.close();

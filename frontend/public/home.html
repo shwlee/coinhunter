@@ -137,11 +137,30 @@
               ><svg class="icon" aria-hidden="true"><use href="#icon-play" /></svg>게임 플레이</a
             >
           </div>
+          <p id="code-delete-status" class="code-delete-status" role="status" hidden></p>
           <div id="workspace-body"></div>
         </div>
       </main>
     </div>
     <dialog id="new-dialog" aria-labelledby="new-title"></dialog>
+    <dialog
+      id="delete-code-dialog"
+      aria-labelledby="delete-code-title"
+      aria-describedby="delete-code-description"
+    >
+      <form id="delete-code-form">
+        <h2 id="delete-code-title">알고리즘 삭제</h2>
+        <p id="delete-code-description">
+          <strong id="delete-code-name"></strong> 코드를 삭제할까요? 기존 경기 기록은 계속 볼 수
+          있습니다.
+        </p>
+        <p id="delete-code-error" role="alert" hidden></p>
+        <div class="dialog-actions">
+          <button id="cancel-code-delete" class="button" type="button" autofocus>취소</button>
+          <button id="confirm-code-delete" class="button delete-confirm" type="submit">삭제</button>
+        </div>
+      </form>
+    </dialog>
     <dialog id="profile-dialog" aria-labelledby="profile-title">
       <form id="profile-form">
         <h2 id="profile-title">프로필 편집</h2>
