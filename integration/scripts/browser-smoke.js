@@ -32,7 +32,7 @@ let browser;
 const errors = [];
 const arenaLayout = (page) =>
   page.evaluate(() =>
-    ['.arena.panel', '.canvas-wrap', '.match-toolbar', '#rank-panel'].map((selector) => {
+    ['.arena.panel', '.canvas-wrap', '.match-toolbar'].map((selector) => {
       const { x, y, width, height } = document.querySelector(selector).getBoundingClientRect();
       return { x, y, width, height };
     }),
@@ -43,6 +43,8 @@ try {
   page.on('pageerror', (error) => errors.push(error.message));
   await page.goto(`http://127.0.0.1:${server.address().port}/game`);
   await page.waitForSelector('#map-select option', { state: 'attached' });
+  assert.equal(await page.locator('#rank-panel').isHidden(), true);
+  assert.equal(await page.locator('#scoreboard .score-card').count(), 0);
   assert.equal(
     await page.locator('link[rel="icon"]').getAttribute('href'),
     '/coin-hunter-icon.svg',
@@ -154,7 +156,15 @@ try {
   assert.equal(duelResponse.status(), 201);
   const duelId = (await duelResponse.json()).id;
   await duelPage.locator('#scoreboard').filter({ hasText: '이전 ·' }).waitFor();
-  await duelPage.request.delete(`http://127.0.0.1:${server.address().port}/api/matches/${duelId}`);
+  await duelPage.locator('#stop-button').waitFor();
+  assert.equal(
+    (
+      await duelPage.request.delete(
+        `http://127.0.0.1:${server.address().port}/api/matches/${duelId}`,
+      )
+    ).status(),
+    200,
+  );
   await duelPage.locator('#analysis-toggle').waitFor({ state: 'visible' });
   await duelPage.locator('#history-select option:not([value=""])').nth(1).waitFor({
     state: 'attached',
@@ -320,7 +330,7 @@ try {
   await page.getByRole('radio', { name: '오른쪽 아래' }).check();
   await page.screenshot({ path: 'artifacts/desktop-position.png', fullPage: true });
   assert.equal(await page.locator('#start-button').textContent(), '게임 시작 →');
-  const preparedLayout = await arenaLayout(page);
+  assert.equal(await page.locator('#rank-panel').isHidden(), true);
   let startsDuringCountdown = 0;
   const countStarts = (request) => {
     if (
@@ -331,25 +341,31 @@ try {
   };
   page.on('request', countStarts);
   await page.locator('#start-button').click();
+  let countdownLayout;
   for (const number of ['3', '2', '1', '시작!']) {
     await page
       .locator('#countdown-number')
       .filter({ hasText: new RegExp(`^${number}$`) })
       .waitFor();
     assert.equal(startsDuringCountdown, 0, 'Server must not start the game during countdown');
+    assert.equal(await page.locator('#rank-panel').isVisible(), true);
+    assert.deepEqual(
+      await page.locator('#scoreboard .live-rank').allTextContents(),
+      Array(4).fill('시작 대기'),
+    );
+    countdownLayout ??= await arenaLayout(page);
     assert.deepEqual(
       await arenaLayout(page),
-      preparedLayout,
-      'Countdown must preserve the prepared layout',
+      countdownLayout,
+      'The layout must stay fixed during countdown',
     );
     assert.equal(await page.locator('#start-button').isDisabled(), true);
   }
   await page.locator('#game-status').filter({ hasText: '진행 중' }).waitFor();
-  assert.deepEqual(
-    await arenaLayout(page),
-    preparedLayout,
-    'Playing must preserve the prepared layout',
-  );
+  assert.equal(await page.locator('#rank-panel').isVisible(), true);
+  assert.equal(await page.locator('#match-logs').isVisible(), true);
+  const playingLayout = await arenaLayout(page);
+  assert.deepEqual(playingLayout, countdownLayout, 'Starting preserves the countdown layout');
   page.off('request', countStarts);
   assert.equal(startsDuringCountdown, 1);
   assert.equal(await page.locator('#start-countdown').isVisible(), false);
@@ -386,8 +402,8 @@ try {
   const podiumBounds = await page.locator('#result-podium').boundingBox();
   assert.deepEqual(
     await arenaLayout(page),
-    preparedLayout,
-    'Results must preserve the prepared layout',
+    playingLayout,
+    'Results must preserve the playing layout',
   );
   const replayBounds = await page.locator('#play-again').boundingBox();
   assert.ok(replayBounds.y >= podiumBounds.y + podiumBounds.height);
@@ -438,11 +454,12 @@ try {
   }
   await page.setViewportSize({ width: 1440, height: 1100 });
   await page.locator('#play-again').click();
+  assert.equal(await page.locator('#match-logs').boundingBox(), null);
+  assert.equal(await page.locator('#arena-heading').isHidden(), true);
   assert.equal(await page.locator('#game-status').textContent(), '준비');
   assert.equal(await page.locator('#log-count').textContent(), '0 EVENTS');
-  assert.ok(
-    (await page.locator('.score-card .score').allTextContents()).every((score) => score === '0'),
-  );
+  assert.equal(await page.locator('#rank-panel').isHidden(), true);
+  assert.equal(await page.locator('#scoreboard .score-card').count(), 0);
   assert.equal(await page.evaluate(() => sessionStorage.getItem('coinhunter-match')), null);
   assert.equal(await page.locator('#file-step').isVisible(), true);
   assert.equal(await page.locator('#play-again').isVisible(), false);
@@ -547,11 +564,12 @@ try {
   const equipmentPage = await browser.newPage();
   await equipmentPage.addInitScript(() => {
     sessionStorage.setItem('coinhunter-match', 'equipment-fixture');
+    let sequence = 0;
     window.EventSource = class {
       addEventListener(name, handler) {
         if (name === 'snapshot')
           window.sendEquipmentSnapshot = (game) =>
-            handler({ data: JSON.stringify({ game, logs: [] }) });
+            handler({ data: JSON.stringify({ sequence: sequence++, game, logs: [] }) });
       }
       close() {}
     };
@@ -561,6 +579,7 @@ try {
   );
   await equipmentPage.goto(`http://127.0.0.1:${server.address().port}/game`);
   await equipmentPage.waitForSelector('#map-select option', { state: 'attached' });
+  await equipmentPage.waitForFunction(() => typeof window.sendEquipmentSnapshot === 'function');
   const equipmentGame = new GameState(MAPS[0], ['User', 'Dummy']);
   equipmentGame.start(0);
   const portraits = [];
@@ -652,7 +671,7 @@ try {
   equipmentGame.finish('user-stopped');
   await equipmentPage.evaluate(
     (game) => window.sendEquipmentSnapshot(game),
-    equipmentGame.snapshot(0),
+    equipmentGame.snapshot(equipmentGame.settings.runningTimeMs + 100),
   );
   assert.equal(await equipmentPage.locator('#rank-panel').isVisible(), true);
   assert.equal(await equipmentPage.locator('#rank-heading').textContent(), '최종 순위');

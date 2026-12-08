@@ -713,6 +713,9 @@ export async function verifySplitBackend({ postgres = '' } = {}) {
           201,
         );
         assert.equal(pending.state, 'prepared');
+        assert.equal(pending.players.length, 1);
+        assert.equal(pending.players[0].score, 0);
+        assert.equal(pending.players[0].turn, 0);
         expect(
           await participant(`/api/algorithms/${saved.id}?revision=${saved.revision}`, {
             method: 'DELETE',

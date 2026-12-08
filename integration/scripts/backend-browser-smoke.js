@@ -18,7 +18,10 @@ try {
       'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
     headless: true,
   });
-  const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
+  const context = await browser.newContext({
+    viewport: { width: 1440, height: 1000 },
+    reducedMotion: 'no-preference',
+  });
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
@@ -232,16 +235,109 @@ try {
   });
   assert.equal(removedResponse.status(), 201, await removedResponse.text());
   const removedCode = await removedResponse.json();
-  await page.goto(base + '/game');
+  async function assertCenteredPreparation() {
+    assert.equal(await page.locator('#match-logs').boundingBox(), null);
+    assert.ok(
+      await page.locator('#arena-overlay').evaluate((overlay) => {
+        const bounds = overlay.getBoundingClientRect();
+        return (
+          Math.abs(bounds.left + bounds.width / 2 - document.documentElement.clientWidth / 2) < 1
+        );
+      }),
+      'The preparation screen is centered and has no ranking column',
+    );
+  }
+  const backgroundData = /\/api\/(maps|languages|history)(?:\?|$)/;
+  let releaseBackgroundData;
+  const backgroundGate = new Promise((resolve) => (releaseBackgroundData = resolve));
+  const holdBackgroundData = async (route) => {
+    await backgroundGate;
+    await route.continue();
+  };
+  await page.route(backgroundData, holdBackgroundData);
+  try {
+    await page.goto(base + '/game', { waitUntil: 'commit' });
+    await page.getByRole('button', { name: '내 코드 불러오기' }).waitFor({ timeout: 8000 });
+    assert.equal(await page.getByRole('button', { name: '로컬에서 불러오기' }).isVisible(), true);
+    assert.equal(await page.locator('#map-select option').count(), 0);
+    assert.equal(
+      await page.locator('#setup-progress').innerText(),
+      '1 / 4 · 알고리즘 → 경기 설정 → 캐릭터 → 시작 위치',
+    );
+    assert.equal(await page.locator('#arena-message strong').innerText(), '알고리즘을 선택하세요');
+    assert.equal(await page.locator('#arena-heading').isHidden(), true);
+    await assertCenteredPreparation();
+  } finally {
+    releaseBackgroundData();
+    await page.unroute(backgroundData, holdBackgroundData);
+  }
   await page.locator('#map-select option').first().waitFor({ state: 'attached' });
+  assert.equal(await page.locator('#rank-panel').isHidden(), true);
+  assert.equal(await page.locator('#arena-title').isHidden(), true);
+  assert.equal(await page.locator('#timer').isHidden(), true);
+  assert.equal(await page.locator('#saved-current').isDisabled(), true);
+  const chooser = page.waitForEvent('filechooser');
+  await page.getByRole('button', { name: '로컬에서 불러오기' }).click();
+  await (
+    await chooser
+  ).setFiles({
+    name: 'local-selection.js',
+    mimeType: 'text/javascript',
+    buffer: Buffer.from(example),
+  });
+  await page.locator('#file-label').filter({ hasText: 'local-selection.js' }).waitFor();
+  assert.equal(await page.locator('#saved-current').isHidden(), true);
+  assert.equal(await page.locator('#choose-local-code').getAttribute('aria-pressed'), 'true');
+  const savedDialog = page.getByRole('dialog', { name: '내 코드 불러오기' });
+  const applySavedCode = savedDialog.getByRole('button', { name: '불러오기', exact: true });
+  async function openSavedCode() {
+    await page.getByRole('button', { name: '내 코드 불러오기' }).click();
+    await savedDialog.locator('#saved-current:enabled').waitFor({ state: 'visible' });
+  }
+  await openSavedCode();
+  assert.equal(await applySavedCode.isDisabled(), true);
+  await page.setViewportSize({ width: 320, height: 850 });
+  assert.ok(
+    await savedDialog.evaluate((dialog) => {
+      const bounds = dialog.getBoundingClientRect();
+      return bounds.left >= 0 && bounds.right <= innerWidth;
+    }),
+  );
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.selectOption('#saved-current', homeAlgorithmId);
+  await page.keyboard.press('Escape');
+  await savedDialog.waitFor({ state: 'hidden' });
+  assert.equal(await page.locator('#file-label').innerText(), 'local-selection.js');
+  assert.equal(await page.locator('#choose-local-code').getAttribute('aria-pressed'), 'true');
+
+  await openSavedCode();
   async function advanceToStart() {
     await page.click('#file-next');
     await page.locator('#settings-step').waitFor({ state: 'visible' });
+    await assertCenteredPreparation();
+    assert.equal(await page.locator('#arena-heading').isHidden(), true);
     await page.selectOption('#map-select', custom.id);
+    const setupBounds = () =>
+      page.evaluate(() =>
+        ['#arena', '.canvas-wrap', '#setup-form'].map((selector) => {
+          const { y, width, height } = document.querySelector(selector).getBoundingClientRect();
+          return { top: y + scrollY, width, height };
+        }),
+      );
+    const settingsBounds = await setupBounds();
     await page.click('#settings-next');
+    await assertCenteredPreparation();
+    assert.equal(await page.locator('#arena-title').innerText(), custom.name);
+    assert.equal(await page.locator('#timer').isVisible(), true);
+    assert.deepEqual(await setupBounds(), settingsBounds, 'Showing the map keeps the layout fixed');
     await page.click('#position-next');
+    await assertCenteredPreparation();
   }
   await page.selectOption('#saved-current', homeAlgorithmId);
+  await applySavedCode.click();
+  await savedDialog.waitFor({ state: 'hidden' });
+  assert.equal(await page.locator('#algorithm-file').isDisabled(), true);
+  assert.equal(await page.locator('#choose-local-code').getAttribute('aria-pressed'), 'false');
   await advanceToStart();
   assert.equal(
     (await page.request.delete(base + `/api/algorithms/${homeAlgorithmId}?revision=1`)).status(),
@@ -260,8 +356,9 @@ try {
   await page
     .locator(`#saved-current option[value="${homeAlgorithmId}"]`)
     .waitFor({ state: 'detached' });
-  assert.equal(await page.locator('#saved-current').inputValue(), '');
 
+  await openSavedCode();
+  await page.selectOption('#saved-current', removedCode.id);
   assert.equal(
     (await page.request.delete(base + `/api/algorithms/${removedCode.id}?revision=1`)).status(),
     200,
@@ -270,13 +367,13 @@ try {
     (item) =>
       item.url().endsWith(`/api/algorithms/${removedCode.id}/source`) && item.status() === 404,
   );
-  await page.selectOption('#saved-current', removedCode.id);
+  await applySavedCode.click();
   await removedSource;
   await page
     .locator(`#saved-current option[value="${removedCode.id}"]`)
     .waitFor({ state: 'detached' });
   await page
-    .locator('#file-validation.error')
+    .locator('#saved-code-status.error')
     .filter({ hasText: '다른 코드를 선택하세요' })
     .waitFor();
   assert.equal(await page.locator('#saved-current').inputValue(), '');
@@ -285,7 +382,9 @@ try {
   const codeUrl = base + `/api/algorithms/${workbenchAlgorithmId}`;
   const currentAlgorithm = await (await page.request.get(codeUrl + '?metadata=1')).json();
   await page.selectOption('#saved-current', workbenchAlgorithmId);
-  await page.waitForFunction(() => !document.querySelector('#file-next').disabled);
+  await applySavedCode.click();
+  await savedDialog.waitFor({ state: 'hidden' });
+  await openSavedCode();
   const revisedSource = example + '\n// refreshed for gameplay';
   const revised = await page.request.put(codeUrl, {
     data: {
@@ -301,6 +400,8 @@ try {
   );
   await page.click('#refresh-library');
   assert.equal(await (await reloaded).text(), revisedSource);
+  await savedDialog.getByRole('button', { name: '닫기' }).click();
+  await savedDialog.waitFor({ state: 'hidden' });
   const validation = page.waitForRequest((item) => item.url().includes('/api/game/validate?'));
   await advanceToStart();
   assert.equal((await validation).postData(), revisedSource);
@@ -322,6 +423,7 @@ try {
   await page.click('#start-button');
   try {
     await page.locator('#match-loading').waitFor();
+    await assertCenteredPreparation();
     assert.equal(await page.locator('#start-countdown').isVisible(), false);
   } finally {
     releasePreparation();
@@ -332,9 +434,42 @@ try {
   assert.equal(matchInput.algorithmId, workbenchAlgorithmId);
   assert.equal(matchInput.algorithmRevision, matchAlgorithm.revision);
   assert.equal(Object.hasOwn(matchInput, 'source'), false);
-  const { id, state } = await preparedResponse.json();
+  const { id, state, players } = await preparedResponse.json();
   assert.equal(state, 'prepared');
-  await page.locator('#countdown-number').filter({ hasText: /^2$/ }).waitFor();
+  await page.locator('#countdown-number').filter({ hasText: /^3$/ }).waitFor();
+  assert.equal(await page.locator('#rank-panel').isVisible(), true);
+  assert.deepEqual(
+    await page.evaluate(() => ({
+      board: getComputedStyle(document.getElementById('arena-overlay'), '::before').animationName,
+      blur: getComputedStyle(document.getElementById('arena-overlay')).backdropFilter,
+      standings: getComputedStyle(document.getElementById('rank-panel')).animationName,
+      counter: getComputedStyle(document.getElementById('start-countdown')).opacity,
+    })),
+    {
+      board: 'countdown-fade-out',
+      blur: 'blur(2px)',
+      standings: 'countdown-fade-in',
+      counter: '1',
+    },
+  );
+  assert.equal(await page.locator('#match-logs').boundingBox(), null);
+  const scoreCards = page.locator('#scoreboard .score-card');
+  assert.deepEqual(
+    await scoreCards.locator('.name span').allTextContents(),
+    players.map((player) => player.name),
+  );
+  assert.deepEqual(
+    await scoreCards.locator('.score').allTextContents(),
+    players.map(() => '0'),
+  );
+  const matchLayout = () =>
+    page.evaluate(() =>
+      ['#arena-heading', '.canvas-wrap', '#rank-panel'].map((selector) => {
+        const { x, y, width, height } = document.querySelector(selector).getBoundingClientRect();
+        return { x: x + scrollX, y: y + scrollY, width, height };
+      }),
+    );
+  const countdownLayout = await matchLayout();
   const waiting = await request(app.execution.port, `/internal/v1/matches/${id}`, {
     headers: { authorization: `Bearer ${app.key}` },
   });
@@ -344,10 +479,27 @@ try {
     .locator('#countdown-number')
     .filter({ hasText: /^시작!$/ })
     .waitFor();
+  assert.deepEqual(
+    await page.evaluate(() => ({
+      cover: getComputedStyle(document.getElementById('arena-overlay'), '::before').opacity,
+      blur: getComputedStyle(document.getElementById('arena-overlay')).backdropFilter,
+      standings: getComputedStyle(document.getElementById('rank-panel')).opacity,
+    })),
+    { cover: '0', blur: 'blur(2px)', standings: '1' },
+  );
   const startResponse = await started;
   assert.equal(startResponse.status(), 200, await startResponse.text());
   await page.locator('#stop-button').waitFor({ state: 'visible' });
   await page.locator('#scoreboard').waitFor({ state: 'visible' });
+  assert.equal(await page.locator('#arena-overlay').isHidden(), true);
+  assert.equal(
+    await page
+      .locator('#arena-overlay')
+      .evaluate((overlay) => getComputedStyle(overlay).backdropFilter),
+    'none',
+  );
+  assert.deepEqual(await matchLayout(), countdownLayout, 'Starting preserves the countdown layout');
+  assert.equal(await page.locator('#match-logs').isVisible(), true);
   for (const width of [1440, 768, 390]) {
     await page.setViewportSize({ width, height: 1000 });
     assert.equal(
@@ -358,6 +510,7 @@ try {
   }
   await page.request.delete(base + '/api/matches/' + id);
   await page.locator('#result-podium').waitFor({ state: 'visible', timeout: 15000 });
+  assert.equal(await page.locator('#rank-heading').innerText(), '최종 순위');
   await mkdir('artifacts', { recursive: true });
   await page.screenshot({ path: 'artifacts/backend-browser-results.png', fullPage: true });
   await page.setViewportSize({ width: 1440, height: 980 });

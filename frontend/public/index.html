@@ -40,11 +40,11 @@
     <main>
       <div class="workspace">
         <section class="arena-column">
-          <div class="arena panel">
-            <div class="arena-heading">
+          <div id="arena" class="arena panel" data-setup-layout>
+            <div id="arena-heading" class="arena-heading" hidden>
               <div>
                 <span class="live-dot" id="live-dot"></span>
-                <h2 id="arena-title">대칭 정원</h2>
+                <h2 id="arena-title"></h2>
                 <span id="game-status" class="status">준비</span>
               </div>
               <div class="arena-metrics">
@@ -59,7 +59,7 @@
                   <span>획득 점수</span><strong id="test-score-value">0</strong><span>점</span>
                   <span id="test-execution-state"></span>
                 </div>
-                <div class="timer" id="timer">02:00</div>
+                <div class="timer" id="timer"></div>
               </div>
             </div>
             <div class="canvas-wrap">
@@ -96,10 +96,12 @@
                   <strong>게임을 준비하고 있습니다</strong>
                   <p>알고리즘을 확인하고 게임판을 불러오고 있습니다.</p>
                 </div>
-                <p id="setup-progress" class="setup-step-label" aria-live="polite"></p>
+                <p id="setup-progress" class="setup-step-label" aria-live="polite">
+                  1 / 4 · 알고리즘 → 경기 설정 → 캐릭터 → 시작 위치
+                </p>
                 <div id="arena-message" class="arena-message">
-                  <strong>함께할 캐릭터를 선택하세요</strong>
-                  <p>알고리즘을 업로드한 뒤 경기를 시작하세요.</p>
+                  <strong>알고리즘을 선택하세요</strong>
+                  <p>샘플 파일을 내려받거나 지원하는 알고리즘 파일을 올리세요.</p>
                 </div>
                 <ol
                   id="result-podium"
@@ -131,42 +133,76 @@
                 <p id="replay-hint" hidden>알고리즘을 바꾸고 새로운 전략에 도전하세요.</p>
                 <form id="setup-form" class="setup-wizard">
                   <section id="file-step" class="wizard-step">
-                    <div id="saved-algorithms" hidden>
-                      <button id="refresh-library" type="button">목록 새로고침</button>
-                      <label for="saved-current">내 저장 코드</label>
-                      <div class="saved-code-selection">
-                        <select id="saved-current">
-                          <option value="">현재 코드 불러오기</option></select
-                        ><button
-                          id="edit-selected-algorithm"
-                          type="button"
-                          title="선택한 알고리즘을 작업실에서 편집"
-                          disabled
-                        >
-                          편집
-                        </button>
-                      </div>
-                    </div>
                     <label class="field-label" for="match-mode">플레이 방식</label>
                     <select id="match-mode">
                       <option value="practice">더미 / 혼자 연습</option>
                       <option value="duel" hidden disabled>이전 경기 알고리즘과 1:1 대결</option>
                     </select>
-                    <label class="field-label" for="algorithm-file"
-                      ><span>01</span> 현재 알고리즘</label
+                    <div id="code-source-label" class="field-label">
+                      <span>01</span> 현재 알고리즘
+                    </div>
+                    <div
+                      id="code-source-options"
+                      class="code-source-options"
+                      role="group"
+                      aria-labelledby="code-source-label"
+                      data-pending
                     >
-                    <p id="algorithm-language-status" class="help" role="status" hidden></p>
-                    <label class="upload-zone" id="drop-zone" for="algorithm-file"
-                      ><span class="upload-icon">↑</span
-                      ><strong id="file-label">.js 파일을 선택하세요</strong
-                      ><span>클릭하거나 파일을 끌어다 놓으세요</span
-                      ><input
-                        id="algorithm-file"
-                        type="file"
-                        accept=".js,text/javascript"
-                        aria-describedby="file-help"
-                    /></label>
-                    <p id="file-help" class="help">한 파일의 동기 JavaScript 알고리즘</p>
+                      <button
+                        id="choose-saved-code"
+                        type="button"
+                        aria-pressed="false"
+                        class="code-source-card"
+                        aria-haspopup="dialog"
+                        aria-controls="saved-code-dialog"
+                        hidden
+                      >
+                        <span class="code-source-icon" aria-hidden="true">
+                          <svg viewBox="0 0 24 24">
+                            <path
+                              d="M8 4h8l3 3v13H8a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM15 4v4h4M12 11l-2 2 2 2m3-4 2 2-2 2"
+                            />
+                          </svg>
+                        </span>
+                        <span>내 코드 불러오기</span>
+                        <span class="code-source-arrow" aria-hidden="true">›</span>
+                      </button>
+                      <button
+                        id="choose-local-code"
+                        class="code-source-card"
+                        type="button"
+                        aria-pressed="false"
+                      >
+                        <span class="code-source-icon" aria-hidden="true">
+                          <svg viewBox="0 0 24 24">
+                            <path
+                              d="M3 19V6a2 2 0 0 1 2-2h4l2 3h8a2 2 0 0 1 2 2v2M3 19l3-8h16l-3 8H3z"
+                            />
+                          </svg>
+                        </span>
+                        <span>로컬에서 불러오기</span>
+                        <span class="code-source-arrow" aria-hidden="true">›</span>
+                      </button>
+                    </div>
+                    <input id="algorithm-file" type="file" accept=".js" hidden />
+                    <div class="selected-code-summary">
+                      <span class="selected-code-info" aria-live="polite">
+                        <span id="file-label" class="selected-code-name" hidden></span>
+                        <span id="algorithm-language-status" hidden></span>
+                      </span>
+                      <button
+                        id="edit-selected-algorithm"
+                        type="button"
+                        title="선택한 알고리즘을 작업실에서 편집"
+                        hidden
+                        disabled
+                      >
+                        편집
+                      </button>
+                    </div>
+                    <p id="file-help" class="help" hidden>
+                      현재 사용할 수 있는 알고리즘 언어가 없습니다.
+                    </p>
                     <div id="opponent-history" hidden>
                       <label class="field-label" for="history-select">대결할 이전 경기 기록</label>
                       <select id="history-select">
@@ -174,21 +210,26 @@
                       </select>
                       <button id="history-refresh" type="button">기록 새로고침</button>
                     </div>
-                    <a
-                      id="game-example"
-                      href="/api/example"
-                      class="text-link"
-                      download="nearest-coin.js"
-                      >샘플 알고리즘 내려받기 <span>↗</span></a
-                    >
-                    <a
-                      id="csharp-example"
-                      href="/api/example?language=csharp"
-                      class="text-link"
-                      download="nearest-coin.cs"
-                      hidden
-                      >C# 샘플 내려받기 ↗</a
-                    >
+                    <div id="algorithm-samples" class="sample-links">
+                      <span>알고리즘 샘플 내려받기</span>
+                      <a
+                        id="game-example"
+                        href="/api/example"
+                        class="text-link"
+                        download="nearest-coin.js"
+                        aria-label="js 샘플 내려받기"
+                        >js</a
+                      >
+                      <a
+                        id="csharp-example"
+                        href="/api/example?language=csharp"
+                        class="text-link"
+                        download="nearest-coin.cs"
+                        aria-label="C# 샘플 내려받기"
+                        hidden
+                        >C#</a
+                      >
+                    </div>
                     <p
                       id="file-next-reason"
                       class="file-next-reason"
@@ -215,7 +256,7 @@
                         <label class="field-label" for="map-select"><span>02</span> 맵 선택</label>
                         <select id="map-select" required></select>
                         <div class="map-meta">
-                          <span>상하좌우 대칭</span><span id="map-size">12 × 10</span>
+                          <span>상하좌우 대칭</span><span id="map-size"></span>
                         </div>
                       </div>
                       <div>
@@ -385,13 +426,13 @@
               ><span class="legend-end">← ↑ → ↓ &nbsp; 한 번에 한 칸</span>
             </div>
           </div>
-          <section id="rank-panel" class="rank-panel panel" aria-labelledby="rank-heading">
-            <h2 id="rank-heading">참가자 준비</h2>
+          <section id="rank-panel" class="rank-panel panel" aria-labelledby="rank-heading" hidden>
+            <h2 id="rank-heading">실시간 순위</h2>
             <ol id="scoreboard" class="scoreboard" aria-live="polite" aria-relevant="text"></ol>
           </section>
-          <section class="logs panel">
+          <section id="match-logs" class="logs panel" aria-labelledby="match-logs-heading" hidden>
             <div class="panel-heading">
-              <h2>실행 로그</h2>
+              <h2 id="match-logs-heading">실행 로그</h2>
               <span id="log-count">OUTPUT</span>
             </div>
             <div class="log-controls">
@@ -399,8 +440,7 @@
               <label><input id="log-autoscroll" type="checkbox" checked /> 자동 스크롤</label>
               <span>최근 40개 이벤트 표시</span>
             </div>
-            <pre id="debug-output">
-경기가 시작되면 debug.print 출력과 실행 결과가 여기에 표시됩니다.</pre>
+            <pre id="debug-output"></pre>
           </section>
         </section>
       </div>
@@ -410,5 +450,24 @@
         <span>500 ms / 알고리즘 호출</span>
       </footer>
     </main>
+    <dialog id="saved-code-dialog" class="saved-code-dialog" aria-labelledby="saved-code-title">
+      <form id="saved-code-form">
+        <div class="saved-code-dialog-header">
+          <h2 id="saved-code-title">내 코드 불러오기</h2>
+          <button id="close-saved-code" type="button" aria-label="닫기" autofocus>×</button>
+        </div>
+        <label class="field-label" for="saved-current">내 코드 목록</label>
+        <div class="saved-code-selection">
+          <select id="saved-current" aria-describedby="saved-code-status" disabled>
+            <option value="">코드를 선택하세요</option>
+          </select>
+          <button id="refresh-library" type="button">목록 새로고침</button>
+        </div>
+        <p id="saved-code-status" role="status" hidden></p>
+        <div class="saved-code-dialog-actions">
+          <button id="submit-saved-code" type="submit" disabled>불러오기</button>
+        </div>
+      </form>
+    </dialog>
   </body>
 </html>

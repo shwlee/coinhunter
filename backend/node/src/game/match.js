@@ -46,6 +46,15 @@ export class Match extends EventEmitter {
   get latest() {
     return this.output.latest;
   }
+  get preparedPlayers() {
+    return this.state.players.map(({ id, name, characterId, score, turn }) => ({
+      id,
+      name,
+      characterId,
+      score,
+      turn,
+    }));
+  }
   record(type, payload) {
     return this.output.record(type, payload);
   }

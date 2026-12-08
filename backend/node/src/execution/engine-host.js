@@ -193,6 +193,7 @@ async function handle(message) {
     await send(
       'prepared',
       {
+        standings: match.preparedPlayers,
         players: match.runners.map((runner, i) => ({
           playerId: i,
           runId: request.participants[i].runId,

@@ -437,7 +437,11 @@ export function createGameServer({
             record.prepareExpiry = setTimeout(() => match.stopDetached('prepare-expired'), 30000);
             record.prepareExpiry.unref();
           }
-          json(response, 201, waitForStart ? { id, state: 'prepared' } : { id });
+          json(
+            response,
+            201,
+            waitForStart ? { id, state: 'prepared', players: match.preparedPlayers } : { id },
+          );
           return;
         } finally {
           pendingOwners.delete(owner);

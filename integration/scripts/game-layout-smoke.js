@@ -17,11 +17,12 @@ try {
   const page = await browser.newPage();
   await page.addInitScript(() => {
     sessionStorage.setItem('coinhunter-match', 'layout-fixture');
+    let sequence = 0;
     window.EventSource = class {
       addEventListener(name, handler) {
         if (name === 'snapshot')
           window.sendSnapshot = (game, logs = []) =>
-            handler({ data: JSON.stringify({ game, logs }) });
+            handler({ data: JSON.stringify({ sequence: sequence++, game, logs }) });
       }
       close() {}
     };
@@ -30,7 +31,7 @@ try {
   await page.goto(`http://127.0.0.1:${server.address().port}/game`);
   await page.locator('#map-select option').first().waitFor({ state: 'attached' });
   assert.equal(await page.locator('#test-score').isVisible(), false);
-  await page.waitForTimeout(300);
+  await page.waitForFunction(() => typeof window.sendSnapshot === 'function');
   const game = new GameState(MAPS[0], ['User', 'Dummy', 'Dummy', 'Dummy']);
   game.start(0);
   const layout = () =>
@@ -52,6 +53,7 @@ try {
   for (const width of [1440, 1024, 390]) {
     await page.setViewportSize({ width, height: 1100 });
     await page.evaluate((snapshot) => window.sendSnapshot(snapshot), game.snapshot(0));
+    assert.equal(await page.locator('#scoreboard .score-card').count(), 4);
     await page.waitForTimeout(300);
     const initial = await layout();
     const logs = Array.from({ length: 40 }, (_, turn) => ({

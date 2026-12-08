@@ -17,6 +17,7 @@ public sealed class ExecutionRecord
     public required ExecutionRequest Request { get; init; }
     public required string Fingerprint { get; init; }
     public string State { get; set; } = "accepted";
+    public JsonArray? PreparedPlayers { get; set; }
     public JsonObject? Snapshot { get; set; }
     public JsonObject? Result { get; set; }
     public bool Acknowledged { get; set; }
@@ -251,7 +252,12 @@ public sealed class ExecutionManager : IHostedService, IDisposable
                 {
                     switch (message.Type)
                     {
-                        case "prepared": record.State = "prepared"; record.Prepared.TrySetResult(); _ = ExpirePreparation(record); break;
+                        case "prepared":
+                            record.PreparedPlayers = payload["standings"] as JsonArray;
+                            record.State = "prepared";
+                            record.Prepared.TrySetResult();
+                            _ = ExpirePreparation(record);
+                            break;
                         case "snapshot": record.Snapshot = payload; break;
                         case "closed":
                             var result = payload.Deserialize<FinalExecutionResult>(Protocol.JsonOptions)!;
@@ -391,6 +397,7 @@ public sealed class ExecutionManager : IHostedService, IDisposable
         {
             ["id"] = record.Request.MatchId.ToString(),
             ["state"] = record.State,
+            ["preparedPlayers"] = record.State == "prepared" ? record.PreparedPlayers?.DeepClone() : null,
             ["snapshot"] = record.Snapshot?.DeepClone(),
             ["result"] = !finalizedOnly||record.Closed.Task.IsCompletedSuccessfully?record.Result?.DeepClone():null,
             ["resultFinalized"] = record.Closed.Task.IsCompletedSuccessfully,

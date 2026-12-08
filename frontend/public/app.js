@@ -4,7 +4,6 @@ import {
   characterFor,
   isPlayableCharacter,
 } from './shared/characters.js';
-import { rivalCharacterFor } from './shared/characters.js';
 import { loadCharacters, drawCharacter, drawDirectionalCharacter } from './character-renderer.js';
 import { renderPodium } from './podium.js';
 import { api, accountBar, loadAccountList } from './account.js';
@@ -38,17 +37,20 @@ let charactersReady = false;
 let setupStep = 'file';
 const setupSteps = ['file', 'settings', 'character', 'position'];
 const stepTitles = [
-  '알고리즘 파일을 선택하세요',
+  '알고리즘을 선택하세요',
   '맵과 경기 옵션을 설정하세요',
   '함께할 캐릭터를 선택하세요',
   '시작 위치를 선택하세요',
 ];
 let selectedStartSlot = 0;
+let codeInputMode = null;
 let sourceLanguage = 'javascript';
 let languageCapabilities = DEFAULT_CAPABILITIES;
 let validatingFile = false;
 let fileLoadVersion = 0;
 let refreshingLibrary = false;
+let savedCodeRequest = null;
+let countdownPlayers = null;
 let finishStage = null;
 let finishTimer = null;
 let analysisOpen = false;
@@ -74,7 +76,6 @@ for (const character of CHARACTERS.filter((c) => c.playable)) {
     } catch {
       /* Optional preference. */
     }
-    if (game?.status === 'ready') renderInfo();
   });
   $('character-options').append(label);
 }
@@ -105,6 +106,12 @@ function fileValidation(message = '', error = false) {
   $('file-validation').hidden = !message;
   $('file-validation').classList.toggle('error', error);
 }
+function savedCodeStatus(message = '', error = false) {
+  const status = $('saved-code-status');
+  status.textContent = message;
+  status.hidden = !message;
+  status.classList.toggle('error', error);
+}
 function active() {
   return game && (game.status === 'playing' || game.status === 'hurryup');
 }
@@ -114,6 +121,11 @@ const filesReady = () =>
     source && !(savedAlgorithm && refreshingLibrary) && (!isDuel() || (loggedIn && historyId)),
   );
 function controls() {
+  const locked = busy || active();
+  const useSaved = codeInputMode === 'saved';
+  const localUnavailable = !$('algorithm-file').accept;
+  const libraryLocked =
+    locked || !$('saved-code-dialog').open || refreshingLibrary || savedCodeRequest;
   if (window.parent !== window)
     window.parent.postMessage(
       { type: 'editor-state', active: Boolean(busy || active()) },
@@ -127,21 +139,27 @@ function controls() {
     'match-mode',
     'history-select',
     'history-refresh',
-    'algorithm-file',
-    'saved-current',
-    'refresh-library',
     'map-select',
     'dummy-count',
     'black-matter',
     'destroy-walls',
   ])
-    $(id).disabled = busy || active();
+    $(id).disabled = locked;
+  $('choose-saved-code').disabled = locked || !loggedIn;
+  $('choose-local-code').disabled = locked || localUnavailable;
+  $('algorithm-file').disabled = locked || useSaved || localUnavailable;
+  $('saved-current').disabled = Boolean(libraryLocked);
+  $('refresh-library').disabled = Boolean(libraryLocked);
+  $('submit-saved-code').disabled = Boolean(
+    libraryLocked || !$('saved-current').value || $('saved-current').selectedOptions[0]?.disabled,
+  );
   $('character-options').disabled = busy || active();
   $('position-options').disabled = busy || active();
   $('position-next').disabled = !charactersReady || busy || active();
   $('character-back').disabled = busy || active();
   $('file-next').disabled = !filesReady() || busy || active();
-  $('edit-selected-algorithm').disabled = !loggedIn || !savedAlgorithm || busy || active();
+  $('edit-selected-algorithm').disabled = locked || !useSaved || !savedAlgorithm;
+  $('edit-selected-algorithm').hidden = !savedAlgorithm;
   $('file-next').textContent = validatingFile ? '검사 중…' : '다음 →';
   const missingSelection = !testMode && isDuel() && !filesReady() && !busy && !active();
   $('file-next-reason').hidden = !missingSelection;
@@ -165,29 +183,26 @@ function refreshLanguageUi() {
     (item) => !unavailableLanguage(languageCapabilities, item.id, loggedIn),
   );
   $('algorithm-file').accept = supported.map((item) => item.extension).join(',');
-  if (!source)
-    $('file-label').textContent = supported.length
-      ? `${supported.map((item) => item.extension).join(' / ')} 파일을 선택하세요`
-      : '현재 사용할 수 있는 알고리즘 언어가 없습니다';
-  $('file-help').textContent = supported.length
-    ? `한 파일의 동기 알고리즘 · ${supported.map((item) => item.name).join(' / ')}`
-    : '서버의 지원 언어 설정을 확인하세요. C# 베타는 로그인 후 사용할 수 있습니다.';
-  $('algorithm-language-status').textContent = source
-    ? `선택한 코드: ${algorithmLanguage(sourceLanguage).name}${sourceLanguage === 'csharp' ? ' · 베타' : ''}`
-    : '';
+  $('file-label').hidden = !source;
+  $('file-help').hidden = supported.length > 0;
+  $('algorithm-language-status').textContent = source ? algorithmLanguage(sourceLanguage).name : '';
   $('algorithm-language-status').hidden = !source;
-  $('game-example').hidden = Boolean(
-    unavailableLanguage(languageCapabilities, 'javascript', loggedIn),
-  );
-  $('csharp-example').hidden = Boolean(
-    unavailableLanguage(languageCapabilities, 'csharp', loggedIn),
-  );
+  $('algorithm-samples').hidden = supported.length === 0;
+  $('game-example').hidden = !supported.some((item) => item.id === 'javascript');
+  $('csharp-example').hidden = !supported.some((item) => item.id === 'csharp');
+}
+function updateArenaHeading() {
+  const choosingMap = setupStep === 'file' || setupStep === 'settings';
+  const useSetupLayout = !testMode && !countdownPlayers && (!game || game.status === 'ready');
+  $('arena').toggleAttribute('data-setup-layout', useSetupLayout);
+  $('arena-heading').hidden = useSetupLayout && choosingMap;
 }
 function showSetupStep(step) {
   if (busy || active()) return;
   if (testMode) step = 'position';
   else if (step !== 'file' && !filesReady()) step = 'file';
   setupStep = step;
+  updateArenaHeading();
   $('setup-form').hidden = false;
   $('setup-progress').hidden = false;
   $('play-again').hidden = true;
@@ -231,7 +246,7 @@ $('play-again').addEventListener('click', () => {
   setupStep = 'file';
   preview();
   if (loggedIn) refreshHistory().catch((error) => setError(error.message));
-  $('algorithm-file').focus();
+  $(codeInputMode === 'saved' ? 'choose-saved-code' : 'choose-local-code').focus();
 });
 $('analysis-toggle').addEventListener('click', () => {
   if (game?.status !== 'finished' || finishStage !== 'results') return;
@@ -296,14 +311,35 @@ for (const input of document.querySelectorAll('input[name="start-slot"]')) {
 function clearSelectedCode() {
   source = '';
   savedAlgorithm = null;
+  $('file-label').textContent = '';
   refreshLanguageUi();
   fileValidation();
 }
-async function loadFile(file, { algorithm = null, language: expectedLanguage = null } = {}) {
+function selectCodeInput(mode) {
+  if (codeInputMode === mode) return;
+  codeInputMode = mode;
+  fileLoadVersion++;
+  $('algorithm-file').value = '';
+  $('choose-saved-code').setAttribute('aria-pressed', String(mode === 'saved'));
+  $('choose-local-code').setAttribute('aria-pressed', String(mode === 'local'));
+  clearSelectedCode();
+  setError('');
+  controls();
+}
+function useCode({ text, name, language, algorithm = null }) {
+  source = text;
+  savedAlgorithm = algorithm;
+  sourceLanguage = language;
+  $('file-label').textContent = name;
+  refreshLanguageUi();
+  fileValidation();
+  setError('');
+  controls();
+}
+async function loadFile(file, { language: expectedLanguage = null } = {}) {
   if (busy || active() || !file) return;
   const version = ++fileLoadVersion;
   clearSelectedCode();
-  $('saved-current').value = algorithm?.id ?? '';
   controls();
   let language;
   try {
@@ -325,15 +361,20 @@ async function loadFile(file, { algorithm = null, language: expectedLanguage = n
     return;
   }
   if (version !== fileLoadVersion) return;
-  source = text;
-  savedAlgorithm = algorithm;
-  sourceLanguage = language;
-  $('file-label').textContent = file.name;
-  refreshLanguageUi();
-  setError('');
-  controls();
+  useCode({ text, name: file.name, language });
 }
-$('algorithm-file').addEventListener('change', (event) => loadFile(event.target.files[0]));
+$('choose-local-code').addEventListener('click', () => {
+  selectCodeInput('local');
+  const input = $('algorithm-file');
+  input.value = '';
+  input.click();
+});
+$('algorithm-file').addEventListener('change', (event) => {
+  const file = event.target.files[0];
+  if (!file || busy || active()) return;
+  selectCodeInput('local');
+  void loadFile(file);
+});
 $('edit-selected-algorithm').addEventListener('click', () => {
   const id = savedAlgorithm?.id;
   if (loggedIn && id && !busy && !active())
@@ -346,29 +387,13 @@ $('history-select').addEventListener('change', () => {
 $('match-mode').addEventListener('change', () => {
   const duel = isDuel();
   $('opponent-history').hidden = !duel;
-  $('file-step').classList.toggle('duel-files', duel);
   $('dummy-count').parentElement.hidden = duel;
   document.querySelector('.dummy-note').hidden = duel;
   $('duel-note').hidden = !duel;
   setError('');
   controls();
-  if (game?.status === 'ready') renderInfo();
 });
-for (const name of ['dragenter', 'dragover'])
-  $('drop-zone').addEventListener(name, (event) => {
-    event.preventDefault();
-    $('drop-zone').classList.add('drag');
-  });
-for (const name of ['dragleave', 'drop'])
-  $('drop-zone').addEventListener(name, (event) => {
-    event.preventDefault();
-    $('drop-zone').classList.remove('drag');
-  });
-$('drop-zone').addEventListener('drop', (event) => loadFile(event.dataTransfer.files[0]));
 $('map-select').addEventListener('change', preview);
-$('dummy-count').addEventListener('change', () => {
-  if (game?.status === 'ready') renderInfo();
-});
 
 function preview() {
   const map = maps.find((map) => map.id === $('map-select').value);
@@ -389,8 +414,6 @@ function preview() {
   presentation.reset(game);
   $('arena-title').textContent = map.name;
   $('map-size').textContent = `${map.columns} × ${map.rows}`;
-  $('arena-message').innerHTML =
-    '<strong>함께할 캐릭터를 선택하세요</strong><p>알고리즘을 업로드한 뒤 경기를 시작하세요.</p>';
   renderInfo();
   showSetupStep(setupStep);
 }
@@ -450,7 +473,11 @@ $('setup-form').addEventListener('submit', async (event) => {
     overlay.classList.remove('preparing-match');
     $('match-loading').hidden = true;
     if (!testMode) {
+      if (!Array.isArray(prepared.players) || !prepared.players.length)
+        throw new Error('준비된 경기의 참가자 정보를 확인할 수 없습니다.');
+      countdownPlayers = prepared.players;
       overlay.classList.add('counting-down');
+      renderInfo();
       drawBoard();
       $('start-countdown').hidden = false;
       for (const label of ['3', '2', '1', '시작!']) {
@@ -466,11 +493,14 @@ $('setup-form').addEventListener('submit', async (event) => {
     connect();
   } catch (error) {
     overlay.hidden = false;
+    if (countdownPlayers) {
+      countdownPlayers = null;
+      renderInfo();
+    }
     chooseAgain =
       Boolean(selected) &&
       ['match_algorithm_unavailable', 'match_algorithm_changed'].includes(error.code);
     if (chooseAgain) {
-      $('saved-current').value = '';
       clearSelectedCode();
       fileValidation(error.message, true);
     } else setError(error.message);
@@ -482,7 +512,7 @@ $('setup-form').addEventListener('submit', async (event) => {
     busy = false;
     if (chooseAgain) {
       showSetupStep('file');
-      $('saved-current').focus();
+      $('choose-saved-code').focus();
       void refreshLibrary().catch((error) => setError(error.message));
     } else controls();
   }
@@ -494,7 +524,12 @@ function connect() {
   events.addEventListener('snapshot', (event) => {
     const data = JSON.parse(event.data);
     if (!presentation.push(data, performance.now())) return;
+    if (data.game.mapId !== game?.mapId) {
+      const map = maps.find((item) => item.id === data.game.mapId);
+      if (map) $('arena-title').textContent = map.name;
+    }
     game = data.game;
+    if (game.status !== 'ready') countdownPlayers = null;
     selectedStartSlot = game.players[0]?.startSlot ?? 0;
     for (const input of document.querySelectorAll('input[name="start-slot"]'))
       input.checked = Number(input.value) === selectedStartSlot;
@@ -530,8 +565,11 @@ $('stop-button').addEventListener('click', async () => {
 });
 
 function renderInfo() {
+  updateArenaHeading();
+  const preparing = game.status === 'ready';
+  $('match-logs').hidden = preparing;
   const hurry = game.status === 'hurryup';
-  document.querySelector('.arena').classList.toggle('hurry-phase', hurry);
+  $('arena').classList.toggle('hurry-phase', hurry);
   if (hurry && !hurryAnnounced) {
     hurryAnnounced = true;
     $('hurry-banner').hidden = false;
@@ -544,12 +582,6 @@ function renderInfo() {
     hurryTimer = null;
     $('hurry-banner').hidden = true;
   }
-  $('rank-heading').textContent =
-    game.status === 'ready'
-      ? '참가자 준비'
-      : game.status === 'finished'
-        ? '최종 순위'
-        : '실시간 순위';
   $('game-status').textContent = {
     ready: '준비',
     playing: '진행 중',
@@ -614,10 +646,9 @@ function renderInfo() {
     $('play-again').hidden = showingMessage;
     $('replay-hint').hidden = showingMessage;
     const message = $('arena-message');
-    message.replaceChildren();
-    const title = document.createElement('strong');
+    const title = message.querySelector('strong');
     title.textContent = game.reason === 'user-stopped' ? '경기를 종료했습니다' : '최종 경기 결과';
-    const detail = document.createElement('p');
+    const detail = message.querySelector('p');
     detail.textContent =
       {
         'runtime-failure': '실행 환경 오류로 경기가 종료되었습니다.',
@@ -627,31 +658,13 @@ function renderInfo() {
           '실행기 자원 회수를 확인하지 못해 게임을 종료했습니다. 운영자 확인이 필요합니다.',
       }[game.reason] || '';
     detail.hidden = !detail.textContent;
-    message.append(title, detail);
   }
-  const players = game.players.length
-    ? game.players
-    : Array.from({ length: isDuel() ? 2 : Number($('dummy-count').value) + 1 }, (_, id) => ({
-        id,
-        name: isDuel()
-          ? id
-            ? '이전 알고리즘'
-            : '현재 알고리즘'
-          : id
-            ? '더미 ' + id
-            : '내 알고리즘',
-        characterId: id
-          ? isDuel()
-            ? rivalCharacterFor(selectedCharacter)
-            : 'kobi'
-          : selectedCharacter,
-        score: 0,
-        turn: 0,
-      }));
-  renderLeaderboard($('scoreboard'), players, {
+  $('rank-panel').hidden = preparing && !countdownPlayers;
+  $('rank-heading').textContent = game.status === 'finished' ? '최종 순위' : '실시간 순위';
+  renderLeaderboard($('scoreboard'), preparing ? (countdownPlayers ?? []) : game.players, {
     colors,
     effectNames,
-    reset: game.status === 'ready',
+    waitingForStart: preparing && Boolean(countdownPlayers),
   });
 }
 let latestLogs = [];
@@ -857,6 +870,227 @@ function drawBoard() {
   for (const player of game.players) drawCoinPickup(ctx, player, now, game.columns, cell, pad);
 }
 
+async function initializeLanguages() {
+  try {
+    languageCapabilities = await api('/api/languages');
+  } catch {
+    languageCapabilities = DEFAULT_CAPABILITIES;
+  }
+  refreshLanguageUi();
+  controls();
+}
+
+async function initializeAccount() {
+  try {
+    const session = testMode ? await api('/api/session') : await accountBar();
+    loggedIn = Boolean(session?.user);
+    refreshLanguageUi();
+    if (session?.user && !testMode) {
+      const duelOption = $('match-mode').querySelector('option[value="duel"]');
+      duelOption.hidden = false;
+      duelOption.disabled = false;
+      let historyRequest = 0;
+      const updateHistory = async () => {
+        const request = ++historyRequest;
+        const [entries] = await Promise.all([
+          loadAccountList('/api/history', 'history', { cursor: true }),
+          languageSettingsReady,
+        ]);
+        if (request !== historyRequest) return;
+        history = entries;
+        const selected = historyId;
+        $('history-select').replaceChildren(new Option('경기 기록을 선택하세요', ''));
+        for (const entry of history) {
+          const playedAt = new Date(entry.playedAt).toLocaleString('ko-KR');
+          const option = new Option(
+            `${playedAt} · ${entry.mapName} · ${entry.algorithmName} · ${algorithmLanguage(entry.language).name} · ${entry.score}점`,
+            entry.id,
+          );
+          const reason = unavailableLanguage(
+            languageCapabilities,
+            entry.language || 'javascript',
+            loggedIn,
+          );
+          option.disabled = Boolean(reason);
+          option.title = reason;
+          $('history-select').add(option);
+        }
+        $('history-select').value = history.some(
+          (entry) =>
+            entry.id === selected &&
+            !unavailableLanguage(languageCapabilities, entry.language || 'javascript', loggedIn),
+        )
+          ? selected
+          : '';
+        historyId = $('history-select').value;
+        controls();
+      };
+      refreshHistory = updateHistory;
+      $('history-refresh').addEventListener('click', () =>
+        updateHistory().catch((error) => setError(error.message)),
+      );
+      const savedSelect = $('saved-current');
+      const savedDialog = $('saved-code-dialog');
+      let libraryRequest = 0;
+      const unavailableCode = '선택한 저장 알고리즘을 사용할 수 없습니다. 다른 코드를 선택하세요.';
+      const libraryError = (error) =>
+        savedDialog.open ? savedCodeStatus(error.message, true) : setError(error.message);
+
+      async function readSavedCode(id, signal) {
+        const response = await fetch(`/api/algorithms/${id}/source`, { signal });
+        if (response.status === 404) return null;
+        if (!response.ok) throw new Error('저장된 코드를 불러오지 못했습니다.');
+        const encoded = response.headers.get('X-Coinhunter-Metadata');
+        if (!encoded) throw new Error('저장된 코드 정보를 불러오지 못했습니다.');
+        const item = JSON.parse(decodeURIComponent(encoded));
+        if (item.id !== id || !Number.isInteger(item.revision) || item.revision < 1)
+          throw new Error('저장된 코드의 리비전을 확인할 수 없습니다.');
+        const language = algorithmLanguage(item.language);
+        const reason = unavailableLanguage(languageCapabilities, language.id, loggedIn);
+        if (reason) throw new Error(reason);
+        return {
+          text: await response.text(),
+          name: item.name + language.extension,
+          language: language.id,
+          algorithm: { id, revision: item.revision },
+        };
+      }
+
+      refreshLibrary = async () => {
+        const request = ++libraryRequest;
+        refreshingLibrary = true;
+        controls();
+        try {
+          const [algorithms] = await Promise.all([
+            loadAccountList('/api/algorithms', 'algorithms'),
+            languageSettingsReady,
+          ]);
+          const selectedId = savedSelect.value;
+          if (request !== libraryRequest) return;
+          savedSelect.replaceChildren(
+            new Option(algorithms.length ? '코드를 선택하세요' : '저장된 코드가 없습니다', ''),
+          );
+          for (const item of algorithms) {
+            const language = algorithmLanguage(item.language);
+            const reason = unavailableLanguage(languageCapabilities, language.id, loggedIn);
+            const option = new Option(`${item.name} · ${language.name}`, item.id);
+            option.disabled = Boolean(reason);
+            option.title = reason;
+            savedSelect.add(option);
+          }
+          const options = [...savedSelect.options];
+          savedSelect.value = options.some(
+            (option) => option.value === selectedId && !option.disabled,
+          )
+            ? selectedId
+            : '';
+
+          const current = savedAlgorithm;
+          if (!current || busy || active()) return;
+          const latest = algorithms.find((item) => item.id === current.id);
+          const option = options.find((item) => item.value === current.id);
+          if (option && !option.disabled && latest.revision === current.revision) return;
+          const updated = option && !option.disabled ? await readSavedCode(current.id) : null;
+          if (request !== libraryRequest || savedAlgorithm !== current || busy || active()) return;
+          if (updated) {
+            useCode(updated);
+            return;
+          }
+          if (savedSelect.value === current.id) savedSelect.value = '';
+          option?.remove();
+          clearSelectedCode();
+          const message = option?.title || unavailableCode;
+          fileValidation(message, true);
+          if (savedDialog.open) savedCodeStatus(message, true);
+        } finally {
+          if (request === libraryRequest) {
+            refreshingLibrary = false;
+            controls();
+          }
+        }
+      };
+
+      $('choose-saved-code').addEventListener('click', () => {
+        savedSelect.value = savedAlgorithm?.id ?? '';
+        if (savedSelect.selectedIndex < 0) savedSelect.selectedIndex = 0;
+        savedCodeStatus();
+        savedDialog.showModal();
+        void refreshLibrary().catch(libraryError);
+      });
+      $('close-saved-code').addEventListener('click', () => savedDialog.close());
+      savedDialog.addEventListener('close', () => {
+        savedCodeRequest?.abort();
+        savedCodeRequest = null;
+        controls();
+      });
+      $('refresh-library').addEventListener('click', () => {
+        savedCodeStatus();
+        void refreshLibrary().catch(libraryError);
+      });
+      savedSelect.addEventListener('change', () => {
+        savedCodeStatus();
+        controls();
+      });
+      $('saved-code-form').addEventListener('submit', async (event) => {
+        event.preventDefault();
+        if (!savedDialog.open || $('submit-saved-code').disabled) return;
+        const selectedId = savedSelect.value;
+        const controller = new AbortController();
+        savedCodeRequest = controller;
+        savedCodeStatus('코드를 불러오고 있습니다…');
+        controls();
+        try {
+          const code = await readSavedCode(selectedId, controller.signal);
+          if (controller.signal.aborted || !savedDialog.open) return;
+          if (!code) {
+            savedSelect.selectedOptions[0]?.remove();
+            savedSelect.value = '';
+            if (savedAlgorithm?.id === selectedId) {
+              clearSelectedCode();
+              fileValidation(unavailableCode, true);
+            }
+            savedCodeStatus(unavailableCode, true);
+            return;
+          }
+          selectCodeInput('saved');
+          useCode(code);
+          savedDialog.close();
+        } catch (error) {
+          if (!controller.signal.aborted && savedDialog.open) savedCodeStatus(error.message, true);
+        } finally {
+          if (savedCodeRequest === controller) {
+            savedCodeRequest = null;
+            controls();
+          }
+        }
+      });
+      $('choose-saved-code').hidden = false;
+      void updateHistory()
+        .then(() => {
+          if (!requestedOpponent || busy || active()) return;
+          const options = [...$('history-select').options];
+          if (options.some((option) => option.value === requestedOpponent && !option.disabled)) {
+            $('match-mode').value = 'duel';
+            $('match-mode').dispatchEvent(new Event('change'));
+            $('history-select').value = requestedOpponent;
+            $('history-select').dispatchEvent(new Event('change'));
+          } else {
+            setError('이전 경기의 알고리즘을 현재 설정에서 사용할 수 없습니다.');
+          }
+        })
+        .catch((error) => setError(error.message));
+    }
+  } catch (error) {
+    setError(error.message);
+  } finally {
+    $('code-source-options').removeAttribute('data-pending');
+    controls();
+  }
+}
+const languageSettingsReady = initializeLanguages();
+void initializeAccount();
+if (testMode) showSetupStep('position');
+
 try {
   await Promise.all([loadCharacters(), loadCoins()]);
   for (const sample of document.querySelectorAll('.coin-sample'))
@@ -896,155 +1130,6 @@ try {
 controls();
 draw();
 
-try {
-  const session = testMode ? await api('/api/session') : await accountBar();
-  loggedIn = Boolean(session?.user);
-  try {
-    languageCapabilities = await api('/api/languages');
-  } catch {
-    languageCapabilities = DEFAULT_CAPABILITIES;
-  }
-  refreshLanguageUi();
-  if (session?.user && !testMode) {
-    loggedIn = true;
-    const duelOption = $('match-mode').querySelector('option[value="duel"]');
-    duelOption.hidden = false;
-    duelOption.disabled = false;
-    $('saved-algorithms').hidden = false;
-    let historyRequest = 0;
-    const updateHistory = async () => {
-      const request = ++historyRequest;
-      const entries = await loadAccountList('/api/history', 'history', { cursor: true });
-      if (request !== historyRequest) return;
-      history = entries;
-      const selected = historyId;
-      $('history-select').replaceChildren(new Option('경기 기록을 선택하세요', ''));
-      for (const entry of history) {
-        const playedAt = new Date(entry.playedAt).toLocaleString('ko-KR');
-        const option = new Option(
-          `${playedAt} · ${entry.mapName} · ${entry.algorithmName} · ${algorithmLanguage(entry.language).name} · ${entry.score}점`,
-          entry.id,
-        );
-        const reason = unavailableLanguage(
-          languageCapabilities,
-          entry.language || 'javascript',
-          loggedIn,
-        );
-        option.disabled = Boolean(reason);
-        option.title = reason;
-        $('history-select').add(option);
-      }
-      $('history-select').value = history.some(
-        (entry) =>
-          entry.id === selected &&
-          !unavailableLanguage(languageCapabilities, entry.language || 'javascript', loggedIn),
-      )
-        ? selected
-        : '';
-      historyId = $('history-select').value;
-      controls();
-    };
-    refreshHistory = updateHistory;
-    await updateHistory();
-    if (requestedOpponent) {
-      const options = [...$('history-select').options];
-      if (options.some((option) => option.value === requestedOpponent && !option.disabled)) {
-        $('match-mode').value = 'duel';
-        $('match-mode').dispatchEvent(new Event('change'));
-        $('history-select').value = requestedOpponent;
-        $('history-select').dispatchEvent(new Event('change'));
-      } else {
-        setError('이전 경기의 알고리즘을 현재 설정에서 사용할 수 없습니다.');
-      }
-    }
-    $('history-refresh').addEventListener('click', () =>
-      updateHistory().catch((error) => setError(error.message)),
-    );
-    const savedSelect = $('saved-current');
-    let libraryRequest = 0;
-    const unavailableCode = '선택한 저장 알고리즘을 사용할 수 없습니다. 다른 코드를 선택하세요.';
-    refreshLibrary = async () => {
-      const request = ++libraryRequest;
-      refreshingLibrary = true;
-      controls();
-      try {
-        const algorithms = await loadAccountList('/api/algorithms', 'algorithms');
-        const selectedId = savedSelect.value;
-        if (request !== libraryRequest || (selectedId && (busy || active()))) return;
-        savedSelect.replaceChildren(new Option('현재 코드 불러오기', ''));
-        for (const item of algorithms) {
-          const language = algorithmLanguage(item.language);
-          const reason = unavailableLanguage(languageCapabilities, language.id, loggedIn);
-          const option = new Option(`${item.name} · ${language.name}`, item.id);
-          option.disabled = Boolean(reason);
-          option.title = reason;
-          savedSelect.add(option);
-        }
-        if (!selectedId) return;
-        const selected = algorithms.find((item) => item.id === selectedId);
-        const option = [...savedSelect.options].find((item) => item.value === selectedId);
-        if (option && !option.disabled) {
-          savedSelect.value = selectedId;
-          if (savedAlgorithm?.revision !== selected.revision) await loadSavedAlgorithm();
-        } else {
-          fileLoadVersion++;
-          clearSelectedCode();
-          fileValidation(option?.title || unavailableCode, true);
-        }
-      } finally {
-        if (request === libraryRequest) {
-          refreshingLibrary = false;
-          controls();
-        }
-      }
-    };
-    async function loadSavedAlgorithm() {
-      if (busy || active()) return;
-      const selectedId = savedSelect.value;
-      const version = ++fileLoadVersion;
-      const isCurrent = () =>
-        !busy && !active() && version === fileLoadVersion && savedSelect.value === selectedId;
-      clearSelectedCode();
-      $('algorithm-file').value = '';
-      setError('');
-      controls();
-      if (!selectedId) return;
-      try {
-        const response = await fetch(`/api/algorithms/${selectedId}/source`);
-        if (!isCurrent()) return;
-        if (response.status === 404) {
-          savedSelect.selectedOptions[0]?.remove();
-          savedSelect.value = '';
-          fileValidation(unavailableCode, true);
-          void refreshLibrary().catch((error) => setError(error.message));
-          return;
-        }
-        if (!response.ok) throw new Error('저장된 코드를 불러오지 못했습니다.');
-        const encoded = response.headers.get('X-Coinhunter-Metadata');
-        if (!encoded) throw new Error('저장된 코드 정보를 불러오지 못했습니다.');
-        const item = JSON.parse(decodeURIComponent(encoded));
-        if (item.id !== selectedId || !Number.isInteger(item.revision) || item.revision < 1)
-          throw new Error('저장된 코드의 리비전을 확인할 수 없습니다.');
-        const text = await response.text();
-        if (!isCurrent()) return;
-        const language = algorithmLanguage(item.language);
-        await loadFile(new File([text], item.name + language.extension), {
-          algorithm: { id: selectedId, revision: item.revision },
-          language: language.id,
-        });
-      } catch (error) {
-        if (version === fileLoadVersion) setError(error.message);
-      }
-    }
-    await refreshLibrary();
-    $('refresh-library').addEventListener('click', () => {
-      if (!busy && !active()) refreshLibrary().catch((error) => setError(error.message));
-    });
-    savedSelect.addEventListener('change', loadSavedAlgorithm);
-  }
-} catch (error) {
-  setError(error.message);
-}
 window.addEventListener('message', async (event) => {
   if (
     event.origin !== location.origin ||
@@ -1066,6 +1151,7 @@ window.addEventListener('message', async (event) => {
     renderLogs([]);
     setupStep = 'file';
     preview();
+    await languageSettingsReady;
     const language = algorithmLanguage(event.data.language || 'javascript');
     const reason = unavailableLanguage(languageCapabilities, language.id, loggedIn);
     if (reason) throw new Error(reason);

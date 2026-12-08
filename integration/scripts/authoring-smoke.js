@@ -907,16 +907,22 @@ try {
     await second.request.get(base + `/api/algorithms/${editable.id}/source`)
   ).text();
   await second.goto(base + '/game');
+  await second.getByRole('button', { name: '내 코드 불러오기' }).click();
   await second
     .locator(`#saved-current option[value="${editable.id}"]`)
     .waitFor({ state: 'attached' });
   assert.equal(await second.locator('#edit-selected-algorithm').isDisabled(), true);
   await second.locator('#saved-current').selectOption(editable.id);
+  await second.locator('#submit-saved-code').click();
   await second.locator('#file-label').filter({ hasText: editable.name }).waitFor();
   assert.equal(await second.locator('#edit-selected-algorithm').isEnabled(), true);
-  await second.locator('#algorithm-file').setInputFiles('backend/node/examples/nearest-coin.js');
+  const gameFileChooser = second.waitForEvent('filechooser');
+  await second.getByRole('button', { name: '로컬에서 불러오기' }).click();
+  await (await gameFileChooser).setFiles('backend/node/examples/nearest-coin.js');
   assert.equal(await second.locator('#edit-selected-algorithm').isDisabled(), true);
+  await second.getByRole('button', { name: '내 코드 불러오기' }).click();
   await second.locator('#saved-current').selectOption(editable.id);
+  await second.locator('#submit-saved-code').click();
   await second.locator('#file-label').filter({ hasText: editable.name }).waitFor();
   await second.locator('#edit-selected-algorithm').click();
   await second.waitForURL(base + `/editor?algorithmId=${editable.id}`);

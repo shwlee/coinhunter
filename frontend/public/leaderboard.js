@@ -17,9 +17,9 @@ export function rankLivePlayers(players, previous = []) {
   }));
 }
 
-export function renderLeaderboard(container, players, { colors, effectNames, reset = false }) {
+export function renderLeaderboard(container, players, { colors, effectNames, waitingForStart }) {
   const state = states.get(container) ?? { order: [] };
-  const ranked = rankLivePlayers(players, reset ? [] : state.order);
+  const ranked = rankLivePlayers(players, state.order);
   const nextOrder = ranked.map((player) => player.id);
   const reordered = state.order.join(',') !== nextOrder.join(',');
   const oldRects = new Map(
@@ -45,7 +45,11 @@ export function renderLeaderboard(container, players, { colors, effectNames, res
     card.dataset.character = player.characterId;
     card.dataset.rank = player.rank;
     card.classList.toggle('is-self', player.id === 0);
-    text(card, '.live-rank', reset ? '준비' : `${player.tied ? '공동 ' : ''}${player.rank}위`);
+    text(
+      card,
+      '.live-rank',
+      waitingForStart ? '시작 대기' : `${player.tied ? '공동 ' : ''}${player.rank}위`,
+    );
     text(
       card,
       '.character-caption',
@@ -58,15 +62,13 @@ export function renderLeaderboard(container, players, { colors, effectNames, res
     text(
       card,
       '.detail',
-      reset
-        ? '대기 중'
-        : player.executionState === 'resetting'
-          ? '실행기 재준비 중'
-          : player.executionState === 'disabled'
-            ? '실행 중단 · 코드 확인'
-            : player.effect
-              ? `${effectNames[player.effect.type]} · ${player.effect.remaining} 남음`
-              : `TURN ${String(player.turn).padStart(3, '0')}`,
+      player.executionState === 'resetting'
+        ? '실행기 재준비 중'
+        : player.executionState === 'disabled'
+          ? '실행 중단 · 코드 확인'
+          : player.effect
+            ? `${effectNames[player.effect.type]} · ${player.effect.remaining} 남음`
+            : `TURN ${String(player.turn).padStart(3, '0')}`,
     );
     card.querySelector('.detail').title =
       player.executionState === 'disabled'
@@ -88,7 +90,6 @@ export function renderLeaderboard(container, players, { colors, effectNames, res
     if (!nextOrder.includes(Number(card.dataset.player))) card.remove();
   if (
     reordered &&
-    !reset &&
     !matchMedia('(prefers-reduced-motion: reduce)').matches &&
     container.getClientRects().length
   ) {

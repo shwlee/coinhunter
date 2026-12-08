@@ -37,8 +37,13 @@ public sealed class MatchesController(SessionService sessions, MatchService matc
         }
         var key = Request.Headers["Idempotency-Key"];
         if (key.Count > 1) throw new ServiceFault(400, "요청 ID는 하나만 지정하세요.");
-        var id = await matches.Create(scope, options, source, key.Count == 0 ? null : key[0], waitForStart);
-        return waitForStart ? StatusCode(201, new { id, state = "prepared" }) : StatusCode(201, new { id });
+        var requestKey = key.Count == 0 ? null : key[0];
+        if (waitForStart)
+        {
+            var prepared = await matches.Prepare(scope, options, source, requestKey);
+            return StatusCode(201, new { id = prepared.Id, state = "prepared", players = prepared.Players });
+        }
+        return StatusCode(201, new { id = await matches.Create(scope, options, source, requestKey) });
     }
     [HttpPost("/api/matches/{id:guid}/start")]
     public async Task<IActionResult> Start(Guid id)

@@ -18,7 +18,13 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
     private static string Owner(ExecutionScope scope) => scope.Kind + ":" + scope.SubjectId;
     internal static Guid HistorySourceKey(string id) =>
         new(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes("coinhunter-match-history:" + id)).AsSpan(0, 16));
-    public async Task<string> Create(ExecutionScope scope, JsonObject input, SourceReference? upload, string? idempotencyKey, bool waitForStart = false)
+    public async Task<string> Create(ExecutionScope scope, JsonObject input, SourceReference? upload, string? idempotencyKey) =>
+        (await CreateMatch(scope, input, upload, idempotencyKey, waitForStart: false)).Id;
+
+    public Task<(string Id, JsonArray? Players)> Prepare(ExecutionScope scope, JsonObject input, SourceReference? upload, string? idempotencyKey) =>
+        CreateMatch(scope, input, upload, idempotencyKey, waitForStart: true);
+
+    private async Task<(string Id, JsonArray? Players)> CreateMatch(ExecutionScope scope, JsonObject input, SourceReference? upload, string? idempotencyKey, bool waitForStart)
     {
         await creation.WaitAsync();
         var staged = new HashSet<Guid>(); if (upload is not null) staged.Add(upload.SourceKey);
@@ -59,8 +65,9 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
                     var prepared = await execution.Call(HttpMethod.Get, $"/internal/v1/matches/{existing.Text("id")}");
                     if (prepared.Text("state") != "prepared" || existing.Bool("startRequested") || existing.Text("stopReason").Length > 0)
                         throw new ServiceFault(409, "준비가 끝난 대기 중 경기만 다시 확인할 수 있습니다.");
+                    return (existing.Text("id"), prepared["preparedPlayers"] as JsonArray);
                 }
-                return existing.Text("id");
+                return (existing.Text("id"), null);
             }
 
             var map = await maps.Get(input.Text("mapId"), published: true); MapRules.Validate(map, content, true);
@@ -130,6 +137,7 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
                 if (waitForStart)
                 {
                     if (view.Text("state") != "prepared") throw new ServiceFault(409, "경기 준비가 끝나지 않았습니다.");
+                    return (id.ToString(), view["preparedPlayers"] as JsonArray);
                 }
                 else if (view.Text("state") == "prepared") await SendStart(id);
             }
@@ -140,7 +148,7 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
                 await store.Change(data => { var list = JsonData.Array(data, "matches"); list.Remove(JsonData.Find(data, "matches", id.ToString())); return Task.FromResult(true); }, "matches");
                 committed = false; throw;
             }
-            return id.ToString();
+            return (id.ToString(), null);
         }
         catch (ServiceFault fault) when (fault.Code == ServiceFault.StorageCommitUncertain)
         {
