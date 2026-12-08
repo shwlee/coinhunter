@@ -36,6 +36,7 @@ let selectedCharacter = DEFAULT_CHARACTER;
 let charactersReady = false;
 let setupStep = 'file';
 const setupSteps = ['file', 'settings', 'character', 'position'];
+const setupProgressSteps = [...setupSteps, 'start'];
 const stepTitles = [
   '알고리즘을 선택하세요',
   '맵과 경기 옵션을 설정하세요',
@@ -197,6 +198,16 @@ function updateArenaHeading() {
   $('arena').toggleAttribute('data-setup-layout', useSetupLayout);
   $('arena-heading').hidden = useSetupLayout && choosingMap;
 }
+function showSetupProgress(step) {
+  $('setup-progress').hidden = testMode;
+  const currentStep = setupProgressSteps.indexOf(step);
+  for (const [index, name] of setupProgressSteps.entries()) {
+    const marker = $(`${name}-progress`);
+    marker.classList.toggle('is-complete', index < currentStep);
+    if (index === currentStep) marker.setAttribute('aria-current', 'step');
+    else marker.removeAttribute('aria-current');
+  }
+}
 function showSetupStep(step) {
   if (busy || active()) return;
   if (testMode) step = 'position';
@@ -204,7 +215,7 @@ function showSetupStep(step) {
   setupStep = step;
   updateArenaHeading();
   $('setup-form').hidden = false;
-  $('setup-progress').hidden = false;
+  showSetupProgress(step);
   $('play-again').hidden = true;
   $('replay-hint').hidden = true;
   $('result-podium').hidden = true;
@@ -212,13 +223,12 @@ function showSetupStep(step) {
   $('result-analysis').hidden = true;
   analysisOpen = false;
   $('arena-overlay').classList.remove('show-results');
+  const currentStep = setupSteps.indexOf(step);
   for (const name of setupSteps) $(`${name}-step`).hidden = name !== step;
-  $('setup-progress').textContent =
-    `${setupSteps.indexOf(step) + 1} / 4 · 알고리즘 → 경기 설정 → 캐릭터 → 시작 위치`;
   $('position-summary').textContent =
     `${characterFor(selectedCharacter).name} · ${startNames[selectedStartSlot]}에서 시작` +
     (isDuel() ? ` / 이전 코드: ${startNames[3 - selectedStartSlot]}` : '');
-  $('arena-message').querySelector('strong').textContent = stepTitles[setupSteps.indexOf(step)];
+  $('arena-message').querySelector('strong').textContent = stepTitles[currentStep];
   $('arena-message').querySelector('p').hidden = false;
   $('arena-message').querySelector('p').textContent =
     step === 'file'
@@ -226,7 +236,6 @@ function showSetupStep(step) {
       : '선택한 값은 이전 단계로 돌아가도 유지됩니다.';
   if (testMode) {
     $('settings-step').hidden = false;
-    $('setup-progress').hidden = true;
     $('arena-message').querySelector('strong').textContent = '테스트 설정';
     $('arena-message').querySelector('p').textContent = source
       ? '맵과 시작 위치를 선택하세요.'
@@ -418,6 +427,18 @@ function preview() {
   showSetupStep(setupStep);
 }
 
+let preparation = null;
+const cancelPreparation = $('cancel-preparation');
+const loadingTitle = $('match-loading-title');
+const loadingMessage = $('match-loading-message');
+cancelPreparation.addEventListener('click', () => {
+  if (!preparation || preparation.signal.aborted) return;
+  cancelPreparation.disabled = true;
+  loadingTitle.textContent = '게임 준비를 취소하고 있습니다';
+  loadingMessage.textContent = '시작 위치 선택으로 돌아가는 중입니다.';
+  preparation.abort();
+});
+
 $('setup-form').addEventListener('submit', async (event) => {
   event.preventDefault();
   if (!filesReady() || !charactersReady || setupStep !== 'position' || busy || active()) return;
@@ -431,7 +452,19 @@ $('setup-form').addEventListener('submit', async (event) => {
   events?.close();
   const overlay = $('arena-overlay');
   overlay.classList.add('preparing-match');
+  showSetupProgress('start');
   $('match-loading').hidden = false;
+  const controller = new AbortController();
+  preparation = controller;
+  // getRandomValues is available on an HTTP intranet as well as on HTTPS.
+  const hex = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
+    byte.toString(16).padStart(2, '0'),
+  ).join('');
+  const requestKey = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  cancelPreparation.disabled = false;
+  loadingTitle.textContent = '게임을 준비하고 있습니다';
+  loadingMessage.textContent = '알고리즘을 확인하고 게임판을 불러오고 있습니다.';
+  cancelPreparation.focus();
   const selected = savedAlgorithm;
   let preparedId;
   let chooseAgain = false;
@@ -452,6 +485,8 @@ $('setup-form').addEventListener('submit', async (event) => {
       selected
         ? {
             method: 'POST',
+            signal: controller.signal,
+            headers: { 'Idempotency-Key': requestKey },
             body: JSON.stringify({
               ...options,
               algorithmId: selected.id,
@@ -460,18 +495,23 @@ $('setup-form').addEventListener('submit', async (event) => {
           }
         : {
             method: 'POST',
+            signal: controller.signal,
             headers: {
               'Content-Type': 'text/plain; charset=utf-8',
               'X-Coinhunter-Options': JSON.stringify(options),
+              'Idempotency-Key': requestKey,
             },
             body: source,
           },
     );
+    if (controller.signal.aborted) throw controller.signal.reason;
+    preparation = null;
     preparedId = prepared.id;
     if (prepared.state !== 'prepared' || !preparedId)
       throw new Error('게임 준비 상태를 확인할 수 없습니다.');
     overlay.classList.remove('preparing-match');
     $('match-loading').hidden = true;
+    $('setup-progress').hidden = true;
     if (!testMode) {
       if (!Array.isArray(prepared.players) || !prepared.players.length)
         throw new Error('준비된 경기의 참가자 정보를 확인할 수 없습니다.');
@@ -497,15 +537,26 @@ $('setup-form').addEventListener('submit', async (event) => {
       countdownPlayers = null;
       renderInfo();
     }
-    chooseAgain =
-      Boolean(selected) &&
-      ['match_algorithm_unavailable', 'match_algorithm_changed'].includes(error.code);
-    if (chooseAgain) {
-      clearSelectedCode();
-      fileValidation(error.message, true);
-    } else setError(error.message);
-    if (preparedId) void fetch(`/api/matches/${preparedId}`, { method: 'DELETE' }).catch(() => {});
+    if (controller.signal.aborted) {
+      try {
+        await api(`/api/matches/prepare/${requestKey}`, { method: 'DELETE' });
+      } catch {
+        setError('게임 준비 취소를 확인하지 못했습니다. 잠시 후 다시 시도하세요.');
+      }
+    } else {
+      showSetupProgress(setupStep);
+      chooseAgain =
+        Boolean(selected) &&
+        ['match_algorithm_unavailable', 'match_algorithm_changed'].includes(error.code);
+      if (chooseAgain) {
+        clearSelectedCode();
+        fileValidation(error.message, true);
+      } else setError(error.message);
+      if (preparedId)
+        void fetch(`/api/matches/${preparedId}`, { method: 'DELETE' }).catch(() => {});
+    }
   } finally {
+    preparation = null;
     $('match-loading').hidden = true;
     $('start-countdown').hidden = true;
     overlay.classList.remove('preparing-match', 'counting-down');
@@ -514,7 +565,11 @@ $('setup-form').addEventListener('submit', async (event) => {
       showSetupStep('file');
       $('choose-saved-code').focus();
       void refreshLibrary().catch((error) => setError(error.message));
-    } else controls();
+    } else {
+      if (controller.signal.aborted) showSetupProgress(setupStep);
+      controls();
+      if (controller.signal.aborted) $('start-button').focus();
+    }
   }
 });
 
@@ -609,6 +664,7 @@ function renderInfo() {
   }
   const overlay = $('arena-overlay');
   overlay.hidden = active();
+  if (!preparing) $('setup-progress').hidden = true;
   if (testMode) {
     if (game.status === 'finished') {
       showSetupStep('position');
@@ -642,7 +698,6 @@ function renderInfo() {
       else renderPodium($('result-podium'), game.players);
     }
     $('setup-form').hidden = true;
-    $('setup-progress').hidden = true;
     $('play-again').hidden = showingMessage;
     $('replay-hint').hidden = showingMessage;
     const message = $('arena-message');

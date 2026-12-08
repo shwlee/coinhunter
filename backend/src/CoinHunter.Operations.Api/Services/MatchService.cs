@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -14,6 +15,7 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
     private readonly SemaphoreSlim creation = new(1);
     private readonly SemaphoreSlim reconciliation = new(1);
     private readonly SemaphoreSlim applying = new(1);
+    private readonly ConcurrentDictionary<(string Owner, Guid RequestKey), TaskCompletionSource> preparations = new();
     private FileSourceStore Exchange => new(storage.ExchangeRoot);
     private static string Owner(ExecutionScope scope) => scope.Kind + ":" + scope.SubjectId;
     internal static Guid HistorySourceKey(string id) =>
@@ -21,16 +23,32 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
     public async Task<string> Create(ExecutionScope scope, JsonObject input, SourceReference? upload, string? idempotencyKey) =>
         (await CreateMatch(scope, input, upload, idempotencyKey, waitForStart: false)).Id;
 
-    public Task<(string Id, JsonArray? Players)> Prepare(ExecutionScope scope, JsonObject input, SourceReference? upload, string? idempotencyKey) =>
-        CreateMatch(scope, input, upload, idempotencyKey, waitForStart: true);
-
-    private async Task<(string Id, JsonArray? Players)> CreateMatch(ExecutionScope scope, JsonObject input, SourceReference? upload, string? idempotencyKey, bool waitForStart)
+    public async Task<(string Id, JsonArray? Players)> Prepare(ExecutionScope scope, JsonObject input, SourceReference? upload, string? idempotencyKey, CancellationToken token = default)
     {
-        await creation.WaitAsync();
+        var key = (Owner: Owner(scope), RequestKey: Guid.TryParseExact(idempotencyKey, "D", out var requestKey) ? requestKey : Guid.Empty);
+        var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var tracked = key.RequestKey != Guid.Empty && preparations.TryAdd(key, finished);
+        try { return await CreateMatch(scope, input, upload, idempotencyKey, waitForStart: true, token: token); }
+        finally
+        {
+            if (tracked)
+            {
+                preparations.TryRemove(key, out _);
+                finished.SetResult();
+            }
+        }
+    }
+
+    private async Task<(string Id, JsonArray? Players)> CreateMatch(ExecutionScope scope, JsonObject input, SourceReference? upload, string? idempotencyKey, bool waitForStart, CancellationToken token = default)
+    {
         var staged = new HashSet<Guid>(); if (upload is not null) staged.Add(upload.SourceKey);
         var committed = false;
+        var entered = false;
         try
         {
+            await creation.WaitAsync(token);
+            entered = true;
+            token.ThrowIfCancellationRequested();
             var owner = Owner(scope); var mode = input.Text("mode", "practice"); var dummy = input.Int("dummyCount", -1); var slot = input.Int("startSlot"); var character = input.Text("characterId", "pengko");
             if (mode is not ("practice" or "duel") || dummy is < 0 or > 3 || slot is < 0 or > 3 || !new[] { "pengko", "nyangtami", "dino", "lumi" }.Contains(character) || input["blackMatter"] is null || input["destroyWalls"] is null)
                 throw new ServiceFault(400, "맵·더미·캐릭터·기믹 설정을 확인하세요.");
@@ -62,7 +80,7 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
                     throw new ServiceFault(409, "요청 ID의 내용이 이전과 다릅니다.");
                 if (waitForStart)
                 {
-                    var prepared = await execution.Call(HttpMethod.Get, $"/internal/v1/matches/{existing.Text("id")}");
+                    var prepared = await execution.Call(HttpMethod.Get, $"/internal/v1/matches/{existing.Text("id")}", token: token);
                     if (prepared.Text("state") != "prepared" || existing.Bool("startRequested") || existing.Text("stopReason").Length > 0)
                         throw new ServiceFault(409, "준비가 끝난 대기 중 경기만 다시 확인할 수 있습니다.");
                     return (existing.Text("id"), prepared["preparedPlayers"] as JsonArray);
@@ -107,7 +125,7 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
                 throw new ServiceFault(409, "진행 중인 게임을 먼저 종료하세요.");
             // Revalidate immutable snapshots at server admission, including history opponents.
             // Client-supplied flags, old stored statuses and a successful save are not execution permission.
-            for (int i = 0; i < (mode == "duel" ? 2 : 1); i++) await validation.RequirePassed(scope, sources[i], languages[i]);
+            for (int i = 0; i < (mode == "duel" ? 2 : 1); i++) await validation.RequirePassed(scope, sources[i], languages[i], token);
             var id = Guid.NewGuid();
             var slots = mode == "duel" ? new[] { slot, 3 - slot } : new[] { slot }.Concat(new[] { 0, 1, 2, 3 }.Where(value => value != slot)).ToArray();
             var request = new ExecutionRequest
@@ -129,17 +147,25 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
             };
             if (waitForStart) match["waitForStart"] = true;
             // Register against the selected revision under the same writer lock as saves and deletions.
+            token.ThrowIfCancellationRequested();
             await store.RegisterMatch(match, scope.Kind == "user" ? scope.SubjectId.ToString() : null, savedSource);
             committed = true;
             try
             {
-                var view = await PrepareExecution(request);
+                token.ThrowIfCancellationRequested();
+                var view = await PrepareExecution(request, token);
+                token.ThrowIfCancellationRequested();
                 if (waitForStart)
                 {
                     if (view.Text("state") != "prepared") throw new ServiceFault(409, "경기 준비가 끝나지 않았습니다.");
                     return (id.ToString(), view["preparedPlayers"] as JsonArray);
                 }
                 else if (view.Text("state") == "prepared") await SendStart(id);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                await Stop(id.ToString(), scope);
+                throw;
             }
             catch (ServiceFault fault) when (fault.Code == Protocol.AdmissionRejectedCode)
             {
@@ -158,7 +184,7 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
         finally
         {
             try { if (!committed) foreach (var key in staged) await Exchange.Delete(key); }
-            finally { creation.Release(); }
+            finally { if (entered) creation.Release(); }
         }
     }
     private static string Fingerprint(JsonObject input, IEnumerable<string> hashes, IReadOnlyList<string> languages)
@@ -170,17 +196,27 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
             Canonical(options)!.ToJsonString() + string.Join(',', hashes) + languageKey)));
     }
 
-    private async Task<JsonObject> PrepareExecution(ExecutionRequest request)
+    private async Task<JsonObject> PrepareExecution(ExecutionRequest request, CancellationToken token)
     {
-        var view = await execution.Call(HttpMethod.Post, "/internal/v1/matches", request, candidateValidation: request.Participants.Any(player => player.Language == "csharp"));
+        var view = await execution.Call(HttpMethod.Post, "/internal/v1/matches", request, token, candidateValidation: request.Participants.Any(player => player.Language == "csharp"));
         for (var attempt = 0; view.Text("state") == "accepted" && attempt < 200; attempt++)
         {
-            await Task.Delay(100);
-            view = await execution.Call(HttpMethod.Get, $"/internal/v1/matches/{request.MatchId}");
+            await Task.Delay(100, token);
+            view = await execution.Call(HttpMethod.Get, $"/internal/v1/matches/{request.MatchId}", token: token);
         }
         if (view.Text("state") == "accepted") throw new ServiceFault(503, "게임 준비가 지연되고 있습니다. 같은 요청 ID로 다시 확인하세요.");
         if (view.Text("state") == "failed" || view["result"] is JsonObject result && result["snapshot"] is null) throw new ServiceFault(400, "알고리즘을 실행하지 못했습니다. 코드 검사를 실행하세요.");
         return view;
+    }
+    public async Task CancelPreparation(ExecutionScope scope, Guid requestKey)
+    {
+        var owner = Owner(scope);
+        // Wait for this disconnected prepare to complete its cleanup, even if it was committing.
+        if (preparations.TryGetValue((owner, requestKey), out var pending)) await pending.Task;
+        // Also handles a 201 that the server sent before the browser could read it.
+        var match = await store.FindMatchRequest(owner, requestKey);
+        if (match is not null && match.Bool("waitForStart") && !match.Bool("startRequested") && !match.Bool("completed"))
+            await Stop(match.Text("id"), scope);
     }
     private Task<JsonObject> SendStart(Guid matchId) =>
         execution.Call(HttpMethod.Post, $"/internal/v1/matches/{matchId}/start", new StartPayload(Guid.NewGuid()));

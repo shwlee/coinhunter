@@ -23,6 +23,7 @@ const sampleSource = await readFile(
 
 const SMALL_JSON_BYTES = 64 * 1024;
 const LEGACY_SOURCE_JSON_BYTES = 2 * 1024 * 1024;
+const preparationPath = /^\/api\/matches\/prepare\/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i;
 const isSourceUpload = (request) => request.headers['content-type']?.split(';')[0] === 'text/plain';
 
 async function readJson(request, limit = SMALL_JSON_BYTES) {
@@ -248,6 +249,22 @@ export function createGameServer({
         response.end(sampleSource);
         return;
       }
+      const cancellation = request.method === 'DELETE' && url.pathname.match(preparationPath);
+      if (cancellation) {
+        const record = [...matches.values()].find(
+          (entry) =>
+            entry.owner === owner &&
+            !entry.started &&
+            !entry.finishedAt &&
+            entry.requestKey === cancellation[1].toLowerCase(),
+        );
+        if (record) {
+          await record.match.stop();
+          if (record.cleanupPromise) await record.cleanupPromise;
+        }
+        json(response, 200, { ok: true });
+        return;
+      }
       if (
         request.method === 'POST' &&
         ['/api/matches', '/api/matches/prepare'].includes(url.pathname)
@@ -359,6 +376,7 @@ export function createGameServer({
               ? await snapshotStoredSource(user.id, input.algorithmId, input.algorithmRevision)
               : null;
           sourcePath = uploadPath || snapshotPath;
+          if (waitForStart && response.destroyed) return;
           const primarySource = sourcePath ? { path: sourcePath } : input.source;
           const id = randomUUID();
           const match = new Match(
@@ -377,6 +395,7 @@ export function createGameServer({
           const record = {
             owner,
             match,
+            requestKey: waitForStart ? request.headers['idempotency-key']?.toLowerCase() : null,
             initializing: true,
             started: false,
             prepareExpiry: null,
@@ -417,8 +436,12 @@ export function createGameServer({
             }
           });
           try {
-            if (waitForStart) await match.prepare();
-            else {
+            if (waitForStart) {
+              response.once('close', () => {
+                if (!response.writableFinished) match.stopDetached('user-stopped');
+              });
+              await match.prepare();
+            } else {
               record.started = true;
               await match.start();
             }
@@ -428,6 +451,11 @@ export function createGameServer({
             throw error;
           }
           record.initializing = false;
+          if (response.destroyed && waitForStart) return;
+          if (waitForStart && match.stopping) {
+            json(response, 409, { error: '게임 준비가 취소됐습니다.' });
+            return;
+          }
           if (closing) {
             await match.stop('server-shutdown');
             json(response, 503, { error: '서버 종료 중입니다.' });
@@ -531,6 +559,7 @@ export function createGameServer({
       }
       json(response, 404, { error: '요청을 찾을 수 없습니다.' });
     } catch (error) {
+      if (response.destroyed) return;
       if (!response.headersSent)
         json(response, error.status || 400, {
           error: String(error.message).slice(0, 500),

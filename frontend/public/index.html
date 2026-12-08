@@ -92,15 +92,71 @@
                 >
                   <span>준비하세요</span><strong id="countdown-number">3</strong>
                 </div>
-                <div id="match-loading" class="arena-message" role="status" hidden>
-                  <strong>게임을 준비하고 있습니다</strong>
-                  <p>알고리즘을 확인하고 게임판을 불러오고 있습니다.</p>
+                <div id="match-loading" class="arena-message" hidden>
+                  <div role="status">
+                    <strong id="match-loading-title">게임을 준비하고 있습니다</strong>
+                    <p id="match-loading-message">
+                      알고리즘을 확인하고 게임판을 불러오고 있습니다.
+                    </p>
+                  </div>
+                  <button id="cancel-preparation" class="setup-next" type="button">취소</button>
                 </div>
-                <p id="setup-progress" class="setup-step-label" aria-live="polite">
-                  1 / 4 · 알고리즘 → 경기 설정 → 캐릭터 → 시작 위치
-                </p>
+                <ol
+                  id="setup-progress"
+                  class="setup-progress"
+                  role="list"
+                  aria-label="경기 준비 단계"
+                >
+                  <li id="file-progress" aria-current="step">
+                    <span class="setup-step-icon" aria-hidden="true">
+                      <svg viewBox="0 0 24 24">
+                        <path d="m7 7-5 5 5 5m10-10 5 5-5 5m-3-13-4 16" />
+                      </svg>
+                      <span class="setup-step-check">✓</span>
+                    </span>
+                    <span>알고리즘</span>
+                  </li>
+                  <li id="settings-progress">
+                    <span class="setup-step-icon" aria-hidden="true">
+                      <svg viewBox="0 0 24 24">
+                        <path d="M3 6h3m4 0h11M3 12h11m4 0h3M3 18h5m4 0h9M6 4v4m8 2v4m-6 2v4" />
+                      </svg>
+                      <span class="setup-step-check">✓</span>
+                    </span>
+                    <span>경기 설정</span>
+                  </li>
+                  <li id="character-progress">
+                    <span class="setup-step-icon" aria-hidden="true">
+                      <svg viewBox="0 0 24 24">
+                        <circle cx="12" cy="8" r="4" />
+                        <path d="M4 21v-2a5 5 0 0 1 5-5h6a5 5 0 0 1 5 5v2" />
+                      </svg>
+                      <span class="setup-step-check">✓</span>
+                    </span>
+                    <span>캐릭터</span>
+                  </li>
+                  <li id="position-progress">
+                    <span class="setup-step-icon" aria-hidden="true">
+                      <svg viewBox="0 0 24 24">
+                        <path d="M20 10c0 5-8 11-8 11S4 15 4 10a8 8 0 1 1 16 0Z" />
+                        <circle cx="12" cy="10" r="2.5" />
+                      </svg>
+                      <span class="setup-step-check">✓</span>
+                    </span>
+                    <span>시작 위치</span>
+                  </li>
+                  <li id="start-progress">
+                    <span class="setup-step-icon" aria-hidden="true">
+                      <svg viewBox="0 0 24 24">
+                        <path d="M8 5v14l11-7Z" />
+                      </svg>
+                      <span class="setup-step-check">✓</span>
+                    </span>
+                    <span>게임 시작</span>
+                  </li>
+                </ol>
                 <div id="arena-message" class="arena-message">
-                  <strong>알고리즘을 선택하세요</strong>
+                  <strong aria-live="polite">알고리즘을 선택하세요</strong>
                   <p>샘플 파일을 내려받거나 지원하는 알고리즘 파일을 올리세요.</p>
                 </div>
                 <ol

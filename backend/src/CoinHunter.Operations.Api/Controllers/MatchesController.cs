@@ -17,10 +17,20 @@ public sealed class MatchesController(SessionService sessions, MatchService matc
     [HttpPost("/api/matches")]
     public Task<IActionResult> Create() => CreateMatch(waitForStart: false);
     [HttpPost("/api/matches/prepare")]
-    public Task<IActionResult> Prepare() => CreateMatch(waitForStart: true);
+    public async Task<IActionResult> Prepare()
+    {
+        try { return await CreateMatch(waitForStart: true); }
+        catch (OperationCanceledException) when (HttpContext.RequestAborted.IsCancellationRequested)
+        {
+            return new EmptyResult();
+        }
+    }
     private async Task<IActionResult> CreateMatch(bool waitForStart)
     {
         var scope = await Scope(); JsonObject options; SourceReference? source = null;
+        var key = Request.Headers["Idempotency-Key"];
+        if (key.Count > 1) throw new ServiceFault(400, "요청 ID는 하나만 지정하세요.");
+        var requestKey = key.Count == 0 ? null : key[0];
         if (RequestInput.IsSource(Request))
         {
             var header = Request.Headers["X-Coinhunter-Options"];
@@ -35,15 +45,18 @@ public sealed class MatchesController(SessionService sessions, MatchService matc
             options = await RequestInput.Json(Request, 2 * 1024 * 1024);
             if (options.ContainsKey("source")) source = await RequestInput.Inline(options, new FileSourceStore(settings.ExchangeRoot));
         }
-        var key = Request.Headers["Idempotency-Key"];
-        if (key.Count > 1) throw new ServiceFault(400, "요청 ID는 하나만 지정하세요.");
-        var requestKey = key.Count == 0 ? null : key[0];
         if (waitForStart)
         {
-            var prepared = await matches.Prepare(scope, options, source, requestKey);
+            var prepared = await matches.Prepare(scope, options, source, requestKey, HttpContext.RequestAborted);
             return StatusCode(201, new { id = prepared.Id, state = "prepared", players = prepared.Players });
         }
         return StatusCode(201, new { id = await matches.Create(scope, options, source, requestKey) });
+    }
+    [HttpDelete("/api/matches/prepare/{requestKey:guid}")]
+    public async Task<IActionResult> CancelPreparation(Guid requestKey)
+    {
+        await matches.CancelPreparation(await Scope(), requestKey);
+        return Ok(new { ok = true });
     }
     [HttpPost("/api/matches/{id:guid}/start")]
     public async Task<IActionResult> Start(Guid id)

@@ -117,10 +117,10 @@ public sealed class AlgorithmValidationService(AccountService accounts, StorageS
         }
     }
 
-    public async Task RequirePassed(ExecutionScope scope, SourceReference source, string language = "javascript")
+    public async Task RequirePassed(ExecutionScope scope, SourceReference source, string language = "javascript", CancellationToken token = default)
     {
         languages.Require(language, scope.Kind == "user");
-        var result = await Check(scope, source, language: language);
+        var result = await Check(scope, source, token, language);
         if (!result.Bool("ok")) throw new ServiceFault(400, result.Text("error", "알고리즘 검사에 실패했습니다. 작업실에서 검사 결과를 확인하세요."));
         if (language == "csharp")
         {

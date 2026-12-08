@@ -247,6 +247,16 @@ try {
       'The preparation screen is centered and has no ranking column',
     );
   }
+  async function assertSetupStage(name, completed) {
+    assert.equal(
+      await page.locator('#setup-progress [aria-current="step"]').getAttribute('id'),
+      `${name}-progress`,
+    );
+    assert.equal(
+      await page.locator('#setup-progress .setup-step-check:visible').count(),
+      completed,
+    );
+  }
   const backgroundData = /\/api\/(maps|languages|history)(?:\?|$)/;
   let releaseBackgroundData;
   const backgroundGate = new Promise((resolve) => (releaseBackgroundData = resolve));
@@ -260,10 +270,15 @@ try {
     await page.getByRole('button', { name: '내 코드 불러오기' }).waitFor({ timeout: 8000 });
     assert.equal(await page.getByRole('button', { name: '로컬에서 불러오기' }).isVisible(), true);
     assert.equal(await page.locator('#map-select option').count(), 0);
-    assert.equal(
-      await page.locator('#setup-progress').innerText(),
-      '1 / 4 · 알고리즘 → 경기 설정 → 캐릭터 → 시작 위치',
-    );
+    assert.deepEqual(await page.locator('#setup-progress li > span:last-child').allTextContents(), [
+      '알고리즘',
+      '경기 설정',
+      '캐릭터',
+      '시작 위치',
+      '게임 시작',
+    ]);
+    assert.equal(await page.locator('#setup-progress li svg:visible').count(), 5);
+    await assertSetupStage('file', 0);
     assert.equal(await page.locator('#arena-message strong').innerText(), '알고리즘을 선택하세요');
     assert.equal(await page.locator('#arena-heading').isHidden(), true);
     await assertCenteredPreparation();
@@ -315,6 +330,7 @@ try {
     await page.click('#file-next');
     await page.locator('#settings-step').waitFor({ state: 'visible' });
     await assertCenteredPreparation();
+    await assertSetupStage('settings', 1);
     assert.equal(await page.locator('#arena-heading').isHidden(), true);
     await page.selectOption('#map-select', custom.id);
     const setupBounds = () =>
@@ -327,11 +343,13 @@ try {
     const settingsBounds = await setupBounds();
     await page.click('#settings-next');
     await assertCenteredPreparation();
+    await assertSetupStage('character', 2);
     assert.equal(await page.locator('#arena-title').innerText(), custom.name);
     assert.equal(await page.locator('#timer').isVisible(), true);
     assert.deepEqual(await setupBounds(), settingsBounds, 'Showing the map keeps the layout fixed');
     await page.click('#position-next');
     await assertCenteredPreparation();
+    await assertSetupStage('position', 3);
   }
   await page.selectOption('#saved-current', homeAlgorithmId);
   await applySavedCode.click();
@@ -349,6 +367,7 @@ try {
   await page.click('#start-button');
   assert.equal((await (await unavailable).json()).code, 'match_algorithm_unavailable');
   await page.locator('#file-step').waitFor({ state: 'visible' });
+  await assertSetupStage('file', 0);
   await page
     .locator('#file-validation.error')
     .filter({ hasText: '다른 코드를 선택하세요' })
@@ -405,25 +424,92 @@ try {
   const validation = page.waitForRequest((item) => item.url().includes('/api/game/validate?'));
   await advanceToStart();
   assert.equal((await validation).postData(), revisedSource);
+  const preparePath = '**/api/matches/prepare';
+  const startPath = /\/api\/matches\/[^/]+\/start$/;
+  let releaseCancelled;
+  const cancelledGate = new Promise((resolve) => (releaseCancelled = resolve));
+  let sentPreparation;
+  let preparationFailed;
+  const serverPrepared = new Promise((resolve, reject) => {
+    sentPreparation = resolve;
+    preparationFailed = reject;
+  });
+  const holdPreparedResponse = async (route) => {
+    try {
+      const response = await route.fetch();
+      sentPreparation(response);
+      await cancelledGate;
+    } catch (error) {
+      preparationFailed(error);
+    } finally {
+      await route.abort().catch(() => {});
+    }
+  };
+  const unexpectedStarts = [];
+  const observeStart = (item) => {
+    if (startPath.test(item.url())) unexpectedStarts.push(item.url());
+  };
+  page.on('request', observeStart);
+  await page.route(preparePath, holdPreparedResponse);
+  try {
+    await page.click('#start-button');
+    const response = await serverPrepared;
+    assert.equal(response.status(), 201, await response.text());
+    const { id: cancelledMatchId } = await response.json();
+    const cancelled = page.waitForResponse(/\/api\/matches\/prepare\/[a-f0-9-]+$/);
+    await page.locator('#cancel-preparation').click();
+    assert.equal((await cancelled).status(), 200);
+    await page.locator('#start-button:enabled').waitFor();
+    await assertSetupStage('position', 3);
+    assert.equal(await page.locator('#start-countdown').isHidden(), true);
+    assert.equal(await page.locator('#error-message').textContent(), '');
+    const stopped = await request(app.execution.port, `/internal/v1/matches/${cancelledMatchId}`, {
+      headers: { authorization: `Bearer ${app.key}` },
+    });
+    assert.equal(stopped.body.state, 'closed');
+    assert.equal(stopped.body.snapshot.game.reason, 'user-stopped');
+    assert.ok(
+      stopped.body.snapshot.game.players.every((player) => player.stats.algorithmCalls === 0),
+      'Cancelled preparation must run no game turns',
+    );
+    assert.deepEqual(unexpectedStarts, []);
+  } finally {
+    releaseCancelled();
+    await page.unroute(preparePath, holdPreparedResponse);
+    page.off('request', observeStart);
+  }
+
   let releasePreparation;
   const preparationGate = new Promise((resolve) => (releasePreparation = resolve));
   const holdPreparation = async (route) => {
     await preparationGate;
     await route.continue();
   };
-  await page.route('**/api/matches/prepare', holdPreparation);
+  await page.route(preparePath, holdPreparation);
+  let releaseStart;
+  const startGate = new Promise((resolve) => (releaseStart = resolve));
+  await page.route(startPath, async (route) => {
+    await startGate;
+    await route.continue();
+  });
   const prepared = page.waitForResponse(
     (item) => item.url().endsWith('/api/matches/prepare') && item.request().method() === 'POST',
   );
-  const started = page.waitForResponse(
-    (item) =>
-      /\/api\/matches\/[^/]+\/start$/.test(item.url()) && item.request().method() === 'POST',
-  );
+  const startRequested = page.waitForRequest(startPath);
+  const started = page.waitForResponse(startPath);
   assert.equal(await page.locator('#test-editor-back').isVisible(), false);
+  const progressBounds = () =>
+    page.locator('#setup-progress').evaluate((progress) => {
+      const { x, y, width, height } = progress.getBoundingClientRect();
+      return { x: x + scrollX, y: y + scrollY, width, height };
+    });
+  const positionProgress = await progressBounds();
   await page.click('#start-button');
   try {
     await page.locator('#match-loading').waitFor();
     await assertCenteredPreparation();
+    await assertSetupStage('start', 4);
+    assert.deepEqual(await progressBounds(), positionProgress);
     assert.equal(await page.locator('#start-countdown').isVisible(), false);
   } finally {
     releasePreparation();
@@ -437,6 +523,8 @@ try {
   const { id, state, players } = await preparedResponse.json();
   assert.equal(state, 'prepared');
   await page.locator('#countdown-number').filter({ hasText: /^3$/ }).waitFor();
+  assert.equal(await page.locator('#setup-progress').isHidden(), true);
+  assert.equal(await page.locator('#cancel-preparation').isHidden(), true);
   assert.equal(await page.locator('#rank-panel').isVisible(), true);
   assert.deepEqual(
     await page.evaluate(() => ({
@@ -487,10 +575,18 @@ try {
     })),
     { cover: '0', blur: 'blur(2px)', standings: '1' },
   );
+  try {
+    await startRequested;
+    assert.equal(await page.locator('#setup-progress').isHidden(), true);
+    assert.equal(await page.locator('#start-countdown').isHidden(), true);
+  } finally {
+    releaseStart();
+  }
   const startResponse = await started;
   assert.equal(startResponse.status(), 200, await startResponse.text());
   await page.locator('#stop-button').waitFor({ state: 'visible' });
   await page.locator('#scoreboard').waitFor({ state: 'visible' });
+  assert.equal(await page.locator('#setup-progress').isHidden(), true);
   assert.equal(await page.locator('#arena-overlay').isHidden(), true);
   assert.equal(
     await page

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { createGameServer } from '../scripts/legacy-server.js';
 
 test('legacy server waits for a separate start request after preparing a match', async (t) => {
@@ -10,18 +11,33 @@ test('legacy server waits for a separate start request after preparing a match',
   const mapsResponse = await fetch(base + '/api/maps');
   const cookie = mapsResponse.headers.get('set-cookie').split(';')[0];
   const { maps } = await mapsResponse.json();
-  const prepared = await fetch(base + '/api/matches/prepare', {
-    method: 'POST',
-    headers: { cookie, 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      mapId: maps[0].id,
-      dummyCount: 0,
-      blackMatter: false,
-      destroyWalls: false,
-      source:
-        'module.exports = class { initialize() {} getName() { return "ready"; } moveNext() { return -1; } };',
-    }),
-  });
+  const prepare = (key) =>
+    fetch(base + '/api/matches/prepare', {
+      method: 'POST',
+      headers: { cookie, 'Content-Type': 'application/json', 'Idempotency-Key': key },
+      body: JSON.stringify({
+        mapId: maps[0].id,
+        dummyCount: 0,
+        blackMatter: false,
+        destroyWalls: false,
+        source:
+          'module.exports = class { initialize() {} getName() { return "ready"; } moveNext() { return -1; } };',
+      }),
+    });
+  const key = randomUUID();
+  const initial = await prepare(key);
+  assert.equal(initial.status, 201);
+  const { id: cancelledId } = await initial.json();
+  const cancelUrl = `${base}/api/matches/prepare/${key}`;
+  const cancelledUrl = `${base}/api/matches/${cancelledId}`;
+  assert.equal((await fetch(cancelUrl, { method: 'DELETE' })).status, 200);
+  assert.equal((await fetch(cancelledUrl, { headers: { cookie } })).status, 409);
+  assert.equal((await fetch(cancelUrl, { method: 'DELETE', headers: { cookie } })).status, 200);
+  assert.equal(
+    (await fetch(`${cancelledUrl}/start`, { method: 'POST', headers: { cookie } })).status,
+    409,
+  );
+  const prepared = await prepare(randomUUID());
   assert.equal(prepared.status, 201);
   const { id, state, players } = await prepared.json();
   assert.equal(state, 'prepared');
