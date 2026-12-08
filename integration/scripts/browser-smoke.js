@@ -81,8 +81,32 @@ try {
   assert.equal(signedIn.status(), 200);
   await duelPage.reload();
   await duelPage.locator('#match-mode option[value="duel"]:enabled').waitFor({ state: 'attached' });
-  await duelPage.selectOption('#match-mode', 'duel');
   await duelPage.setInputFiles('#algorithm-file', 'backend/node/examples/nearest-coin.js');
+  const selectorPositions = (selectors) =>
+    duelPage.evaluate(
+      (items) =>
+        items.map((selector) => document.querySelector(selector).getBoundingClientRect().top),
+      selectors,
+    );
+  const commonSelectors = [
+    '#setup-progress',
+    '#arena-message',
+    '#match-mode',
+    '#code-source-options',
+    '#algorithm-samples',
+  ];
+  const practicePositions = await selectorPositions(commonSelectors);
+  await duelPage.selectOption('#match-mode', 'duel');
+  assert.deepEqual(
+    await selectorPositions(commonSelectors),
+    practicePositions,
+    'Switching to duel keeps the shared controls in place',
+  );
+  assert.ok(
+    (await duelPage.locator('#opponent-history').boundingBox()).y >=
+      (await duelPage.locator('#algorithm-samples').boundingBox()).y,
+    'Duel controls expand below the shared controls',
+  );
   assert.equal(await duelPage.locator('#file-next').isDisabled(), true);
   await duelPage.locator('#file-next-reason').waitFor({ state: 'visible' });
   assert.match(await duelPage.locator('#file-next-reason').textContent(), /경기 기록이 없습니다/);
@@ -131,6 +155,15 @@ try {
   assert.equal(await duelPage.locator('#file-next-reason').isVisible(), false);
   for (const width of [1440, 768, 390, 320]) {
     await duelPage.setViewportSize({ width, height: 1000 });
+    const duelSelectors = [...commonSelectors, '#history-select', '#file-next'];
+    await duelPage.selectOption('#history-select', '');
+    const beforeSelection = await selectorPositions(duelSelectors);
+    await duelPage.selectOption('#history-select', { index: 1 });
+    assert.deepEqual(
+      await selectorPositions(duelSelectors),
+      beforeSelection,
+      `Choosing a previous game keeps the duel controls in place at ${width}px`,
+    );
     assert.equal(
       await duelPage.evaluate(() => {
         const panel = document.querySelector('.canvas-wrap').getBoundingClientRect();

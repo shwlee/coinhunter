@@ -532,6 +532,9 @@ select {
 .arena[data-setup-layout] #board {
   padding-block-start: var(--setup-heading-height);
 }
+.arena[data-setup-layout] .arena-overlay {
+  justify-content: flex-start;
+}
 @media (max-width: 720px) {
   .arena[data-setup-layout] {
     --setup-heading-height: 36px;
@@ -656,11 +659,12 @@ select {
   }
 }
 .canvas-wrap {
+  --board-height: clamp(540px, 65vh, 590px);
   width: 100%;
   position: relative;
   background: #0c1420;
   padding: 16px 28px;
-  height: clamp(540px, 65vh, 590px);
+  height: var(--board-height);
   display: flex;
   justify-content: center;
   align-items: center;
@@ -1008,7 +1012,7 @@ footer > span:last-child {
     margin-top: 20px;
   }
   .canvas-wrap {
-    height: 540px;
+    --board-height: 540px;
     padding: 8px;
   }
   .arena-heading {
@@ -1438,11 +1442,31 @@ footer > span:last-child {
   padding-top: 12px;
   justify-content: flex-end;
 }
-.setup-wizard .file-next-reason {
-  margin: 10px 0 0;
-  color: #ffcf8a;
+.arena[data-setup-layout] .canvas-wrap:has(#setup-form:not([hidden]) #file-step:not([hidden])) {
+  min-height: var(--board-height);
+  height: auto;
+  padding: 0;
+  align-items: stretch;
+  > .arena-overlay {
+    position: relative;
+    width: 100%;
+  }
+}
+.file-next-feedback {
+  --feedback-gap: 10px;
+  --feedback-lines: 1;
+  display: flow-root;
   font-size: 12px;
   line-height: 1.35;
+}
+#opponent-history:not([hidden]) ~ .file-next-feedback {
+  min-height: calc(var(--feedback-gap) + var(--feedback-lines) * 1lh);
+}
+.setup-wizard #file-next-reason {
+  margin: var(--feedback-gap) 0 0;
+  color: #ffcf8a;
+  font-size: inherit;
+  line-height: inherit;
   text-align: left;
 }
 .setup-wizard #file-validation {
@@ -1647,7 +1671,9 @@ footer > span:last-child {
   .setup-wizard .field-label {
     margin: 5px 0 4px;
   }
-  .setup-wizard .file-next-reason,
+  .file-next-feedback {
+    --feedback-gap: 6px;
+  }
   .setup-wizard .selected-code-summary:has(#file-label:not([hidden])) {
     margin-top: 6px;
   }
@@ -1672,6 +1698,9 @@ footer > span:last-child {
   display: none;
 }
 @media (max-width: 720px) {
+  .file-next-feedback {
+    --feedback-lines: 2;
+  }
   .setup-wizard .position-actions {
     gap: 10px;
   }

@@ -259,13 +259,6 @@
                     <p id="file-help" class="help" hidden>
                       현재 사용할 수 있는 알고리즘 언어가 없습니다.
                     </p>
-                    <div id="opponent-history" hidden>
-                      <label class="field-label" for="history-select">대결할 이전 경기 기록</label>
-                      <select id="history-select">
-                        <option value="">경기 기록을 선택하세요</option>
-                      </select>
-                      <button id="history-refresh" type="button">기록 새로고침</button>
-                    </div>
                     <div id="algorithm-samples" class="sample-links">
                       <span>알고리즘 샘플 내려받기</span>
                       <a
@@ -286,13 +279,16 @@
                         >C#</a
                       >
                     </div>
-                    <p
-                      id="file-next-reason"
-                      class="file-next-reason"
-                      role="status"
-                      aria-live="polite"
-                      hidden
-                    ></p>
+                    <div id="opponent-history" hidden>
+                      <label class="field-label" for="history-select">대결할 이전 경기 기록</label>
+                      <select id="history-select">
+                        <option value="">경기 기록을 선택하세요</option>
+                      </select>
+                      <button id="history-refresh" type="button">기록 새로고침</button>
+                    </div>
+                    <div class="file-next-feedback">
+                      <p id="file-next-reason" role="status" aria-live="polite" hidden></p>
+                    </div>
                     <p id="file-validation" role="status" aria-live="polite" hidden></p>
                     <div class="position-actions">
                       <button
