@@ -78,8 +78,8 @@ public sealed class AccountService(IAccountStore store, ISourceStore sources)
     public async Task<JsonObject> Algorithm(string owner, string id, bool history = false) =>
         await store.FindAlgorithm(owner, id, history) ?? throw new ServiceFault(404, "알고리즘을 찾을 수 없습니다.");
 
-    public async Task<JsonObject> Save(string owner, string? id, string name, int revision, Guid sourceKey, string? sourceHash = null, string? language = null) =>
-        JsonData.Metadata(await store.SaveAlgorithm(new(owner, id, name, revision, sourceKey, sourceHash, language)));
+    public async Task<JsonObject> Save(string owner, string? id, string name, int revision, Guid sourceKey, string? sourceHash = null, string? language = null, JsonObject? validation = null) =>
+        JsonData.Metadata(await store.SaveAlgorithm(new(owner, id, name, revision, sourceKey, sourceHash, language, validation)));
 
     public Task SoftDeleteAlgorithm(string owner, string id, int revision) =>
         store.SoftDeleteAlgorithm(owner, id, revision);

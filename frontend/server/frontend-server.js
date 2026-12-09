@@ -109,10 +109,14 @@ export function createFrontendServer({ operationsUrl, publicUrl }) {
     // C# admission rechecks both immutable sources and prepares the game hosts.
     // Each internal phase is bounded separately; preserve those server-owned waits.
     const path = new URL(req.url, external).pathname;
+    const checksSource =
+      (req.method === 'POST' &&
+        ['/api/algorithms', '/api/algorithms/validate', '/api/game/validate'].includes(path)) ||
+      (req.method === 'PUT' && /^\/api\/algorithms\/[a-f0-9-]+$/i.test(path));
     const timeout =
       req.method === 'POST' && ['/api/matches', '/api/matches/prepare'].includes(path)
         ? 360000
-        : req.method === 'POST' && ['/api/algorithms/validate', '/api/game/validate'].includes(path)
+        : checksSource
           ? 150000
           : 60000;
     const upstream = upstreamTransport.request(

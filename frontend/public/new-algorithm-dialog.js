@@ -48,6 +48,7 @@ export function createNewAlgorithmDialog(dialog, onCreate) {
     event.preventDefault();
     if (submit.disabled) return;
     name.disabled = select.disabled = submit.disabled = cancel.disabled = true;
+    submit.textContent = '코드 검사 중…';
     errorMessage.hidden = true;
     try {
       const documentName = readAlgorithmName(name.value);
@@ -60,6 +61,7 @@ export function createNewAlgorithmDialog(dialog, onCreate) {
       errorMessage.hidden = false;
     } finally {
       name.disabled = select.disabled = submit.disabled = cancel.disabled = false;
+      submit.textContent = '만들기';
     }
   };
 

@@ -390,7 +390,7 @@ export class FileAccountRepository {
       throw error;
     }
   }
-  async save(ownerId, id, input, sourcePath = null) {
+  async save(ownerId, id, input, sourcePath = null, validation = null) {
     if (
       typeof input.name !== 'string' ||
       !input.name.trim() ||
@@ -402,6 +402,8 @@ export class FileAccountRepository {
     let previous;
     try {
       const result = await this.change(async (data) => {
+        if (!data.users.some((user) => user.id === ownerId && user.active))
+          throw fail(403, '이용이 중지된 계정입니다.');
         let item;
         if (id) {
           item = activeAlgorithm(data, ownerId, id);
@@ -427,6 +429,8 @@ export class FileAccountRepository {
           revision: item.revision + 1,
           updatedAt: new Date().toISOString(),
         });
+        if (validation) item.validation = validation;
+        else delete item.validation;
         const { sourceKey, ...metadata } = item;
         return { ...metadata, ...(sourcePath ? {} : { source: input.source }) };
       });

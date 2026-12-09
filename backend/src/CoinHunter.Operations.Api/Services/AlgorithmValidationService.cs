@@ -10,7 +10,7 @@ using Microsoft.Extensions.Configuration;
 
 namespace CoinHunter.Operations.Api.Services;
 
-// Bounded background validation never determines whether source persistence succeeds.
+// Background rechecks update validation of existing revisions without changing their source.
 // Game admission always revalidates its immutable exchange snapshot; no client receipt is trusted.
 public sealed class AlgorithmValidationService(AccountService accounts, StorageSettings settings, GameContent content, ExecutionClient execution, IConfiguration? configuration = null) : BackgroundService
 {
@@ -212,7 +212,7 @@ public sealed class AlgorithmValidationService(AccountService accounts, StorageS
         foreach (var path in Directory.EnumerateFiles(LeaseDirectory, "*.json"))
             if (Guid.TryParseExact(Path.GetFileNameWithoutExtension(path), "D", out var key)) ReleaseSnapshot(key);
     }
-    private JsonObject ResultState(JsonObject result, string hash, string language = "javascript", Guid owner = default)
+    internal JsonObject ResultState(JsonObject result, string hash, string language, Guid owner)
     {
         if (language == "csharp") return CSharpResultState(result, hash, owner);
         var validVersion = result.Text("profileVersion") == "javascript-preflight-v2" && result.Text("fixtureVersion") == "2.0.0";

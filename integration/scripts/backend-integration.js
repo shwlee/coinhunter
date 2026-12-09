@@ -333,6 +333,7 @@ export async function verifySplitBackend({ postgres = '' } = {}) {
           201,
         );
         assert.equal(algorithm.revision, 1);
+        assert.equal(algorithm.validation.state, 'passed');
         const source = await admin(`/api/algorithms/${algorithm.id}/source`);
         assert.equal(source.text, example);
         assert.equal(
@@ -350,6 +351,23 @@ export async function verifySplitBackend({ postgres = '' } = {}) {
           }),
           404,
         );
+        const invalidCreate = expect(
+          await admin('/api/algorithms', json({ name: 'invalid', source: 'module.exports = ;' })),
+          400,
+        );
+        assert.equal(invalidCreate.code, 'algorithm_validation_failed');
+        assert.equal(invalidCreate.diagnostic.stage, 'syntax');
+        const invalidEdit = expect(
+          await admin(url, {
+            method: 'PUT',
+            headers: { 'content-type': 'text/plain' },
+            body: 'module.exports = ;',
+          }),
+          400,
+        );
+        assert.equal(invalidEdit.code, 'algorithm_validation_failed');
+        assert.deepEqual(expect(await admin('/api/algorithms'), 200).algorithms, [algorithm]);
+        assert.equal((await admin(`/api/algorithms/${algorithm.id}/source`)).text, example);
         const edits = [example + '\n// revision 2a', example + '\n// revision 2b'];
         const results = await Promise.all(
           edits.map((body) =>
@@ -864,6 +882,8 @@ export async function verifySplitBackend({ postgres = '' } = {}) {
       const userId = expect(login, 200).user.id;
       const cookie = login.headers['set-cookie'].map((value) => value.split(';')[0]).join('; ');
       const previousFiles = (await readdir(sourceDirectory)).sort();
+      const exchange = join(app.directory, 'exchange');
+      const previousUploads = await readdir(exchange);
       const upload = http.request({
         hostname: '127.0.0.1',
         port: app.publicPort,
@@ -885,12 +905,12 @@ export async function verifySplitBackend({ postgres = '' } = {}) {
         const deadline = Date.now() + 7000;
         let staged = false;
         while (Date.now() < deadline && !staged) {
-          staged = (await readdir(sourceDirectory)).some(
-            (file) => file.endsWith('.tmp') && !previousFiles.includes(file),
+          staged = (await readdir(exchange)).some(
+            (file) => file.endsWith('.tmp') && !previousUploads.includes(file),
           );
           if (!staged) await wait(25);
         }
-        assert.ok(staged, 'The upload did not reach the Operations source store');
+        assert.ok(staged, 'The upload did not reach the temporary exchange directory');
         expect(
           await admin('/api/admin/users/' + userId, {
             ...json({ active: false, role: 'user' }),
@@ -902,6 +922,7 @@ export async function verifySplitBackend({ postgres = '' } = {}) {
         assert.equal(await result, 403);
         expect(await other('/api/algorithms'), 401);
         assert.deepEqual((await readdir(sourceDirectory)).sort(), previousFiles);
+        assert.ok((await readdir(exchange)).every((file) => previousUploads.includes(file)));
       } finally {
         upload.destroy();
       }
@@ -959,6 +980,44 @@ export async function verifySplitBackend({ postgres = '' } = {}) {
       );
       expect(await participant(`/api/matches/${replay.id}`, { method: 'DELETE' }), 200);
     });
+    if (
+      expect(await guest('/api/languages'), 200).languages.some(
+        (entry) => entry.id === 'csharp' && entry.enabled,
+      )
+    ) {
+      await check(
+        'C# save requires a passing check and retains the original on compile failure',
+        async () => {
+          const client = app.client();
+          expect(await client('/api/auth/mock', json({ email: 'admin@company.test' })), 200);
+          const source = await readFile(
+            join(root, 'backend/samples/csharp/nearest-coin.cs'),
+            'utf8',
+          );
+          const saved = expect(
+            await client('/api/algorithms', json({ name: 'C# save', language: 'csharp', source })),
+            201,
+          );
+          assert.ok(['passed', 'warning'].includes(saved.validation.state));
+          const path = `/api/algorithms/${saved.id}`;
+          const invalid = expect(
+            await client(path, {
+              ...json({
+                name: 'invalid C# save',
+                source: 'public class Player {',
+                revision: saved.revision,
+              }),
+              method: 'PUT',
+            }),
+            400,
+          );
+          assert.equal(invalid.code, 'algorithm_validation_failed');
+          assert.equal(invalid.diagnostic.stage, 'compile');
+          assert.deepEqual(expect(await client(path + '?metadata=1'), 200), saved);
+          assert.equal((await client(path + '/source')).text, source);
+        },
+      );
+    }
     console.log(`Split backend: ${checks} integration groups passed.`);
   } catch (error) {
     console.error('Integration fixtures retained at ' + app.directory);

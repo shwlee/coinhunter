@@ -6,7 +6,7 @@ using Microsoft.AspNetCore.WebUtilities;
 
 namespace CoinHunter.Infrastructure.Storage;
 
-public sealed record AlgorithmWrite(string Owner, string? Id, string Name, int ExpectedRevision, Guid SourceKey, string? SourceHash, string? Language);
+public sealed record AlgorithmWrite(string Owner, string? Id, string Name, int ExpectedRevision, Guid SourceKey, string? SourceHash, string? Language, JsonObject? Validation = null);
 public sealed record AlgorithmValidationWrite(string Owner, string Id, int Revision, Guid SourceKey, JsonObject Validation,
     string? Language, string? SourceHash, Guid? Attempt, bool Begin);
 public sealed record MatchCompletion(string Id, string ResultHash, JsonObject? Snapshot, JsonNode? Recording, JsonObject? History);
@@ -177,8 +177,8 @@ internal static class OperationsRecords
         item["sourceKey"] = write.SourceKey.ToString();
         item["sourceHash"] = write.SourceHash;
         item["updatedAt"] = now;
-        item["validation"] = new JsonObject { ["state"] = "unverified", ["message"] = "저장됨 · 코드 검사가 필요합니다." };
-        if (language == "csharp") item["validation"]!["executionAllowed"] = false;
+        item["validation"] = write.Validation?.CloneObject() ?? new JsonObject { ["state"] = "unverified", ["message"] = "저장됨 · 코드 검사가 필요합니다." };
+        if (write.Validation is null && language == "csharp") item["validation"]!["executionAllowed"] = false;
         item.Remove("validationAttempt");
         return item;
     }

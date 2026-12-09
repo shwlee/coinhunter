@@ -35,6 +35,32 @@ export function createAuthoring({
     allowIdentitySignup: async () => !!google,
   });
   const { current, requireUser } = authentication;
+  const saveQueues = new Map();
+  async function checkAndSave(owner, id, input, sourcePath, signal) {
+    const queue = saveQueues.get(owner) || { count: 0, tail: Promise.resolve() };
+    if (queue.count >= 4) throw fail(429, '코드 저장이 대기 중입니다. 잠시 후 다시 시도하세요.');
+    const previous = queue.tail;
+    let release;
+    queue.tail = new Promise((resolve) => (release = resolve));
+    queue.count++;
+    saveQueues.set(owner, queue);
+    try {
+      await previous;
+      const checked = await validateAlgorithm(input.source, owner, sourcePath, signal);
+      if (!checked.ok)
+        return { status: 400, body: { ...checked, code: 'algorithm_validation_failed' } };
+      if (signal.aborted) return null;
+      const body = await accounts.save(owner, id, input, sourcePath, {
+        state: 'passed',
+        message: '저장됨 · 코드 검사 통과',
+        checkedAt: new Date().toISOString(),
+      });
+      return { status: id ? 200 : 201, body };
+    } finally {
+      release();
+      if (--queue.count === 0) saveQueues.delete(owner);
+    }
+  }
   return {
     accounts,
     current,
@@ -121,32 +147,9 @@ export function createAuthoring({
           }
           return true;
         }
-        if (path === '/api/algorithms') {
-          if (request.method === 'GET') {
-            json(response, 200, { algorithms: await accounts.list(user.id) });
-            return true;
-          }
-          if (request.method === 'POST') {
-            const raw = request.headers['content-type']?.split(';')[0] === 'text/plain';
-            const sourcePath = raw ? await readSourceFile(request) : null;
-            try {
-              json(
-                response,
-                201,
-                await accounts.save(
-                  user.id,
-                  null,
-                  sourcePath
-                    ? { name: url.searchParams.get('name') }
-                    : await readJson(request, 2 * 1024 * 1024),
-                  sourcePath,
-                ),
-              );
-            } finally {
-              if (sourcePath) await unlink(sourcePath).catch(() => {});
-            }
-            return true;
-          }
+        if (path === '/api/algorithms' && request.method === 'GET') {
+          json(response, 200, { algorithms: await accounts.list(user.id) });
+          return true;
         }
         const sourceId = path.match(/^\/api\/algorithms\/([a-f0-9-]+)\/source$/)?.[1];
         if (sourceId && request.method === 'GET') {
@@ -193,26 +196,36 @@ export function createAuthoring({
           }
           return true;
         }
-        if (id && request.method === 'PUT') {
+        if (
+          (id && request.method === 'PUT') ||
+          (path === '/api/algorithms' && request.method === 'POST')
+        ) {
+          if (id) await accounts.metadata(user.id, id);
           const raw = request.headers['content-type']?.split(';')[0] === 'text/plain';
           const sourcePath = raw ? await readSourceFile(request) : null;
+          const cancellation = new AbortController();
+          const cancel = () => cancellation.abort();
+          response.once('close', cancel);
+          if (response.destroyed) cancel();
           try {
-            json(
-              response,
-              200,
-              await accounts.save(
-                user.id,
-                id,
-                sourcePath
-                  ? {
-                      name: url.searchParams.get('name'),
-                      revision: Number(url.searchParams.get('revision')),
-                    }
-                  : await readJson(request, 2 * 1024 * 1024),
-                sourcePath,
-              ),
-            );
+            const input = sourcePath
+              ? {
+                  name: url.searchParams.get('name'),
+                  revision: Number(url.searchParams.get('revision')),
+                }
+              : await readJson(request, 2 * 1024 * 1024);
+            if (
+              typeof input.name !== 'string' ||
+              !input.name.trim() ||
+              input.name.trim().length > 80
+            )
+              throw fail(400, '이름은 1~80자로 입력하세요.');
+            if (!sourcePath && typeof input.source !== 'string')
+              throw fail(400, '알고리즘 코드가 필요합니다.');
+            const saved = await checkAndSave(user.id, id, input, sourcePath, cancellation.signal);
+            if (saved && !response.destroyed) json(response, saved.status, saved.body);
           } finally {
+            response.removeListener('close', cancel);
             if (sourcePath) await unlink(sourcePath).catch(() => {});
           }
           return true;

@@ -30,37 +30,48 @@ public sealed class AlgorithmsController(SessionService sessions, AccountService
     [HttpPut("/api/algorithms/{id:guid}")]
     public async Task<IActionResult> Save(Guid? id = null)
     {
-        var user = await sessions.Require(HttpContext); string name; int revision; SourceReference source;
-        var original = id.HasValue ? await accounts.Algorithm(user.Text("id"), id.Value.ToString()) : null;
-        string language;
-        if (RequestInput.IsSource(Request))
-        {
-            language = Request.Query["language"].Count == 0 ? original?.Text("language", "javascript") ?? "javascript" : Request.Query["language"].ToString();
-            languages.Require(language, true);
-            if (original is not null && original.Text("language", "javascript") != language) throw new ServiceFault(409, "언어를 변경한 코드는 새 알고리즘으로 저장하세요.");
-            name = Request.Query["name"].ToString(); revision = int.TryParse(Request.Query["revision"], out var version) ? version : 0;
-            source = await input.Upload(Request, accounts.Sources, language);
-        }
-        else
-        {
-            var json = await RequestInput.Json(Request, 2 * 1024 * 1024); name = json.Text("name"); revision = json.Int("revision");
-            language = json.Text("language", original?.Text("language", "javascript") ?? "javascript");
-            languages.Require(language, true);
-            if (original is not null && original.Text("language", "javascript") != language) throw new ServiceFault(409, "언어를 변경한 코드는 새 알고리즘으로 저장하세요.");
-            source = await RequestInput.Inline(json, accounts.Sources, language);
-        }
-        JsonObject result;
+        var user = await sessions.Require(HttpContext);
+        var owner = user.Text("id");
+        var original = id.HasValue ? await accounts.Algorithm(owner, id.Value.ToString()) : null;
+        var json = RequestInput.IsSource(Request) ? null : await RequestInput.Json(Request, 2 * 1024 * 1024);
+        var originalLanguage = original?.Text("language", "javascript") ?? "javascript";
+        var language = json?.Text("language", originalLanguage) ??
+            (Request.Query["language"].Count == 0 ? originalLanguage : Request.Query["language"].ToString());
+        languages.Require(language, true);
+        if (original is not null && originalLanguage != language)
+            throw new ServiceFault(409, "언어를 변경한 코드는 새 알고리즘으로 저장하세요.");
+        var name = json?.Text("name") ?? Request.Query["name"].ToString();
+        if (string.IsNullOrWhiteSpace(name) || name.Trim().Length > 80)
+            throw new ServiceFault(400, "이름은 1~80자로 입력하세요.");
+        var revision = json?.Int("revision") ?? (int.TryParse(Request.Query["revision"], out var version) ? version : 0);
+        var token = HttpContext.RequestAborted;
+        var exchange = new FileSourceStore(storage.ExchangeRoot);
+        var staged = json is null ? await input.Upload(Request, exchange) : await RequestInput.Inline(json, exchange);
         try
         {
-            result = await accounts.Save(user.Text("id"), id?.ToString(), name, revision, source.SourceKey, source.Sha256, language);
+            var scope = new ExecutionScope { Kind = "user", SubjectId = Guid.Parse(owner) };
+            var check = await validation.Check(scope, staged, token, language, updateStored: false);
+            var state = validation.ResultState(check, staged.Sha256, language, scope.SubjectId);
+            if (state.Text("state") is not ("passed" or "warning"))
+                return StatusCode(state.Text("state") == "failed" ? 400 : 503,
+                    new { error = state.Text("message"), code = "algorithm_validation_failed", diagnostic = state["diagnostic"] });
+
+            await using var bytes = exchange.Open(staged.SourceKey);
+            var source = await accounts.Sources.Put(bytes, token, language);
+            try
+            {
+                token.ThrowIfCancellationRequested();
+                if (source.Sha256 != staged.Sha256) throw new IOException("Validated source changed before saving.");
+                var result = await accounts.Save(owner, id?.ToString(), name, revision, source.SourceKey, source.Sha256, language, state);
+                return StatusCode(id.HasValue ? 200 : 201, result);
+            }
+            catch (Exception error) when (error is not ServiceFault { Code: ServiceFault.StorageCommitUncertain })
+            {
+                await accounts.Sources.Delete(source.SourceKey, language);
+                throw;
+            }
         }
-        catch (Exception error) when (error is not ServiceFault { Code: ServiceFault.StorageCommitUncertain })
-        {
-            await accounts.Sources.Delete(source.SourceKey, language);
-            throw;
-        }
-        await validation.Queue(user.Text("id"), result, source.SourceKey);
-        return StatusCode(id.HasValue ? 200 : 201, result);
+        finally { await exchange.Delete(staged.SourceKey); }
     }
     [HttpDelete("/api/algorithms/{id:guid}")]
     public async Task<IActionResult> Delete(Guid id)

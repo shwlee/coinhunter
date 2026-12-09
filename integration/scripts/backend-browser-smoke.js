@@ -147,28 +147,35 @@ try {
     .locator('#validation-status')
     .filter({ hasText: /저장됨.*검사 통과/ })
     .waitFor({ timeout: 40000 });
+  const algorithmUrl = `${base}/api/algorithms/${workbenchAlgorithmId}`;
+  const beforeInvalidSave = await (await page.request.get(algorithmUrl)).json();
   await page.locator('.cm-content').fill('module.exports = ;');
   await page.click('#save');
   await page.click('#confirm-save');
-  await page.locator('#save-dialog').waitFor({ state: 'hidden' });
-  await page.locator('#validation-status[data-state="error"]').waitFor({ timeout: 40000 });
   await page
-    .locator('#save-state')
-    .filter({ hasText: /^저장됨$/ })
+    .locator('#save-dialog #save-error')
+    .filter({ hasText: /코드를 저장하지 못했습니다/ })
     .waitFor();
+  assert.deepEqual(await (await page.request.get(algorithmUrl)).json(), beforeInvalidSave);
+  await page.click('#cancel-save');
+  await page.locator('#validation-status[data-state="error"]').waitFor();
+  assert.match(await page.locator('#validation-report').inputValue(), /검사 단계/);
   assert.equal(
     await page.evaluate(() => {
       const event = new Event('beforeunload', { cancelable: true });
       window.dispatchEvent(event);
       return event.defaultPrevented;
     }),
-    false,
+    true,
   );
   assert.equal(await page.locator('.cm-content').innerText(), 'module.exports = ;');
   await page.locator('.cm-content').fill(example);
   await page.click('#save');
   await page.click('#confirm-save');
   await page.locator('#save-dialog').waitFor({ state: 'hidden' });
+  const repaired = await (await page.request.get(algorithmUrl)).json();
+  assert.equal(repaired.revision, beforeInvalidSave.revision + 1);
+  assert.equal(repaired.validation.state, 'passed');
   await page
     .locator('#validation-status')
     .filter({ hasText: /저장됨.*검사 통과/ })

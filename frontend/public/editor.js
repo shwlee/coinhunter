@@ -657,6 +657,9 @@ async function save(copy, name) {
   if (unavailable) throw new Error(unavailable);
   saving = true;
   $('confirm-save').disabled = $('cancel-save').disabled = true;
+  $('save-error').hidden = true;
+  $('save-feedback').textContent = '저장하기 전에 코드를 검사하고 있습니다…';
+  $('save-feedback').hidden = false;
   try {
     const item = await writeAlgorithm({
       id: copy ? null : documentId,
@@ -674,11 +677,12 @@ async function save(copy, name) {
     saved = { name: item.name, language, source };
     refreshState();
     followSavedValidation(item, source);
-    await refreshLibraryAfterSave('저장했습니다. 코드 검사 결과는 별도로 표시됩니다.');
+    await refreshLibraryAfterSave('코드 검사 후 저장했습니다.');
     return true;
   } finally {
     saving = false;
     $('confirm-save').disabled = $('cancel-save').disabled = false;
+    $('save-feedback').hidden = true;
   }
 }
 async function followSavedValidation(item, source) {
@@ -762,7 +766,16 @@ $('save-form').onsubmit = async (event) => {
       $('save-dialog').close();
     }
   } catch (error) {
-    $('save-error').textContent = error.message;
+    if (error.code === 'algorithm_validation_failed') {
+      savedValidationRequestId++;
+      validationStatus('error', `저장 실패 · ${error.message}`);
+      validationDetails(error);
+      const position = diagnosticPosition(error.diagnostic, $('code').value);
+      if (position) editor.showError(position.offset);
+      $('save-error').textContent = position
+        ? `코드를 저장하지 못했습니다. ${position.line}줄 ${position.column}열 · ${error.message}`
+        : `코드를 저장하지 못했습니다. ${error.message}`;
+    } else $('save-error').textContent = error.message;
     $('save-error').hidden = false;
   }
 };
