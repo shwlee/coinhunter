@@ -6,8 +6,23 @@ import { renderResultAnalysis } from './result-analysis.js';
 import { CHARACTERS } from './shared/characters.js';
 
 const $ = (id) => document.getElementById(id);
+const listPageSize = 10;
+const codeFilters = new Map(
+  [...$('sidebar-codes').querySelectorAll('[data-language]')].map((anchor) => [
+    anchor.dataset.language,
+    anchor,
+  ]),
+);
 const stores = {
-  codes: { path: '/api/algorithms', key: 'algorithms', items: [], pending: true, request: 0 },
+  codes: {
+    path: '/api/algorithms',
+    key: 'algorithms',
+    items: [],
+    pending: true,
+    request: 0,
+    sort: { key: 'updatedAt', direction: 'descending' },
+    paging: { filter: '', page: 1 },
+  },
   history: {
     path: '/api/history',
     key: 'history',
@@ -15,6 +30,8 @@ const stores = {
     pending: true,
     request: 0,
     cursor: true,
+    sort: { key: 'playedAt', direction: 'descending' },
+    paging: { filter: '', page: 1 },
   },
 };
 const deleteDialog = $('delete-code-dialog');
@@ -25,6 +42,7 @@ const thumbnails = new Map();
 const shortDate = new Intl.DateTimeFormat('ko-KR', { month: '2-digit', day: '2-digit' });
 const fullDate = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium', timeStyle: 'short' });
 const number = new Intl.NumberFormat('ko-KR');
+const collator = new Intl.Collator('ko-KR', { numeric: true, sensitivity: 'base' });
 const guidPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 let user;
 let detailRequest;
@@ -70,11 +88,17 @@ function date(value, formatter = shortDate) {
 function codeHref(item) {
   return '/editor?algorithmId=' + encodeURIComponent(item.id);
 }
-function matchHref(item) {
-  return '#history/' + encodeURIComponent(item.id);
+function historyMapHref(mapKey) {
+  return '#history/map/' + mapKey;
+}
+function matchHref(item, mapKey = '') {
+  return (mapKey ? historyMapHref(mapKey) : '#history') + '/' + encodeURIComponent(item.id);
 }
 function mapName(item) {
   return item.mapName || '경기 기록';
+}
+function historyMapKey(item) {
+  return item.mapId ? encodeURIComponent(item.mapId) : 'name:' + encodeURIComponent(mapName(item));
 }
 function score(item) {
   return number.format(item.score ?? 0) + '점';
@@ -86,20 +110,24 @@ function language(item) {
   return algorithmLanguage(item.language || 'javascript').name;
 }
 
+const validationLabels = {
+  passed: '검사 통과',
+  warning: '검사 경고',
+  failed: '검사 실패',
+  pending: '검사 중',
+  stale: '재검사 필요',
+};
+function validationLabel(item) {
+  const state = item.validation?.state;
+  return Object.hasOwn(validationLabels, state) ? validationLabels[state] : '검사 필요';
+}
 function statusChip(item) {
   const state = item.validation?.state;
-  const labels = {
-    passed: '검사 통과',
-    warning: '검사 경고',
-    failed: '검사 실패',
-    pending: '검사 중',
-    stale: '재검사 필요',
-  };
   const className =
     state === 'passed' ? ' passed' : ['warning', 'failed'].includes(state) ? ' attention' : '';
   const chip = element('span', 'status-chip' + className);
   if (state === 'passed') chip.append(icon('check'));
-  chip.append(Object.hasOwn(labels, state) ? labels[state] : '검사 필요');
+  chip.append(validationLabel(item));
   return chip;
 }
 
@@ -142,7 +170,7 @@ function description(title, meta) {
   return content;
 }
 
-function notice(kind) {
+function notice(kind, filter = '') {
   const store = stores[kind];
   const isCodes = kind === 'codes';
   if (store.pending) return element('p', 'empty', '불러오는 중…');
@@ -153,20 +181,35 @@ function notice(kind) {
     retry.onclick = () => void refresh(kind);
     wrapper.append(element('div', '', store.error), retry);
   } else {
-    wrapper.append(
-      element('div', '', isCodes ? '저장된 알고리즘이 없습니다.' : '완료한 경기 기록이 없습니다.'),
-      isCodes ? newAlgorithmButton('button') : link('/game', '첫 경기 시작', 'button'),
-    );
+    const message = isCodes
+      ? filter
+        ? `저장된 ${algorithmLanguage(filter).name} 코드가 없습니다.`
+        : '저장된 알고리즘이 없습니다.'
+      : filter
+        ? '선택한 맵의 경기 기록이 없습니다.'
+        : '완료한 경기 기록이 없습니다.';
+    wrapper.append(element('div', '', message));
+    if (isCodes) wrapper.append(newAlgorithmButton('button'));
+    else if (!filter) wrapper.append(link('/game', '첫 경기 시작', 'button'));
   }
   return wrapper;
 }
 
-function renderSidebar(kind, selectedId) {
-  const list = $('sidebar-' + kind);
-  const store = stores[kind];
-  const isCodes = kind === 'codes';
+function historyMaps() {
+  const groups = new Map();
+  for (const item of stores.history.items) {
+    const key = historyMapKey(item);
+    // History arrives newest first, so a renamed map uses the latest played name.
+    if (!groups.has(key)) groups.set(key, mapName(item));
+  }
+  return groups;
+}
+
+function renderHistorySidebar(groups, selectedMap) {
+  const list = $('sidebar-history');
+  const store = stores.history;
   list.replaceChildren();
-  if (store.items.length === 0) {
+  if (groups.size === 0) {
     list.append(
       element(
         'li',
@@ -176,16 +219,14 @@ function renderSidebar(kind, selectedId) {
     );
     return;
   }
-  const children = store.items.map((item) => {
+  for (const [key, label] of [...groups].sort((a, b) => collator.compare(a[1], b[1]))) {
     const li = element('li');
-    const anchor = link(isCodes ? codeHref(item) : matchHref(item), '');
-    anchor.append(element('span', '', isCodes ? item.name : mapName(item) + ' · ' + score(item)));
-    if (!isCodes) anchor.append(element('small', '', date(item.playedAt)));
-    if (item.id === selectedId) anchor.setAttribute('aria-current', 'true');
+    const anchor = link(historyMapHref(key), '');
+    anchor.append(element('span', '', label));
+    updateCurrent(anchor, key === selectedMap);
     li.append(anchor);
-    return li;
-  });
-  list.append(...children);
+    list.append(li);
+  }
 }
 
 function renderPreview(kind) {
@@ -221,7 +262,120 @@ function renderPreview(kind) {
   host.replaceChildren(list);
 }
 
-function renderTable(kind) {
+function dateValue(value) {
+  const timestamp = Date.parse(value);
+  return Number.isFinite(timestamp) ? timestamp : null;
+}
+
+const tableColumns = {
+  codes: [
+    { key: 'name', label: '이름', value: (item) => item.name },
+    { key: 'language', label: '언어', value: language },
+    { key: 'revision', label: '버전', value: (item) => item.revision },
+    { key: 'validation', label: '검사 상태', value: validationLabel },
+    { key: 'updatedAt', label: '최근 수정', value: (item) => dateValue(item.updatedAt) },
+  ],
+  history: [
+    { key: 'map', label: '맵', value: mapName },
+    { key: 'mode', label: '경기 방식', value: mode },
+    { key: 'playedAt', label: '일시', value: (item) => dateValue(item.playedAt) },
+    { key: 'score', label: '점수', value: (item) => item.score ?? 0 },
+  ],
+};
+
+function tablePagination(label, itemCount, paging, showRows) {
+  const pageCount = Math.ceil(itemCount / listPageSize);
+  const nav = element('nav', 'list-pagination');
+  nav.setAttribute('aria-label', label);
+  nav.hidden = pageCount <= 1;
+  const previous = element('button', 'button', '이전');
+  const next = element('button', 'button', '다음');
+  previous.type = next.type = 'button';
+  previous.setAttribute('aria-label', '이전 페이지');
+  next.setAttribute('aria-label', '다음 페이지');
+  const status = element('span', 'list-page-status');
+  status.setAttribute('role', 'status');
+  nav.append(previous, status, next);
+
+  function showPage() {
+    paging.page = Math.min(Math.max(1, paging.page), pageCount);
+    const start = (paging.page - 1) * listPageSize;
+    showRows(start, start + listPageSize);
+    status.textContent = `${number.format(paging.page)} / ${number.format(pageCount)} 페이지`;
+    previous.disabled = paging.page === 1;
+    next.disabled = paging.page === pageCount;
+  }
+
+  previous.onclick = () => {
+    paging.page--;
+    showPage();
+    if (previous.disabled) next.focus({ preventScroll: true });
+  };
+  next.onclick = () => {
+    paging.page++;
+    showPage();
+    if (next.disabled) previous.focus({ preventScroll: true });
+  };
+  return { nav, showPage };
+}
+
+function configureTable(table, columns, items, createRow, store, paginationLabel) {
+  const { sort, paging } = store;
+  const head = table.createTHead().insertRow();
+  const body = table.tBodies[0];
+  let ordered;
+  const pagination = tablePagination(paginationLabel, items.length, paging, (start, end) => {
+    body.replaceChildren(...ordered.slice(start, end).map(({ item }) => createRow(item)));
+  });
+  const headers = columns.map(({ key, label }) => {
+    const cell = element('th');
+    cell.scope = 'col';
+    const button = element('button', 'table-sort', label);
+    button.type = 'button';
+    const indicator = element('span', 'sort-indicator');
+    indicator.setAttribute('aria-hidden', 'true');
+    button.append(indicator);
+    cell.append(button);
+    head.append(cell);
+    button.onclick = () => {
+      sort.direction =
+        sort.key === key && sort.direction === 'ascending' ? 'descending' : 'ascending';
+      sort.key = key;
+      paging.page = 1;
+      applySort();
+    };
+    return { key, cell, indicator };
+  });
+  const actions = element('th');
+  actions.scope = 'col';
+  actions.setAttribute('aria-label', '동작');
+  head.append(actions);
+
+  function applySort() {
+    const { value } = columns.find((column) => column.key === sort.key);
+    const descending = sort.direction === 'descending';
+    for (const { key, cell, indicator } of headers) {
+      const current = key === sort.key;
+      if (current) cell.setAttribute('aria-sort', sort.direction);
+      else cell.removeAttribute('aria-sort');
+      indicator.textContent = current ? (descending ? '↓' : '↑') : '↕';
+    }
+    ordered = items.map((item) => ({ value: value(item), item }));
+    ordered.sort((a, b) => {
+      if (a.value == null || b.value == null)
+        return Number(a.value == null) - Number(b.value == null);
+      const comparison =
+        typeof a.value === 'number' ? a.value - b.value : collator.compare(a.value, b.value);
+      return descending ? -comparison : comparison;
+    });
+    pagination.showPage();
+  }
+
+  applySort();
+  return pagination.nav;
+}
+
+function renderTable(kind, filter = '') {
   const panel = element('section', 'panel');
   const isCodes = kind === 'codes';
   if (isCodes) {
@@ -229,28 +383,24 @@ function renderTable(kind) {
     tools.append(newAlgorithmButton('button primary'));
     panel.append(tools);
   }
-  const items = stores[kind].items;
+  const store = stores[kind];
+  if (store.paging.filter !== filter) store.paging = { filter, page: 1 };
+  const items = !filter
+    ? store.items
+    : isCodes
+      ? store.items.filter((item) => (item.language || 'javascript') === filter)
+      : store.items.filter((item) => historyMapKey(item) === filter);
   if (items.length === 0) {
-    panel.append(notice(kind));
+    panel.append(notice(kind, filter));
     return panel;
   }
   const scroller = element('div', 'table-scroll');
   const table = element('table', 'record-table');
   table.setAttribute('aria-label', isCodes ? '저장한 코드' : '완료한 경기');
-  const head = table.createTHead().insertRow();
-  const headings = isCodes
-    ? ['이름', '언어', '버전', '검사 상태', '최근 수정', '']
-    : ['맵', '경기 방식', '일시', '점수', ''];
-  for (const heading of headings) {
-    const th = element('th', '', heading);
-    th.scope = 'col';
-    if (!heading) th.setAttribute('aria-label', '동작');
-    head.append(th);
-  }
-  const body = table.createTBody();
-  for (const item of items) {
-    const row = body.insertRow();
-    const href = isCodes ? codeHref(item) : matchHref(item);
+  table.createTBody();
+  function createRow(item) {
+    const row = element('tr');
+    const href = isCodes ? codeHref(item) : matchHref(item, filter);
     const name = link(href, '', 'entry-link');
     name.append(
       isCodes ? icon('file', 'entry-icon') : thumbnail(item),
@@ -279,9 +429,18 @@ function renderTable(kind) {
       group.append(link(href, '편집', 'text-link', true), remove);
       actions.append(group);
     } else actions.append(link(href, '결과·로그 보기', 'text-link', true));
+    return row;
   }
+  const pagination = configureTable(
+    table,
+    tableColumns[kind],
+    items,
+    createRow,
+    store,
+    isCodes ? '내 코드 페이지' : '게임 기록 페이지',
+  );
   scroller.append(table);
-  panel.append(scroller);
+  panel.append(scroller, pagination);
   return panel;
 }
 
@@ -309,8 +468,10 @@ async function logPreview(path, signal) {
   }
 }
 
-function renderMatch(id) {
-  const entry = stores.history.items.find((item) => item.id === id);
+function renderMatch(id, mapFilter) {
+  const entry = stores.history.items.find(
+    (item) => item.id === id && (!mapFilter || historyMapKey(item) === mapFilter),
+  );
   if (!entry) {
     return stores.history.pending || stores.history.error
       ? notice('history')
@@ -323,7 +484,7 @@ function renderMatch(id) {
   if (entry.algorithmName) summary.append(entry.algorithmName);
   const actions = element('div', 'detail-actions');
   actions.append(
-    link('#history', '← 게임 기록', 'button'),
+    link(mapFilter ? historyMapHref(mapFilter) : '#history', '← 게임 기록', 'button'),
     link(
       '/game?opponentHistoryId=' + encodeURIComponent(entry.id),
       '이전 코드와 대결',
@@ -385,7 +546,9 @@ function renderEvents(event) {
 }
 
 function view() {
-  const [page, selection] = location.hash.slice(1).split('/');
+  const [page, selection, mapFilter, matchId] = location.hash.slice(1).split('/');
+  if (page === 'history' && selection === 'map' && mapFilter)
+    return { page, mapFilter, selection: matchId };
   return ['codes', 'history', 'events'].includes(page) ? { page, selection } : { page: 'home' };
 }
 
@@ -395,11 +558,15 @@ function updateCurrent(linkNode, selected) {
 }
 
 function render({ focus = false } = {}) {
-  const { page, selection } = view();
-  renderSidebar('codes');
-  renderSidebar('history', page === 'history' ? selection : null);
-  updateCurrent($('nav-codes'), page === 'codes');
-  updateCurrent($('nav-history'), page === 'history');
+  const { page, selection, mapFilter = '' } = view();
+  const codeFilter = page === 'codes' && codeFilters.has(selection) ? selection : '';
+  const mapGroups = historyMaps();
+  renderHistorySidebar(mapGroups, mapFilter);
+  $('nav-codes').toggleAttribute('data-active', page === 'codes');
+  for (const [languageId, anchor] of codeFilters)
+    updateCurrent(anchor, page === 'codes' && languageId === codeFilter);
+  $('nav-history').toggleAttribute('data-active', page === 'history');
+  updateCurrent($('nav-history'), page === 'history' && !mapFilter && !selection);
   $('overview').hidden = page !== 'home';
   $('workspace-page').hidden = page === 'home';
   const deleteStatus = $('code-delete-status');
@@ -411,13 +578,18 @@ function render({ focus = false } = {}) {
     document.title = '홈 · Coin Hunter';
     return;
   }
+  const mapLabel = mapGroups.get(mapFilter);
   const title =
     page === 'codes'
-      ? '내 코드'
+      ? codeFilter
+        ? `내 코드 · ${algorithmLanguage(codeFilter).name}`
+        : '내 코드'
       : page === 'history'
         ? selection
           ? '경기 결과'
-          : '게임 기록'
+          : mapLabel
+            ? `게임 기록 · ${mapLabel}`
+            : '게임 기록'
         : selection
           ? '알고리즘 대회'
           : '전체 이벤트';
@@ -428,8 +600,8 @@ function render({ focus = false } = {}) {
     page === 'events'
       ? renderEvents(selection)
       : selection && page === 'history'
-        ? renderMatch(selection)
-        : renderTable(page);
+        ? renderMatch(selection, mapFilter)
+        : renderTable(page, page === 'codes' ? codeFilter : mapFilter);
   $('workspace-body').replaceChildren(body);
   if (focus) $('workspace-title').focus();
 }

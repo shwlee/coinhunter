@@ -52,12 +52,16 @@
               type="button"
               aria-expanded="true"
               aria-controls="sidebar-codes"
-              aria-label="내 코드 하위 목록"
+              aria-label="내 코드 언어 목록"
             >
               <svg class="icon fold-icon" aria-hidden="true"><use href="#icon-chevron" /></svg>
             </button>
           </div>
-          <ul class="nav-children" id="sidebar-codes"></ul>
+          <ul class="nav-children" id="sidebar-codes">
+            <li><a href="#codes/javascript" data-language="javascript">js</a></li>
+            <li><a href="#codes/csharp" data-language="csharp">C#</a></li>
+            <li><a href="#codes" data-language="">전체</a></li>
+          </ul>
         </div>
         <div class="nav-group">
           <div class="nav-heading">
@@ -69,7 +73,7 @@
               type="button"
               aria-expanded="true"
               aria-controls="sidebar-history"
-              aria-label="게임 기록 하위 목록"
+              aria-label="게임 기록 맵 목록"
             >
               <svg class="icon fold-icon" aria-hidden="true"><use href="#icon-chevron" /></svg>
             </button>

@@ -619,8 +619,10 @@ try {
   await page.setViewportSize({ width: 1440, height: 980 });
   await page.goto(base + '/');
   await page.locator('#recent-codes').getByText('split backend browser').waitFor();
-  const matchLink = page.locator(`#sidebar-history a[href="#history/${id}"]`);
-  await matchLink.waitFor();
+  const mapHistory = `#history/map/${encodeURIComponent(custom.id)}`;
+  const mapMenu = page.locator('#sidebar-history');
+  await mapMenu.locator(`a[href="${mapHistory}"]`).waitFor();
+  assert.equal(await mapMenu.locator(`a[href="#history/${id}"]`).count(), 0);
   await page.screenshot({ path: 'artifacts/home-workspace-desktop.png', fullPage: true });
   await page.click('#nav-codes');
   await page
@@ -637,7 +639,64 @@ try {
   await page.click('#cancel-new');
   assert.equal(page.url(), base + '/#codes');
   await toggle.click();
-  await page.locator('#sidebar-codes').getByRole('link', { name: 'split backend browser' }).click();
+  const filters = page.locator('#sidebar-codes');
+  assert.deepEqual(await filters.getByRole('link').allTextContents(), ['js', 'C#', '전체']);
+  const workspace = page.locator('#workspace-body');
+  await filters.getByRole('link', { name: 'js' }).click();
+  await page.waitForURL('**/#codes/javascript');
+  await workspace.getByText('split backend browser', { exact: true }).waitFor();
+  await filters.getByRole('link', { name: 'C#' }).click();
+  await workspace.getByText('저장된 C# 코드가 없습니다.').waitFor();
+
+  const csharpName = 'C# 필터 확인용 코드';
+  const codeList = /\/api\/algorithms\?limit=/;
+  const addCSharpRow = async (route) => {
+    const response = await route.fetch();
+    const data = await response.json();
+    data.algorithms.push({
+      id: '11111111-1111-4111-8111-111111111111',
+      name: csharpName,
+      language: 'csharp',
+      revision: 10,
+    });
+    await route.fulfill({ response, json: data });
+  };
+  await page.route(codeList, addCSharpRow);
+  try {
+    await page.reload();
+    await workspace.getByText(csharpName, { exact: true }).waitFor();
+    assert.equal(await filters.locator('[aria-current="page"]').textContent(), 'C#');
+    assert.equal(await workspace.getByText('split backend browser', { exact: true }).count(), 0);
+    await filters.getByRole('link', { name: 'js' }).click();
+    await workspace.getByText('split backend browser', { exact: true }).waitFor();
+    assert.equal(await workspace.getByText(csharpName, { exact: true }).count(), 0);
+    await filters.getByRole('link', { name: '전체' }).click();
+    await workspace.getByText(csharpName, { exact: true }).waitFor();
+    assert.equal(await workspace.getByText('split backend browser', { exact: true }).count(), 1);
+    const revisions = async () =>
+      (await workspace.locator('tbody td:nth-child(3)').allTextContents()).map((value) =>
+        Number(value.slice(1)),
+      );
+    const revisionSort = workspace.getByRole('button', { name: '버전', exact: true });
+    await revisionSort.click();
+    const ascending = await revisions();
+    assert.deepEqual(
+      ascending,
+      [...ascending].sort((a, b) => a - b),
+    );
+    assert.equal(ascending.at(-1), 10);
+    await revisionSort.press('Enter');
+    assert.deepEqual(await revisions(), [...ascending].reverse());
+    assert.equal(await workspace.locator('th[aria-sort="descending"]').textContent(), '버전↓');
+    assert.equal(await revisionSort.evaluate((button) => document.activeElement === button), true);
+    await page.locator('.brand').click();
+    await page.getByRole('link', { name: '내 알고리즘 전체 보기' }).click();
+    await workspace.getByText(csharpName, { exact: true }).waitFor();
+    assert.equal(new URL(page.url()).hash, '#codes');
+  } finally {
+    await page.unroute(codeList, addCSharpRow);
+  }
+  await workspace.getByRole('link', { name: 'split backend browser' }).click();
   await page.locator('#document-title').filter({ hasText: 'split backend browser' }).waitFor();
   assert.equal(await page.locator('#algorithm-language').textContent(), 'JavaScript');
   assert.ok(
@@ -735,7 +794,7 @@ try {
     .filter({ hasText: /코드를 삭제했습니다/ })
     .waitFor();
   await deleteButton.waitFor({ state: 'detached' });
-  assert.equal(await page.locator(`#sidebar-codes a[href="${deletionLink}"]`).count(), 0);
+  assert.equal(await page.locator('#sidebar-codes li').count(), 3);
   assert.equal(await page.locator(`#recent-codes a[href="${deletionLink}"]`).count(), 0);
   assert.equal((await page.request.get(base + deletionPath)).status(), 404);
   const deletedEditor = await context.newPage();
@@ -748,12 +807,81 @@ try {
   await deletedEditor.close();
   await page.setViewportSize({ width: 1440, height: 980 });
 
-  await page.goto(base + '/#history');
-  await page
-    .locator('#workspace-title')
-    .filter({ hasText: /^게임 기록$/ })
-    .waitFor();
-  await page.locator(`#workspace-body a[href="#history/${id}"]`).last().click();
+  const historyList = /\/api\/history\?limit=/;
+  const earlier = {
+    id: '22222222-2222-4222-8222-222222222222',
+    mapId: custom.id,
+    mapName: '이름 변경 전 맵',
+    playedAt: '2000-01-01T00:00:00.000Z',
+    score: 10000,
+  };
+  const second = {
+    ...earlier,
+    id: '33333333-3333-4333-8333-333333333333',
+    playedAt: '2001-01-01T00:00:00.000Z',
+    score: 2,
+  };
+  const otherMap = {
+    ...earlier,
+    id: '44444444-4444-4444-8444-444444444444',
+    mapId: 'other-test-map',
+    mapName: '다른 테스트 맵',
+  };
+  const addHistoryRows = async (route) => {
+    const response = await route.fetch();
+    const data = await response.json();
+    if (data.history.some((item) => item.id === id)) data.history.push(second, earlier, otherMap);
+    await route.fulfill({ response, json: data });
+  };
+  await page.route(historyList, addHistoryRows);
+  try {
+    await page.goto(base + '/#history');
+    await page.reload();
+    await page
+      .locator('#workspace-title')
+      .filter({ hasText: /^게임 기록$/ })
+      .waitFor();
+    await workspace.getByText(otherMap.mapName, { exact: true }).waitFor();
+    assert.equal(await mapMenu.getByText(earlier.mapName).count(), 0);
+    const mapLink = mapMenu.locator(`a[href="${mapHistory}"]`);
+    assert.equal(await mapLink.count(), 1);
+    await mapLink.click();
+    await page
+      .locator('#workspace-title')
+      .filter({ hasText: `게임 기록 · ${custom.name}` })
+      .waitFor();
+    assert.equal(await mapLink.getAttribute('aria-current'), 'page');
+    assert.equal(await workspace.getByText(otherMap.mapName, { exact: true }).count(), 0);
+    assert.equal(await workspace.locator('tbody tr').count(), 3);
+    const scores = async () =>
+      (await workspace.locator('tbody .score').allTextContents()).map((value) =>
+        Number(value.replace(/[^0-9]/g, '')),
+      );
+    const scoreSort = workspace.getByRole('button', { name: '점수', exact: true });
+    await scoreSort.click();
+    const ascending = await scores();
+    assert.deepEqual(
+      ascending,
+      [...ascending].sort((a, b) => a - b),
+    );
+    assert.equal(ascending.at(-1), 10000);
+    await scoreSort.click();
+    assert.deepEqual(await scores(), [...ascending].reverse());
+    await workspace.getByRole('button', { name: '일시', exact: true }).click();
+    assert.equal(
+      await workspace.locator('tbody tr').first().locator('a').first().getAttribute('href'),
+      `${mapHistory}/${earlier.id}`,
+    );
+    const actualMatch = workspace.locator(`a[href="${mapHistory}/${id}"]`).last();
+    await actualMatch.click();
+    await page.locator('#workspace-title').filter({ hasText: '경기 결과' }).waitFor();
+    await page.getByRole('link', { name: '← 게임 기록' }).click();
+    assert.equal(new URL(page.url()).hash, mapHistory);
+    assert.equal(await workspace.locator('th[aria-sort="ascending"]').textContent(), '일시↑');
+    await actualMatch.click();
+  } finally {
+    await page.unroute(historyList, addHistoryRows);
+  }
   await page.locator('#workspace-title').filter({ hasText: '경기 결과' }).waitFor();
   await page.getByText('턴별 로그', { exact: true }).click();
   await page.locator('.detail-log').waitFor();
@@ -768,6 +896,95 @@ try {
   await page.locator('.event-banner').waitFor();
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await page.screenshot({ path: 'artifacts/home-workspace-mobile.png', fullPage: true });
+
+  const listsPage = await context.newPage();
+  await listsPage.setViewportSize({ width: 390, height: 844 });
+  const fixtures = Array.from({ length: 13 }, (_, index) => ({
+    id: `55555555-5555-4555-8555-${String(index + 1).padStart(12, '0')}`,
+    name: `코드 ${index + 1}`,
+    language: index < 11 ? 'javascript' : 'csharp',
+    revision: index + 1,
+    updatedAt: new Date(Date.UTC(2025, 0, index + 1)).toISOString(),
+  }));
+  let savedCodes = fixtures;
+  await listsPage.route(codeList, (route) => route.fulfill({ json: { algorithms: savedCodes } }));
+  await listsPage.route(historyList, (route) =>
+    route.fulfill({
+      json: {
+        history: fixtures
+          .slice()
+          .reverse()
+          .map((item) => ({
+            id: item.id,
+            mapId: item.revision <= 11 ? 'first-map' : 'second-map',
+            mapName: item.revision <= 11 ? '첫째 맵' : '둘째 맵',
+            score: item.revision,
+            playedAt: item.updatedAt,
+          })),
+      },
+    }),
+  );
+  await listsPage.goto(base + '/#codes');
+  const rows = listsPage.locator('#workspace-body tbody tr');
+  const pageStatus = listsPage.locator('.list-page-status');
+  const nextPage = listsPage.getByRole('button', { name: '다음 페이지' });
+  const previousPage = listsPage.getByRole('button', { name: '이전 페이지' });
+  await pageStatus.filter({ hasText: '1 / 2 페이지' }).waitFor();
+  assert.equal(await rows.count(), 10);
+  assert.equal(await previousPage.isDisabled(), true);
+  await nextPage.click();
+  assert.equal(await rows.count(), 3);
+  assert.equal(await nextPage.isDisabled(), true);
+  await listsPage.getByRole('button', { name: '버전', exact: true }).click();
+  assert.equal(await pageStatus.textContent(), '1 / 2 페이지');
+  assert.equal(await rows.first().locator('td').nth(2).textContent(), 'v1');
+  await nextPage.click();
+  assert.equal(await rows.first().locator('td').nth(2).textContent(), 'v11');
+  await listsPage.locator('[aria-controls="sidebar-codes"]').click();
+  await listsPage.locator('#sidebar-codes a[data-language="javascript"]').click();
+  await pageStatus.filter({ hasText: '1 / 2 페이지' }).waitFor();
+  assert.equal(await rows.count(), 10);
+  await nextPage.click();
+  assert.equal(await rows.count(), 1);
+  const lastJavaScript = fixtures[10];
+  await listsPage.route(`**/api/algorithms/${lastJavaScript.id}?revision=*`, (route) => {
+    assert.equal(route.request().method(), 'DELETE');
+    savedCodes = savedCodes.filter((item) => item.id !== lastJavaScript.id);
+    return route.fulfill({ json: { ok: true } });
+  });
+  await rows.first().locator('[data-delete-code]').click();
+  await listsPage.locator('#confirm-code-delete').click();
+  await listsPage
+    .locator('#code-delete-status')
+    .filter({ hasText: /삭제했습니다/ })
+    .waitFor();
+  assert.equal(await rows.count(), 10);
+  assert.equal(await pageStatus.isHidden(), true);
+  await listsPage.locator('#sidebar-codes a[data-language="csharp"]').click();
+  await rows.getByText('코드 12', { exact: true }).waitFor();
+  assert.equal(await rows.count(), 2);
+  assert.equal(await pageStatus.isHidden(), true);
+
+  await listsPage.locator('#nav-history').click();
+  await pageStatus.filter({ hasText: '1 / 2 페이지' }).waitFor();
+  assert.equal(await rows.count(), 10);
+  await listsPage.locator('[aria-controls="sidebar-history"]').click();
+  await listsPage.locator('#sidebar-history a[href="#history/map/first-map"]').click();
+  await listsPage
+    .locator('#workspace-title')
+    .filter({ hasText: /첫째 맵/ })
+    .waitFor();
+  await nextPage.click();
+  assert.equal(await rows.count(), 1);
+  assert.equal(await rows.first().locator('.score').textContent(), '1점');
+  await rows.first().getByRole('link', { name: '결과·로그 보기' }).click();
+  await listsPage.getByRole('link', { name: '← 게임 기록' }).click();
+  await pageStatus.filter({ hasText: '2 / 2 페이지' }).waitFor();
+  await previousPage.click();
+  assert.equal(await rows.count(), 10);
+  assert.ok(await listsPage.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await listsPage.close();
+
   assert.deepEqual(errors, []);
   assert.deepEqual(failedRequests, []);
   console.log(

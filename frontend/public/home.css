@@ -176,7 +176,7 @@ button:disabled {
   font-weight: 750;
   border-radius: 7px 0 0 7px;
 }
-.nav-heading > a[aria-current] {
+.nav-heading > a:is([aria-current], [data-active]) {
   background: #b6f36e16;
   color: var(--lime);
   box-shadow: inset 3px 0 var(--lime);
@@ -214,16 +214,21 @@ button:disabled {
 }
 .nav-children > li {
   position: relative;
-  border-left: 1px solid #496176;
   padding: 2px 0 2px 12px;
 }
 .nav-children > li::before {
   content: '';
   position: absolute;
-  top: 17px;
-  left: 0;
-  width: 9px;
-  border-top: 1px solid #496176;
+  top: 50%;
+  left: 4px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  transform: translateY(-50%);
+  background: var(--muted);
+}
+.nav-children > li:has(> [aria-current])::before {
+  background: var(--lime);
 }
 .nav-children a {
   display: block;
@@ -241,12 +246,6 @@ button:disabled {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.nav-children small {
-  display: block;
-  color: var(--muted);
-  margin-top: 4px;
-  font-size: 0.76rem;
 }
 .sidebar-note {
   color: var(--muted);
@@ -484,6 +483,22 @@ button:disabled {
 .table-scroll {
   overflow-x: auto;
 }
+.list-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  padding: 13px 12px;
+  border-top: 1px solid var(--line);
+}
+.list-pagination button:disabled {
+  cursor: default;
+}
+.list-page-status {
+  color: var(--muted);
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
 .record-table,
 .analysis-section table {
   width: 100%;
@@ -501,6 +516,24 @@ button:disabled {
 .record-table th {
   color: var(--muted);
   font-size: 0.84rem;
+}
+.table-sort {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35em;
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  white-space: nowrap;
+}
+.table-sort:hover,
+.record-table th[aria-sort] .table-sort {
+  color: var(--lime);
+}
+.sort-indicator {
+  width: 1em;
+  text-align: center;
 }
 .record-table td:first-child {
   width: 38%;
