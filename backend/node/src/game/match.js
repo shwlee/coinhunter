@@ -47,15 +47,35 @@ export class Match extends EventEmitter {
     return this.output.latest;
   }
   get preparedPlayers() {
-    return this.state.players.map(({ id, name, characterId, score, turn }) => ({
+    return this.state.players.map(({ id, name, role, startSlot, characterId, score, turn }) => ({
       id,
       name,
+      role,
+      startSlot,
       characterId,
       score,
       turn,
     }));
   }
   record(type, payload) {
+    if (this.options.mode === 'public-duel') {
+      // The requester's downloadable journal contains game events and their own diagnostics.
+      if (type === 'prepared') {
+        const { players, map, options } = payload;
+        return this.output.record(type, { players, map, options });
+      }
+      if (payload.player === 1) {
+        if (type === 'algorithm-result') {
+          const { player, turn, result } = payload;
+          return this.output.record(type, {
+            player,
+            turn,
+            result: { direction: result.direction, status: result.status },
+          });
+        }
+        if (!['turn-requested', 'action-started', 'action-completed'].includes(type)) return true;
+      }
+    }
     return this.output.record(type, payload);
   }
 
@@ -117,7 +137,10 @@ export class Match extends EventEmitter {
           this.record('runner-lifecycle', { player: index, ...transition });
           if (this.state) {
             this.state.players[index].executionState = transition.state;
-            this.state.players[index].executionReason = transition.reason ?? null;
+            this.state.players[index].executionReason =
+              index === 1 && this.options.mode === 'public-duel'
+                ? null
+                : (transition.reason ?? null);
           }
           if (transition.state === 'failed') this.stopDetached('runner-cleanup-unconfirmed');
           else if (this.state) this.publish();
@@ -386,7 +409,7 @@ export class Match extends EventEmitter {
       elapsedMs: result.timings.executionMs,
     };
     this.state.recordAlgorithmResult(id, actionResult);
-    this.output.appendDebug(id, turn, result);
+    if (id !== 1 || this.options.mode !== 'public-duel') this.output.appendDebug(id, turn, result);
     this.state.beginAction(id, actionResult, this.clock.now());
     this.record('action-started', { player: id, turn, action: player.action });
     if (!this.stopping) this.publish();

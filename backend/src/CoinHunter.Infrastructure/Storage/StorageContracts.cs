@@ -29,6 +29,46 @@ public interface IAccountStore
             .Where(item => item.Text("ownerId") == owner && OperationsRecords.IsActiveAlgorithm(item)), page), "algorithms");
     Task<HistoryList> ListHistory(string owner, HistoryPage? page = null) => Read(data =>
         OperationsRecords.HistoryPage(OperationsRecords.Rows(data, "history").Where(item => item.Text("ownerId") == owner), page), "history");
+    Task<JsonObject[]> ListOpponents(string owner) => Read(data =>
+    {
+        var authors = OperationsRecords.Rows(data, "users")
+            .Where(user => user.Bool("active") && user.Text("id") != owner)
+            .ToDictionary(user => user.Text("id"), user => user.Text("nickname", "플레이어"));
+        var opponents = new List<JsonObject>();
+        foreach (var algorithm in OperationsRecords.Rows(data, "algorithms"))
+        {
+            if (!authors.TryGetValue(algorithm.Text("ownerId"), out var nickname) ||
+                AlgorithmPublication.From(algorithm) is not { } publication) continue;
+            var item = publication.Metadata();
+            item["nickname"] = nickname;
+            opponents.Add(item);
+        }
+        return opponents.ToArray();
+    }, "users", "algorithms");
+    Task<AlgorithmPublication> FindOpponent(string owner, string id, int revision) => Read(data =>
+        RequireOpponent(data, owner, id, revision), "users", "algorithms");
+    Task<JsonObject?> SetPublication(string owner, string id, int? revision) => Change(data =>
+    {
+        RequireActiveWriter(data, owner);
+        var item = OperationsRecords.Rows(data, "algorithms").SingleOrDefault(row =>
+            row.Text("id") == id && row.Text("ownerId") == owner && OperationsRecords.IsActiveAlgorithm(row))
+            ?? throw new ServiceFault(404, "알고리즘을 찾을 수 없습니다.");
+        if (revision.HasValue) return Task.FromResult<JsonObject?>(AlgorithmPublication.Set(item, revision.Value));
+        item.Remove("publication");
+        return Task.FromResult<JsonObject?>(null);
+    }, "users", "algorithms");
+
+    private static AlgorithmPublication RequireOpponent(JsonObject data, string owner, string id, int revision)
+    {
+        var algorithm = OperationsRecords.Rows(data, "algorithms").SingleOrDefault(row =>
+            row["publication"].Text("id") == id && row.Text("ownerId") != owner);
+        var publication = AlgorithmPublication.From(algorithm);
+        if (publication is null || publication.Revision != revision ||
+            !OperationsRecords.Rows(data, "users").Any(user =>
+                user.Text("id") == algorithm.Text("ownerId") && user.Bool("active")))
+            throw AlgorithmPublication.Unavailable();
+        return publication;
+    }
     Task<JsonObject> SaveAlgorithm(AlgorithmWrite write) => Change(data =>
     {
         RequireActiveWriter(data, write.Owner);
@@ -65,7 +105,7 @@ public interface IAccountStore
         .SingleOrDefault(item => item.Text("owner") == owner && item.Text("requestKey") == requestKey.ToString())?.CloneObject(), "matches");
     Task<string[]> ActiveMatchIds(string owner) => Read(data => OperationsRecords.Rows(data, "matches")
         .Where(item => item.Text("owner") == owner && !item.Bool("completed")).Select(item => item.Text("id")).ToArray(), "matches");
-    Task RegisterMatch(JsonObject match, string? userId, MatchAlgorithmSource? source) => Change(data =>
+    Task RegisterMatch(JsonObject match, string? userId, MatchAlgorithmSource? source, AlgorithmPublication? opponent = null) => Change(data =>
     {
         if (userId is not null) RequireActiveWriter(data, userId);
         if (source is not null)
@@ -73,9 +113,11 @@ public interface IAccountStore
             var item = OperationsRecords.Find(data, "algorithms", source.Id, row => row.Text("ownerId") == userId);
             source.RequireCurrent(item);
         }
+        if (opponent is not null && (userId is null || RequireOpponent(data, userId, opponent.Id, opponent.Revision) != opponent))
+            throw AlgorithmPublication.Unavailable();
         JsonData.Array(data, "matches").Add(match);
         return Task.FromResult(true);
-    }, source is null ? ["users", "matches"] : ["users", "matches", "algorithms"]);
+    }, source is null && opponent is null ? ["users", "matches"] : ["users", "matches", "algorithms"]);
     Task<JsonObject[]> PendingMatches() => Read(data => OperationsRecords.Rows(data, "matches")
         .Where(item => !item.Bool("completed") || !item.Bool("acknowledged")).Select(item => item.CloneObject()).ToArray(), "matches");
     Task FinalizeMatch(MatchCompletion completion) => Change(data =>
@@ -138,6 +180,8 @@ public static class JsonData
         result.Remove("sourceKey");
         result.Remove("source");
         result.Remove("validationAttempt");
+        result.Remove("publication");
+        if (AlgorithmPublication.From(node) is { } publication) result["publication"] = publication.Metadata();
         return result;
     }
     public static JsonArray Array(JsonObject data, string key) => (JsonArray)(data[key] ??= new JsonArray());

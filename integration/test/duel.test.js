@@ -30,6 +30,19 @@ test('duel uses opposite corners and distinct playable characters for every star
     );
     assert.notEqual(game.players[1].characterId, 'kobi');
     assert.notEqual(game.players[0].characterId, game.players[1].characterId);
+    const remaining = [0, 1, 2, 3].filter((slot) => ![startSlot, 3 - startSlot].includes(slot));
+    for (const count of [1, 2]) {
+      const withBots = new GameState(MAPS[0], ['me', 'rival', ...Array(count).fill('bot')], {
+        mode: 'duel',
+        startSlot,
+      });
+      assert.deepEqual(
+        withBots.players
+          .slice(2)
+          .map(({ role, characterId, startSlot }) => [role, characterId, startSlot]),
+        remaining.slice(0, count).map((slot) => ['bot', 'kobi', slot]),
+      );
+    }
   }
 });
 
@@ -130,11 +143,11 @@ test(
     for (const overrides of [
       { opponentSource: code('injected') },
       { opponentAlgorithmId: 'x' },
-      { dummyCount: 1 },
+      { dummyCount: 3 },
       { mode: 'practice' },
     ])
       assert.equal((await post(overrides)).status, 400);
-    const created = await post({});
+    const created = await post({ dummyCount: 2 });
     assert.equal(created.status, 201);
     const { id } = await created.json();
     await new Promise((resolve) => setTimeout(resolve, 750));
@@ -143,7 +156,7 @@ test(
     ).json();
     assert.deepEqual(
       snapshot.game.players.map((p) => p.name),
-      ['현재 · new-code', '이전 · old-code'],
+      ['현재 · new-code', '이전 · old-code', '봇 1', '봇 2'],
     );
     assert.ok(snapshot.game.players.every((p) => p.stats.algorithmCalls > 0));
     assert.ok(!JSON.stringify(snapshot).includes('module.exports'));

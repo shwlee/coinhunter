@@ -47,6 +47,9 @@ const guidPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 let user;
 let detailRequest;
 let deleteTarget;
+let publicationsEnabled = false;
+let publicationTarget;
+const publicationDialog = $('publication-dialog');
 
 function element(tag, className = '', text = '') {
   const node = document.createElement(tag);
@@ -104,7 +107,8 @@ function score(item) {
   return number.format(item.score ?? 0) + '점';
 }
 function mode(item) {
-  return item.mode === 'duel' ? '1:1 대결' : '연습';
+  if (item.mode === 'public-duel') return '다른 사람과 대결';
+  return item.mode === 'duel' ? '이전 알고리즘 대결' : '연습';
 }
 function language(item) {
   return algorithmLanguage(item.language || 'javascript').name;
@@ -426,7 +430,19 @@ function renderTable(kind, filter = '') {
       remove.setAttribute('aria-label', item.name + ' 삭제');
       remove.setAttribute('aria-haspopup', 'dialog');
       remove.onclick = () => openCodeDeletion(item);
-      group.append(link(href, '편집', 'text-link', true), remove);
+      group.append(link(href, '편집', 'text-link', true));
+      if (publicationsEnabled) {
+        const publish = element(
+          'button',
+          'text-link',
+          item.publication ? `등록 관리 · v${item.publication.revision}` : '대결 상대로 등록',
+        );
+        publish.type = 'button';
+        publish.setAttribute('aria-haspopup', 'dialog');
+        publish.onclick = () => openPublication(item);
+        group.append(publish);
+      }
+      group.append(remove);
       actions.append(group);
     } else actions.append(link(href, '결과·로그 보기', 'text-link', true));
     return row;
@@ -482,6 +498,15 @@ function renderMatch(id, mapFilter) {
   const summary = element('div', 'detail-summary');
   summary.append(element('strong', '', score(entry)), mode(entry), date(entry.playedAt, fullDate));
   if (entry.algorithmName) summary.append(entry.algorithmName);
+  if (entry.opponentName) {
+    const outcome = { win: '승리', draw: '무승부', loss: '패배' }[entry.duelOutcome];
+    summary.append(
+      [entry.opponentName, outcome && `대결 ${outcome}`, `${entry.score} 대 ${entry.opponentScore}`]
+        .filter(Boolean)
+        .join(' · '),
+    );
+  }
+  if (Number.isInteger(entry.botCount)) summary.append(`봇 ${entry.botCount}명`);
   const actions = element('div', 'detail-actions');
   actions.append(
     link(mapFilter ? historyMapHref(mapFilter) : '#history', '← 게임 기록', 'button'),
@@ -633,6 +658,60 @@ async function refresh(kind) {
   }
 }
 
+function openPublication(item) {
+  publicationTarget = item;
+  const current = item.publication;
+  const eligible =
+    ['passed', 'warning'].includes(item.validation?.state) &&
+    item.validation?.executionAllowed !== false;
+  $('publication-description').textContent =
+    `${item.name} · 현재 v${item.revision}. ${current ? `등록 v${current.revision}. ` : ''}` +
+    '다른 사용자가 등록 버전과 대결할 수 있습니다. 소스 코드는 작성자에게만 보입니다.';
+  $('publication-status').textContent = eligible
+    ? ''
+    : '코드 검사를 통과한 버전만 등록할 수 있습니다.';
+  $('publication-status').hidden = eligible;
+  $('publication-remove').hidden = !current;
+  $('publication-save').hidden = current?.revision === item.revision;
+  $('publication-save').disabled = !eligible;
+  $('publication-save').textContent = current ? '등록 버전 교체' : '등록';
+  publicationDialog.showModal();
+}
+
+async function updatePublication(remove) {
+  const item = publicationTarget;
+  const buttons = [...publicationDialog.querySelectorAll('button')];
+  const disabled = buttons.map((button) => button.disabled);
+  const status = $('publication-status');
+  buttons.forEach((button) => (button.disabled = true));
+  try {
+    const { publication } = await api(
+      `/api/algorithms/${encodeURIComponent(item.id)}/publication`,
+      remove
+        ? { method: 'DELETE' }
+        : { method: 'PUT', body: JSON.stringify({ revision: item.revision }) },
+    );
+    item.publication = publication;
+    publicationDialog.close();
+    render();
+  } catch (error) {
+    status.textContent = error.message;
+    status.hidden = false;
+  } finally {
+    buttons.forEach((button, index) => (button.disabled = disabled[index]));
+  }
+}
+
+$('publication-cancel').onclick = () => publicationDialog.close();
+publicationDialog.oncancel = (event) => {
+  if ($('publication-cancel').disabled) event.preventDefault();
+};
+$('publication-form').onsubmit = (event) => {
+  event.preventDefault();
+  if (!$('publication-save').disabled) void updatePublication(false);
+};
+$('publication-remove').onclick = () => void updatePublication(true);
+
 function openCodeDeletion(item) {
   if (deleteDialog.open) return;
   deleteTarget = item;
@@ -782,6 +861,10 @@ async function start() {
   user = session.user;
   configureProfile();
   const languages = api('/api/languages').catch(() => DEFAULT_CAPABILITIES);
+  void languages.then((capabilities) => {
+    publicationsEnabled = capabilities.registeredOpponents === true;
+    if (publicationsEnabled) render();
+  });
   const openNewAlgorithm = createNewAlgorithmDialog($('new-dialog'), async (details) => {
     const item = await createAlgorithm(details);
     location.assign(codeHref(item));

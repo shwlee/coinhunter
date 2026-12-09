@@ -1059,6 +1059,26 @@ async function verifyOperationsImport(postgres) {
       await admin('/api/algorithms', json({ name: 'file algorithm', source })),
       201,
     );
+    const algorithmPath = '/api/algorithms/' + algorithm.id;
+    const { publication } = expect(
+      await admin(algorithmPath + '/publication', {
+        ...json({ revision: algorithm.revision }),
+        method: 'PUT',
+      }),
+      200,
+    );
+    const revisedSource = source + '\n// stored revision after publication';
+    expect(
+      await admin(algorithmPath, {
+        ...json({
+          name: 'file algorithm revised',
+          source: revisedSource,
+          revision: algorithm.revision,
+        }),
+        method: 'PUT',
+      }),
+      200,
+    );
     const tiles = Array(16).fill(0);
     for (const index of [5, 6, 9, 10]) tiles[index] = 10;
     const { map, state } = expect(
@@ -1121,7 +1141,9 @@ async function verifyOperationsImport(postgres) {
 
     app.operations = await startOperations();
     assert.equal(expect(await login(), 200).user.id, app.adminId);
-    assert.equal(expect(await admin('/api/algorithms/' + algorithm.id), 200).source, source);
+    const importedAlgorithm = expect(await admin(algorithmPath), 200);
+    assert.equal(importedAlgorithm.source, revisedSource);
+    assert.deepEqual(importedAlgorithm.publication, publication);
     assert.equal(expect(await admin(matchPath), 200).game.status, 'finished');
     const importedRecording = await admin(matchPath + '/recording');
     expect(importedRecording, 200);
@@ -1132,8 +1154,34 @@ async function verifyOperationsImport(postgres) {
       201,
     ).id;
     expect(await admin('/api/matches/' + duel, { method: 'DELETE' }), 200);
+    const challenger = app.client();
+    expect(await challenger('/api/auth/mock', json({ email: 'tester@company.test' })), 200);
+    const { opponents } = expect(await challenger('/api/algorithm-opponents'), 200);
+    assert.equal(opponents[0].id, publication.id);
+    const publicMatch = expect(
+      await challenger(
+        '/api/matches/prepare',
+        json({
+          mapId: map.id,
+          dummyCount: 2,
+          blackMatter: false,
+          destroyWalls: false,
+          mode: 'public-duel',
+          source,
+          opponentRegistrationId: publication.id,
+          opponentRegistrationVersion: publication.revision,
+        }),
+      ),
+      201,
+    );
+    assert.deepEqual(
+      publicMatch.players.map((player) => player.role),
+      ['current', 'opponent', 'bot', 'bot'],
+    );
+    assert.equal(publicMatch.players[1].name, 'file algorithm');
+    expect(await challenger('/api/matches/' + publicMatch.id, { method: 'DELETE' }), 200);
     console.log(
-      'PASS file to PostgreSQL with real CLI, completed game, archive duel, map, and original bytes',
+      'PASS file to PostgreSQL with real CLI, completed game, archive duel, map, and pinned registered source bytes',
     );
   } finally {
     await app.close();

@@ -41,7 +41,17 @@ test('legacy server waits for a separate start request after preparing a match',
   assert.equal(prepared.status, 201);
   const { id, state, players } = await prepared.json();
   assert.equal(state, 'prepared');
-  assert.deepEqual(players, [{ id: 0, name: 'ready', characterId: 'pengko', score: 0, turn: 0 }]);
+  assert.deepEqual(players, [
+    {
+      id: 0,
+      name: 'ready',
+      role: 'current',
+      startSlot: 0,
+      characterId: 'pengko',
+      score: 0,
+      turn: 0,
+    },
+  ]);
   const matchUrl = `${base}/api/matches/${id}`;
   assert.equal((await fetch(matchUrl, { headers: { cookie } })).status, 409);
   assert.equal((await fetch(`${matchUrl}/start`, { method: 'POST' })).status, 404);

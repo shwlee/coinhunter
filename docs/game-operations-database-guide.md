@@ -94,6 +94,8 @@ dotnet run --project backend/tests/CoinHunter.Backend.Checks --no-build -- $test
 
 PostgreSQL 모드의 알고리즘 원문은 `Backend:DataRoot` 아래 `accounts/postgresql-sources/`에 있다. 기본 데이터 루트는 `backend/data/operations`이며 `backend/.env`에 `Backend__DataRoot`를 지정하면 그 경로를 사용한다.
 
+대결 상대 등록은 v5의 알고리즘 메타데이터 안에 저장한다. 등록 버전이 이전 원문을 가리킬 수 있으므로 전체 원문 디렉터리를 함께 백업한다. 파일 모드에서 PostgreSQL로 이전할 때도 현재 원문과 별도로 등록 버전의 바이트와 해시를 확인해 복사한다.
+
 알고리즘 원문과 재대결용 코드 사본은 JavaScript를 `<GUID>.js`, C#을 `<GUID>.cs`로 저장한다. 기존 `.js` 이름으로 저장된 C# 파일도 언어 메타데이터를 기준으로 읽을 수 있다.
 
 경기 결과 저장을 다시 시도할 때는 같은 경기의 코드 사본을 재사용한다. 사본의 해시와 크기가 실제 실행 요청의 원문 정보와 일치할 때 경기 이력에서 참조한다. 이력이 아직 확정되지 않은 경기의 사본이 손상되면 실행 교환 저장소의 원본 해시와 크기를 확인한 뒤 사본을 교체한다. 오프라인 정리 명령은 결과 반영을 기다리는 경기의 사본을 보존한다.
@@ -125,5 +127,7 @@ PostgreSQL을 검증할 때는 빌드 후 `COINHUNTER_TEST_POSTGRESQL`에 별도
 - 운영 API 프로세스에 `Backend__OperationsStore=postgresql`과 `ConnectionStrings__Operations`를 주입한다. 연결 문자열에는 운영 DB 주소·이름·계정·TLS 설정을 사용한다. 로컬 `appsettings.dev.json`은 Development 환경 전용이다.
 - 배포 시 Azure Key Vault 연동으로 같은 구성 키 `ConnectionStrings:Operations`에 값을 공급하도록 계획하고 있다. 현재 구현은 운영 API 프로세스에 전달된 환경 변수로 연결할 수 있다.
 - `migrate-postgres`를 실행한 뒤 운영 API를 시작하고 준비 상태를 확인한다. 코드 원문과 경기 코드 사본을 재시작 후에도 읽을 수 있도록 운영 데이터 경로에 영구 볼륨을 연결한다. 백업·복원 시 DB와 원문 파일 볼륨의 시점을 함께 관리한다.
+
+대결 등록까지 복원하려면 운영 쓰기를 중단하고 PostgreSQL 덤프와 `accounts/postgresql-sources/`를 같은 시점에 보관한다. 경기 기록에서 턴별 로그도 열어야 한다면 같은 시점의 실행 볼륨도 보관한다. 복원 환경의 운영 API를 시작하기 전에 빈 대상 DB에 덤프를 적용하고 원문 디렉터리를 복원한다. `maintenance inspect`로 등록 버전을 포함한 원문 참조를 확인하고, 작성자와 다른 계정으로 로그인해 등록된 버전이 상대 목록에 표시되고 경기를 준비할 수 있는지 확인한다.
 
 실제 운영 전환, 백업 복원과 로그 운영은 [운영 DB와 로그 저장 계획](game-operations-database-plan.md)에서 확인할 수 있다.

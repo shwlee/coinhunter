@@ -116,10 +116,20 @@ function savedCodeStatus(message = '', error = false) {
 function active() {
   return game && (game.status === 'playing' || game.status === 'hurryup');
 }
-const isDuel = () => $('match-mode').value === 'duel';
+const matchMode = () => $('match-mode').value;
+const isDuel = () => matchMode() !== 'practice';
+let registeredOpponents = [];
+let loadingOpponents = false;
+let opponentLoadError = '';
+const selectedOpponent = () =>
+  registeredOpponents.find((item) => item.id === $('registered-select').value);
+const botCounts = { practice: 3, duel: 0, 'public-duel': 0 };
 const filesReady = () =>
   Boolean(
-    source && !(savedAlgorithm && refreshingLibrary) && (!isDuel() || (loggedIn && historyId)),
+    source &&
+    !(savedAlgorithm && refreshingLibrary) &&
+    (!isDuel() ||
+      (loggedIn && (matchMode() === 'duel' ? historyId : !loadingOpponents && selectedOpponent()))),
   );
 function controls() {
   const locked = busy || active();
@@ -136,6 +146,8 @@ function controls() {
     !filesReady() || !charactersReady || setupStep !== 'position' || busy || active();
   $('start-button').textContent = busy ? '준비 중…' : testMode ? '테스트 시작 →' : '게임 시작 →';
   $('stop-button').hidden = !active();
+  $('registered-select').disabled = locked || loadingOpponents;
+  $('registered-refresh').disabled = locked || loadingOpponents;
   for (const id of [
     'match-mode',
     'history-select',
@@ -175,6 +187,16 @@ function controls() {
           ? '현재 알고리즘 파일이나 저장 코드를 먼저 선택하세요.'
           : '대결할 이전 경기 기록을 선택하면 다음으로 진행할 수 있습니다.'
     : '';
+  if (missingSelection && matchMode() === 'public-duel') {
+    $('file-next-reason').textContent = loadingOpponents
+      ? '대결 상대를 불러오는 중입니다.'
+      : opponentLoadError ||
+        (!registeredOpponents.length
+          ? '현재 실행할 수 있는 등록 상대가 없습니다.'
+          : !source
+            ? '내 알고리즘을 먼저 선택하세요.'
+            : '대결 상대를 선택하면 다음으로 진행할 수 있습니다.');
+  }
   $('settings-next').disabled =
     !filesReady() || !maps.length || !charactersReady || busy || active();
   for (const id of ['file-back', 'settings-back']) $(id).disabled = busy || active();
@@ -225,9 +247,15 @@ function showSetupStep(step) {
   $('arena-overlay').classList.remove('show-results');
   const currentStep = setupSteps.indexOf(step);
   for (const name of setupSteps) $(`${name}-step`).hidden = name !== step;
-  $('position-summary').textContent =
-    `${characterFor(selectedCharacter).name} · ${startNames[selectedStartSlot]}에서 시작` +
-    (isDuel() ? ` / 이전 코드: ${startNames[3 - selectedStartSlot]}` : '');
+  const corners = isDuel() ? [selectedStartSlot, 3 - selectedStartSlot] : [selectedStartSlot];
+  const botCorners = [0, 1, 2, 3]
+    .filter((slot) => !corners.includes(slot))
+    .slice(0, Number($('dummy-count').value));
+  $('position-summary').textContent = [
+    `${characterFor(selectedCharacter).name} · ${startNames[selectedStartSlot]}에서 시작`,
+    ...(isDuel() ? [`상대 · ${startNames[corners[1]]}`] : []),
+    ...botCorners.map((slot, index) => `봇 ${index + 1} · ${startNames[slot]}`),
+  ].join(' / ');
   $('arena-message').querySelector('strong').textContent = stepTitles[currentStep];
   $('arena-message').querySelector('p').hidden = false;
   $('arena-message').querySelector('p').textContent =
@@ -393,14 +421,67 @@ $('history-select').addEventListener('change', () => {
   historyId = $('history-select').value;
   controls();
 });
-$('match-mode').addEventListener('change', () => {
-  const duel = isDuel();
-  $('opponent-history').hidden = !duel;
-  $('dummy-count').parentElement.hidden = duel;
-  document.querySelector('.dummy-note').hidden = duel;
-  $('duel-note').hidden = !duel;
+async function refreshOpponents() {
+  if (loadingOpponents) return;
+  loadingOpponents = true;
+  opponentLoadError = '';
+  const select = $('registered-select');
+  const selected = select.value;
+  controls();
+  try {
+    const [{ opponents }] = await Promise.all([
+      api('/api/algorithm-opponents'),
+      languageSettingsReady,
+    ]);
+    registeredOpponents = opponents.filter(
+      (item) => !unavailableLanguage(languageCapabilities, item.language, loggedIn),
+    );
+  } catch (error) {
+    registeredOpponents = [];
+    opponentLoadError = error.message;
+  } finally {
+    select.replaceChildren(
+      new Option('상대를 선택하세요', ''),
+      ...registeredOpponents.map(
+        (item) =>
+          new Option(
+            `${item.nickname} · ${item.name} · ${algorithmLanguage(item.language).name}`,
+            item.id,
+          ),
+      ),
+    );
+    if (registeredOpponents.some((item) => item.id === selected)) select.value = selected;
+    loadingOpponents = false;
+    controls();
+  }
+}
+$('registered-select').addEventListener('change', () => {
   setError('');
   controls();
+});
+$('registered-refresh').addEventListener('click', refreshOpponents);
+function renderBotSettings() {
+  const count = Number($('dummy-count').value);
+  const participants = ['나', ...(isDuel() ? ['상대'] : []), ...(count ? [`봇 ${count}명`] : [])];
+  $('participant-summary').textContent =
+    `${participants.join(' + ')} · 총 ${1 + Number(isDuel()) + count}명`;
+  document.querySelector('.dummy-note').hidden = count === 0;
+}
+$('dummy-count').addEventListener('change', () => {
+  botCounts[matchMode()] = Number($('dummy-count').value);
+  renderBotSettings();
+});
+$('match-mode').addEventListener('change', () => {
+  $('opponent-history').hidden = matchMode() !== 'duel';
+  $('opponent-registration').hidden = matchMode() !== 'public-duel';
+  $('dummy-count').options[3].hidden = isDuel();
+  $('dummy-count').options[3].disabled = isDuel();
+  $('dummy-count').value = botCounts[matchMode()];
+  $('duel-note').hidden = !isDuel();
+  renderBotSettings();
+  setError('');
+  controls();
+  if (matchMode() === 'public-duel') void refreshOpponents();
 });
 $('map-select').addEventListener('change', preview);
 
@@ -474,9 +555,13 @@ $('setup-form').addEventListener('submit', async (event) => {
       language: sourceLanguage,
       startSlot: selectedStartSlot,
       mapId: $('map-select').value,
-      mode: !testMode && isDuel() ? 'duel' : 'practice',
-      opponentHistoryId: !testMode && isDuel() ? historyId : undefined,
-      dummyCount: testMode || isDuel() ? 0 : Number($('dummy-count').value),
+      mode: testMode ? 'practice' : matchMode(),
+      opponentHistoryId: !testMode && matchMode() === 'duel' ? historyId : undefined,
+      opponentRegistrationId:
+        !testMode && matchMode() === 'public-duel' ? selectedOpponent()?.id : undefined,
+      opponentRegistrationVersion:
+        !testMode && matchMode() === 'public-duel' ? selectedOpponent()?.revision : undefined,
+      dummyCount: testMode ? 0 : Number($('dummy-count').value),
       blackMatter: !testMode && $('black-matter').checked,
       destroyWalls: !testMode && $('destroy-walls').checked,
     };
@@ -545,6 +630,11 @@ $('setup-form').addEventListener('submit', async (event) => {
       }
     } else {
       showSetupProgress(setupStep);
+      if (error.code === 'opponent_unavailable') {
+        $('registered-select').value = '';
+        showSetupStep('file');
+        void refreshOpponents().then(() => $('registered-select').focus());
+      }
       chooseAgain =
         Boolean(selected) &&
         ['match_algorithm_unavailable', 'match_algorithm_changed'].includes(error.code);
@@ -704,6 +794,8 @@ function renderInfo() {
     const title = message.querySelector('strong');
     title.textContent = game.reason === 'user-stopped' ? '경기를 종료했습니다' : '최종 경기 결과';
     const detail = message.querySelector('p');
+    const rival = game.players.find((player) => ['previous', 'opponent'].includes(player.role));
+    const myScore = game.players[0]?.score ?? 0;
     detail.textContent =
       {
         'runtime-failure': '실행 환경 오류로 경기가 종료되었습니다.',
@@ -711,7 +803,10 @@ function renderInfo() {
           '모든 알고리즘의 실행이 중단되었습니다. 작업실에서 실패 원인과 코드를 확인하세요.',
         'runner-cleanup-unconfirmed':
           '실행기 자원 회수를 확인하지 못해 게임을 종료했습니다. 운영자 확인이 필요합니다.',
-      }[game.reason] || '';
+      }[game.reason] ||
+      (rival && game.reason !== 'user-stopped'
+        ? `대결 ${myScore === rival.score ? '무승부' : myScore > rival.score ? '승리' : '패배'} · ${myScore} 대 ${rival.score}`
+        : '');
     detail.hidden = !detail.textContent;
   }
   $('rank-panel').hidden = preparing && !countdownPlayers;
@@ -944,6 +1039,12 @@ async function initializeAccount() {
       const duelOption = $('match-mode').querySelector('option[value="duel"]');
       duelOption.hidden = false;
       duelOption.disabled = false;
+      void languageSettingsReady.then(() => {
+        if (!languageCapabilities.registeredOpponents) return;
+        const publicOption = $('match-mode').querySelector('option[value="public-duel"]');
+        publicOption.hidden = false;
+        publicOption.disabled = false;
+      });
       let historyRequest = 0;
       const updateHistory = async () => {
         const request = ++historyRequest;
@@ -1182,6 +1283,7 @@ try {
 } catch {
   setError('서버 연결을 확인한 후 새로고침하세요.');
 }
+renderBotSettings();
 controls();
 draw();
 

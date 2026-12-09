@@ -83,6 +83,7 @@ public static class Maintenance
             var referenced = await store.Read(data =>
             {
                 var paths = JsonData.Array(data, "algorithms").Concat(JsonData.Array(data, "history")).OfType<JsonObject>()
+                    .SelectMany(item => item["publication"] is JsonObject publication ? new[] { item, publication } : [item])
                     .Select(item => sources.ResolvePath(Guid.Parse(item.Text("sourceKey")), item.Text("language", "javascript")))
                     .ToHashSet(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
                 foreach (var match in JsonData.Array(data, "matches").OfType<JsonObject>().Where(item => !item.Bool("applied") && !item.Bool("completed")))

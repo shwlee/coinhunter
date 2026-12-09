@@ -29,11 +29,12 @@ export class GameState {
     const startSlot = options.startSlot ?? 0;
     if (!Number.isInteger(startSlot) || startSlot < 0 || startSlot > 3)
       throw new Error('Invalid start slot');
-    const duel = options.mode === 'duel';
+    const duel = ['duel', 'public-duel'].includes(options.mode);
+    const duelSlots = [startSlot, 3 - startSlot];
     const slots =
       options.playerStartSlots ||
       (duel
-        ? [startSlot, 3 - startSlot]
+        ? [...duelSlots, ...[0, 1, 2, 3].filter((slot) => !duelSlots.includes(slot))]
         : [startSlot, ...[0, 1, 2, 3].filter((slot) => slot !== startSlot)]);
     if (
       slots.length < names.length ||
@@ -45,12 +46,28 @@ export class GameState {
       throw new Error('Invalid player start slots');
     this.players = names.map((name, id) => ({
       id,
-      name: duel ? `${id === 0 ? '현재' : '이전'} · ${name}` : name,
-      role: duel ? (id === 0 ? 'current' : 'previous') : id === 0 ? 'current' : 'dummy',
+      name:
+        id === 0
+          ? duel
+            ? `현재 · ${name}`
+            : name
+          : duel && id === 1
+            ? (options.opponentName ?? `이전 · ${name}`)
+            : options.mode === undefined
+              ? name
+              : `봇 ${id - Number(duel)}`,
+      role:
+        id === 0
+          ? 'current'
+          : duel && id === 1
+            ? options.mode === 'public-duel'
+              ? 'opponent'
+              : 'previous'
+            : 'bot',
       characterId:
         options.playerCharacters?.[id] ||
         (id
-          ? duel
+          ? duel && id === 1
             ? rivalCharacterFor(options.characterId || DEFAULT_CHARACTER)
             : 'kobi'
           : isPlayableCharacter(options.characterId)

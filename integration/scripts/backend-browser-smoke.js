@@ -1,15 +1,30 @@
 import assert from 'node:assert/strict';
-import { mkdir, readFile } from 'node:fs/promises';
+import { access, mkdir, readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { chromium } from 'playwright-core';
 import { launchSplit, request } from './backend-integration.js';
 
 const usePostgres = process.argv.includes('--postgresql');
+const mixedDuel = process.argv.includes('--mixed-duel');
 const postgres = usePostgres ? process.env.COINHUNTER_TEST_POSTGRESQL : '';
 if (usePostgres && !postgres)
   throw new Error('Set COINHUNTER_TEST_POSTGRESQL to a disposable browser test database.');
 const app = await launchSplit({ postgres });
 const base = `http://127.0.0.1:${app.publicPort}`;
+async function assertMatchSourcesRemoved(id) {
+  const gameDirectory = resolve(app.directory, 'execution', 'games', id);
+  const { participants } = JSON.parse(
+    await readFile(resolve(gameDirectory, 'request.json'), 'utf8'),
+  );
+  for (const { source } of participants) {
+    const filename = source.sourceKey + '.js';
+    await assert.rejects(access(resolve(gameDirectory, 'sources', filename)), { code: 'ENOENT' });
+    await assert.rejects(access(resolve(app.directory, 'exchange', filename)), { code: 'ENOENT' });
+  }
+  await assert.rejects(access(resolve(gameDirectory, 'csharp-runners.private.json')), {
+    code: 'ENOENT',
+  });
+}
 let browser;
 try {
   browser = await chromium.launch({
@@ -480,6 +495,7 @@ try {
       'Cancelled preparation must run no game turns',
     );
     assert.deepEqual(unexpectedStarts, []);
+    await assertMatchSourcesRemoved(cancelledMatchId);
   } finally {
     releaseCancelled();
     await page.unroute(preparePath, holdPreparedResponse);
@@ -985,10 +1001,168 @@ try {
   assert.ok(await listsPage.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await listsPage.close();
 
+  {
+    const privateMarker = 'PRIVATE_OPPONENT_DEBUG';
+    const opponentLanguage = mixedDuel ? 'csharp' : 'javascript';
+    if (mixedDuel) {
+      const { languages } = await (await page.request.get(base + '/api/languages')).json();
+      assert.ok(
+        languages.some((item) => item.id === 'csharp' && item.enabled),
+        'Enable C# for the mixed duel test.',
+      );
+    }
+    const publisherCode = mixedDuel
+      ? `public class Player {
+      public void Initialize(int myNumber, int column, int row) {}
+      public string GetName() { return "${privateMarker}"; }
+      public int MoveNext(int[] map, int myPosition, int[] items) {
+        Debug.Print("${privateMarker}");
+        return 0;
+      }
+    }`
+      : `module.exports = class Player {
+    initialize() {}
+    getName() { return '${privateMarker}'; }
+    moveNext() { debug.print('${privateMarker}'); return 0; }
+  };`;
+    const registered = await page.request.post(base + '/api/algorithms', {
+      data: { name: '브라우저 대결 상대', language: opponentLanguage, source: publisherCode },
+    });
+    assert.equal(registered.status(), 201, await registered.text());
+    const publishedAlgorithm = await registered.json();
+    await page.goto(base + '/#codes');
+    await page.reload();
+    const publicationRow = page.locator('tbody tr').filter({ hasText: '브라우저 대결 상대' });
+    await publicationRow.getByRole('button', { name: '대결 상대로 등록' }).click();
+    await page.locator('#publication-save').click();
+    await publicationRow.getByRole('button', { name: '등록 관리 · v1' }).waitFor();
+    const ownOpponents = await page.request.get(base + '/api/algorithm-opponents');
+    assert.equal((await ownOpponents.json()).opponents.length, 0);
+    const revised = await page.request.put(base + `/api/algorithms/${publishedAlgorithm.id}`, {
+      data: {
+        name: '아직 등록하지 않은 버전',
+        revision: publishedAlgorithm.revision,
+        source: publisherCode + '\n// new revision',
+      },
+    });
+    assert.equal(revised.status(), 200, await revised.text());
+
+    const challenger = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
+    const gamePage = await challenger.newPage();
+    await gamePage.goto(base + '/signin');
+    await gamePage.locator('#authenticate:enabled').waitFor();
+    await gamePage.selectOption('#identity', 'tester@company.test');
+    await gamePage.click('#authenticate');
+    await gamePage.waitForURL(base + '/');
+    assert.equal(
+      (
+        await gamePage.request.get(base + `/api/algorithms/${publishedAlgorithm.id}/source`)
+      ).status(),
+      404,
+    );
+    const { opponents } = await (
+      await gamePage.request.get(base + '/api/algorithm-opponents')
+    ).json();
+    const opponent = opponents.find((item) => item.name === '브라우저 대결 상대');
+    assert.equal(opponent.revision, 1);
+    assert.equal(opponent.language, opponentLanguage);
+    assert.deepEqual(Object.keys(opponent).sort(), [
+      'id',
+      'language',
+      'name',
+      'nickname',
+      'revision',
+    ]);
+    await gamePage.goto(base + '/game');
+    await gamePage
+      .locator('#match-mode option[value="public-duel"]:enabled')
+      .waitFor({ state: 'attached' });
+    await gamePage.selectOption('#match-mode', 'public-duel');
+    await gamePage.selectOption('#registered-select', opponent.id);
+    await gamePage.locator('#algorithm-file').setInputFiles({
+      name: 'challenger.js',
+      mimeType: 'text/javascript',
+      buffer: Buffer.from(example),
+    });
+    await gamePage.click('#file-next');
+    await gamePage.selectOption('#map-select', custom.id);
+    assert.equal(await gamePage.locator('#dummy-count').inputValue(), '0');
+    await gamePage.selectOption('#dummy-count', '2');
+    await gamePage
+      .locator('#participant-summary')
+      .filter({ hasText: '나 + 상대 + 봇 2명 · 총 4명' })
+      .waitFor();
+    await gamePage.click('#settings-next');
+    await gamePage.click('#position-next');
+    await gamePage
+      .locator('#position-summary')
+      .filter({ hasText: /봇 1.*봇 2/ })
+      .waitFor();
+    const preparedDuel = gamePage.waitForResponse(
+      (response) => response.url().endsWith('/api/matches/prepare') && response.status() === 201,
+    );
+    await gamePage.click('#start-button');
+    const preparedResponse = await preparedDuel;
+    const { id: publicMatchId, players } = await preparedResponse.json();
+    assert.deepEqual(
+      players.map((player) => player.role),
+      ['current', 'opponent', 'bot', 'bot'],
+    );
+    assert.equal(players[1].name, opponent.name);
+    await gamePage.locator('#start-countdown').waitFor({ state: 'visible' });
+    assert.equal(await gamePage.locator('#match-loading').isHidden(), true);
+    const started = gamePage.waitForResponse(
+      (response) =>
+        response.url().endsWith(`/api/matches/${publicMatchId}/start`) && response.status() === 200,
+    );
+    assert.equal(
+      (
+        await page.request.delete(base + `/api/algorithms/${publishedAlgorithm.id}/publication`)
+      ).status(),
+      200,
+    );
+    await started;
+    await gamePage.locator('#result-podium').waitFor({ timeout: 120000 });
+    assert.match(
+      await gamePage.locator('#arena-message p').textContent(),
+      /대결 (승리|무승부|패배)/,
+    );
+    const matchPath = base + '/api/matches/' + publicMatchId;
+    const snapshot = await (await gamePage.request.get(matchPath)).json();
+    assert.ok(snapshot.game.players[1].stats.algorithmCalls > 0);
+    for (const path of ['', '/events', '/recording']) {
+      const response = await gamePage.request.get(matchPath + path);
+      assert.equal(response.status(), 200);
+      assert.doesNotMatch(await response.text(), new RegExp(privateMarker + '|sourceKey'));
+    }
+    const { history: challengerHistory } = await (
+      await gamePage.request.get(base + '/api/history')
+    ).json();
+    const result = challengerHistory.find((entry) => entry.matchId === publicMatchId);
+    assert.equal(result.opponentName, opponent.name);
+    assert.equal(result.botCount, 2);
+    await assertMatchSourcesRemoved(publicMatchId);
+    const expired = await gamePage.request.post(base + '/api/matches/prepare', {
+      data: {
+        mode: 'public-duel',
+        mapId: custom.id,
+        startSlot: 0,
+        dummyCount: 0,
+        blackMatter: false,
+        destroyWalls: false,
+        source: example,
+        opponentRegistrationId: opponent.id,
+        opponentRegistrationVersion: opponent.revision,
+      },
+    });
+    assert.equal((await expired.json()).code, 'opponent_unavailable');
+    await challenger.close();
+  }
+
   assert.deepEqual(errors, []);
   assert.deepEqual(failedRequests, []);
   console.log(
-    `PASS split browser (${usePostgres ? 'PostgreSQL' : 'file'}): profile, home, code navigation and deletion, editor, test iframe, map publication, game, record logs and historical duel.`,
+    `PASS split browser (${usePostgres ? 'PostgreSQL' : 'file'}): profile, home, editor, maps, game, history, and registered opponent duel with bots and private diagnostics.`,
   );
 } finally {
   await browser?.close();

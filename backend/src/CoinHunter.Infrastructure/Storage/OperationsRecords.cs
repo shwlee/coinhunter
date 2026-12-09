@@ -192,6 +192,7 @@ internal static class OperationsRecords
             throw new ServiceFault(409, "알고리즘이 수정되었습니다. 최신 버전을 확인한 뒤 다시 삭제하세요.");
 
         item["deletedAt"] = DateTimeOffset.UtcNow.ToString("O");
+        item.Remove("publication");
         return true;
     }
 

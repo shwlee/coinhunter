@@ -153,7 +153,15 @@ async function handle(message) {
     collector.record('execution-created', {
       matchId,
       requestId: request.requestId,
-      participants: request.participants,
+      participants:
+        request.options.mode === 'public-duel'
+          ? request.participants.map(({ playerId, language, startSlot, characterId }) => ({
+              playerId,
+              language,
+              startSlot,
+              characterId,
+            }))
+          : request.participants,
       map: request.map,
     });
     match = new Match(
@@ -197,7 +205,7 @@ async function handle(message) {
         players: match.runners.map((runner, i) => ({
           playerId: i,
           runId: request.participants[i].runId,
-          name: runner.name,
+          name: match.preparedPlayers[i].name,
         })),
       },
       message.messageId,

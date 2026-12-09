@@ -161,7 +161,7 @@ public sealed class ExecutionManager : IHostedService, IDisposable
             ContractValidation.Execution(request, candidate || beta);
             // Built-in JS dummies remain engine fixtures even when user JS support is disabled.
             if (!candidate)
-                foreach (var player in request.Participants!.Take(request.Options.Mode == "duel" ? 2 : 1))
+                foreach (var player in request.Participants!.Take(request.Options.Mode == "practice" ? 1 : 2))
                     if (player.Language == "javascript") languages.Require(player.Language, request.Scope.Kind == "user");
             if (candidate && (csharp?.GameCandidateEnabled != true || !request.Participants!.Any(p => p.Language == "csharp"))) throw new ServiceFault(503, "C# 게임 후보 실행은 비활성입니다.");
             if (beta && (csharp?.PublicBetaEnabled != true || request.Scope.Kind != "user")) throw new ServiceFault(503, "C# 베타 지원이 활성화되지 않았습니다.");
@@ -450,7 +450,16 @@ public sealed class ExecutionManager : IHostedService, IDisposable
     }
     private void TryPrivateCleanup(ExecutionRecord record)
     {
-        try { File.Delete(Path.Combine(DirectoryFor(record.Request.MatchId), "csharp-runners.private.json")); MarkPrivateCleanup(record, false); }
+        var directory = DirectoryFor(record.Request.MatchId);
+        try
+        {
+            File.Delete(Path.Combine(directory, "csharp-runners.private.json"));
+            var sourceDirectory = Path.Combine(directory, "sources");
+            if (Directory.Exists(sourceDirectory))
+                foreach (var player in record.Request.Participants)
+                    File.Delete(Path.Combine(sourceDirectory, player.Source.SourceKey + ".js"));
+            MarkPrivateCleanup(record, false);
+        }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { MarkPrivateCleanup(record, true); }
     }
     private async Task RetryPrivateCleanup(CancellationToken token)

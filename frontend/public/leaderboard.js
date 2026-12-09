@@ -53,7 +53,9 @@ export function renderLeaderboard(container, players, { colors, effectNames, wai
     text(
       card,
       '.character-caption',
-      `P${player.id + 1} · ${characterFor(player.characterId).name}${player.id === 0 ? ' · 나' : ''}`,
+      `P${player.id + 1} · ${characterFor(player.characterId).name}${
+        player.id === 0 ? ' · 나' : ['previous', 'opponent'].includes(player.role) ? ' · 상대' : ''
+      }`,
     );
     text(card, '.name span', player.name);
     card.querySelector('.name').title = player.name;

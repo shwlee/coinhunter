@@ -544,8 +544,14 @@ button:disabled {
 }
 .code-actions {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 12px;
+}
+.code-actions button.text-link {
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
 }
 .delete-code-button {
   padding: 4px 0;

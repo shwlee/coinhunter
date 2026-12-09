@@ -2,15 +2,18 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync, sign, createHash } from 'node:crypto';
 import { mkdtemp, rm, readFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import http from 'node:http';
-import { OAuth2Client } from 'google-auth-library';
 import { readAuthConfig } from '../../backend/node/src/auth/config.js';
 import { createGoogleProvider } from '../../backend/node/src/auth/google-provider.js';
 import { createAuthoring } from '../../backend/node/src/authoring-api.js';
 import { createGameServer } from '../scripts/legacy-server.js';
 import { FileAccountRepository } from '../../backend/node/src/persistence/file-account-repository.js';
+
+const requireBackend = createRequire(new URL('../../backend/package.json', import.meta.url));
+const { OAuth2Client } = requireBackend('google-auth-library');
 
 const deferred = () => {
   let resolve;

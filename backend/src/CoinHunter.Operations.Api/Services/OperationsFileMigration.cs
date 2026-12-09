@@ -201,6 +201,16 @@ internal static class OperationsFileMigration
                 item["language"] = language;
                 item["sourceKey"] = file.Reference.SourceKey.ToString("D");
                 item["sourceHash"] = file.Reference.Sha256;
+                if (collection == "algorithms" && item["publication"] is JsonObject publication)
+                {
+                    var publishedKey = Guid.Parse(publication.Text("sourceKey"));
+                    var publishedLanguage = publication.Text("language");
+                    var reference = await source.Describe(publishedKey, publishedLanguage);
+                    if (!string.Equals(reference.Sha256, publication.Text("sourceHash"), StringComparison.OrdinalIgnoreCase))
+                        throw Invalid($"등록 버전의 코드 파일 해시가 저장된 값과 다릅니다. ({id})");
+                    files.TryAdd((publishedKey, publishedLanguage),
+                        new(reference, publishedLanguage, () => source.Open(publishedKey, publishedLanguage)));
+                }
             }
         }
         return files.Values.ToList();

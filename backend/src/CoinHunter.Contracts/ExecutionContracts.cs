@@ -40,6 +40,8 @@ public sealed record MapSnapshot
 public sealed record MatchOptions
 {
     public required string Mode { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? OpponentName { get; init; }
     public required bool BlackMatter { get; init; }
     public required bool DestroyWalls { get; init; }
 }
@@ -122,10 +124,12 @@ public static class ContractValidation
             value.Map.Tiles is null || value.Map.Tiles.Length != value.Map.Columns * value.Map.Rows ||
             value.Map.Settings.ValueKind != JsonValueKind.Object ||
             value.Participants.Length is < 1 or > 4 || value.Participants.Any(p => p is null) ||
-            value.Options.Mode is not ("practice" or "duel"))
+            value.Options.Mode is not ("practice" or "duel" or "public-duel"))
             throw new InvalidDataException("Invalid immutable execution request.");
-        if (value.Options.Mode == "duel" && (value.Scope.Kind != "user" || value.Participants.Length != 2))
-            throw new InvalidDataException("Duel requires an authenticated owner and two participants.");
+        if (value.Options.Mode != "practice" && (value.Scope.Kind != "user" || value.Participants.Length < 2))
+            throw new InvalidDataException("Duel requires an authenticated owner and at least two participants.");
+        if (value.Options.Mode == "public-duel" && string.IsNullOrWhiteSpace(value.Options.OpponentName))
+            throw new InvalidDataException("A registered opponent requires a display name.");
         if (value.Participants.Select(p => p.PlayerId).Order().Where((id, index) => id != index).Any() ||
             value.Participants.Select(p => p.RunId).Distinct().Count() != value.Participants.Length ||
             value.Participants.Select(p => p.StartSlot).Distinct().Count() != value.Participants.Length)

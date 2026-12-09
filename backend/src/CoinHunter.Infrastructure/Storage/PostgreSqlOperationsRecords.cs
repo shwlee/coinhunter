@@ -100,11 +100,21 @@ public sealed partial class PostgreSqlAccountStore
         return ids.ToArray();
     });
 
-    public Task RegisterMatch(JsonObject match, string? userId, MatchAlgorithmSource? source) => WriteTransaction(async (connection, transaction) =>
+    public Task RegisterMatch(JsonObject match, string? userId, MatchAlgorithmSource? source, AlgorithmPublication? opponent = null) => WriteTransaction(async (connection, transaction) =>
     {
         if (userId is not null) await RequireActiveWriter(connection, transaction, userId);
         if (source is not null)
             source.RequireCurrent(userId is null ? null : await ReadAlgorithmForWrite(connection, transaction, userId, source.Id));
+        if (opponent is not null)
+        {
+            await using var command = new NpgsqlCommand($"""
+                SELECT a.payload FROM {Schema}.algorithms a JOIN {Schema}.users u ON u.id = a.owner_id
+                WHERE a.payload->'publication'->>'id' = $1 AND a.owner_id <> $2 AND u.payload->'active' = 'true'::jsonb
+                """, connection, transaction);
+            AddParameters(command, opponent.Id, userId ?? "");
+            if (userId is null || AlgorithmPublication.From(await ReadOne(command)) != opponent)
+                throw AlgorithmPublication.Unavailable();
+        }
         await WriteRecord(connection, transaction, "matches", match, insertOnly: true);
         return true;
     });

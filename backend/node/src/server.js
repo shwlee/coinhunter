@@ -323,13 +323,17 @@ export function createGameServer({
         }
         if (
           !['practice', 'duel'].includes(mode) ||
-          (mode === 'duel' && input.dummyCount !== 0) ||
+          (mode === 'duel' && input.dummyCount > 2) ||
+          input.opponentRegistrationId !== undefined ||
+          input.opponentRegistrationVersion !== undefined ||
           (mode === 'practice' &&
             (input.opponentHistoryId !== undefined ||
               input.opponentSource !== undefined ||
               input.opponentAlgorithmId !== undefined))
         ) {
-          json(response, 400, { error: '대결 모드에서는 이전 알고리즘 1개만 참가할 수 있습니다.' });
+          json(response, 400, {
+            error: '대결에는 이전 알고리즘과 봇을 최대 2명까지 추가할 수 있습니다.',
+          });
           return;
         }
         const startSlot = input.startSlot === undefined ? 0 : input.startSlot;
@@ -351,7 +355,7 @@ export function createGameServer({
           typeof input.blackMatter !== 'boolean' ||
           typeof input.destroyWalls !== 'boolean'
         ) {
-          json(response, 400, { error: '맵과 더미·기믹 설정을 확인하세요.' });
+          json(response, 400, { error: '맵과 봇·기믹 설정을 확인하세요.' });
           return;
         }
         if (!raw && input.algorithmId === undefined) validateSource(input.source);
@@ -382,7 +386,11 @@ export function createGameServer({
           const match = new Match(
             map,
             mode === 'duel'
-              ? [primarySource, { path: opponentSourcePath }]
+              ? [
+                  primarySource,
+                  { path: opponentSourcePath },
+                  ...Array(input.dummyCount).fill(sampleSource),
+                ]
               : [primarySource, ...Array(input.dummyCount).fill(sampleSource)],
             {
               mode,
@@ -415,6 +423,15 @@ export function createGameServer({
               !['server-shutdown', 'account-ended', 'runtime-failure'].includes(match.state.reason)
             ) {
               const player = match.state.players[0];
+              const rival = mode === 'duel' ? match.state.players[1] : null;
+              const duelOutcome =
+                rival && match.state.reason === 'coins-collected'
+                  ? player.score === rival.score
+                    ? 'draw'
+                    : player.score > rival.score
+                      ? 'win'
+                      : 'loss'
+                  : undefined;
               record.archivePromise = authoring.accounts
                 .recordMatch(user.id, {
                   matchId: id,
@@ -425,6 +442,12 @@ export function createGameServer({
                   score: player.score,
                   reason: match.state.reason,
                   mode,
+                  botCount: input.dummyCount,
+                  ...(rival && {
+                    opponentName: rival.name,
+                    opponentScore: rival.score,
+                    duelOutcome,
+                  }),
                   ...(sourcePath ? { sourcePath } : { source: input.source }),
                 })
                 .catch((error) => {

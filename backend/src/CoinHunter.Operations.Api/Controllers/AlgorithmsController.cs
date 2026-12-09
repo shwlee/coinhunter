@@ -9,8 +9,33 @@ using Microsoft.AspNetCore.Mvc;
 namespace CoinHunter.Operations.Api.Controllers;
 
 [ApiController]
-public sealed class AlgorithmsController(SessionService sessions, AccountService accounts, RequestInput input, GameContent content, StorageSettings storage, MatchService matches, AlgorithmValidationService validation, AlgorithmLanguages languages) : ControllerBase
+public sealed class AlgorithmsController(SessionService sessions, AccountService accounts, RequestInput input, GameContent content, StorageSettings storage, MatchService matches, AlgorithmValidationService validation, AlgorithmLanguages languages, IAccountStore store) : ControllerBase
 {
+    [HttpGet("/api/algorithm-opponents")]
+    public async Task<IActionResult> Opponents()
+    {
+        var user = await sessions.Require(HttpContext);
+        return Ok(new { opponents = await store.ListOpponents(user.Text("id")) });
+    }
+
+    [HttpPut("/api/algorithms/{id:guid}/publication")]
+    [HttpDelete("/api/algorithms/{id:guid}/publication")]
+    public async Task<IActionResult> Publication(Guid id)
+    {
+        var user = await sessions.Require(HttpContext);
+        var owner = user.Text("id");
+        int? revision = null;
+        if (HttpMethods.IsPut(Request.Method))
+        {
+            var payload = await RequestInput.Json(Request, 4096);
+            revision = payload.Int("revision");
+            var algorithm = await accounts.Algorithm(owner, id.ToString());
+            languages.Require(algorithm.Text("language", "javascript"), true);
+        }
+        var publication = await store.SetPublication(owner, id.ToString(), revision);
+        return Ok(new { publication });
+    }
+
     [HttpGet("/api/algorithm-assistant/contract")]
     public async Task<IActionResult> Contract([FromQuery] string language = "javascript")
     {

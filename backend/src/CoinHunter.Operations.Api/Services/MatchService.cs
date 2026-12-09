@@ -50,11 +50,17 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
             entered = true;
             token.ThrowIfCancellationRequested();
             var owner = Owner(scope); var mode = input.Text("mode", "practice"); var dummy = input.Int("dummyCount", -1); var slot = input.Int("startSlot"); var character = input.Text("characterId", "pengko");
-            if (mode is not ("practice" or "duel") || dummy is < 0 or > 3 || slot is < 0 or > 3 || !new[] { "pengko", "nyangtami", "dino", "lumi" }.Contains(character) || input["blackMatter"] is null || input["destroyWalls"] is null)
-                throw new ServiceFault(400, "맵·더미·캐릭터·기믹 설정을 확인하세요.");
-            if (mode == "duel" && (scope.Kind != "user" || dummy != 0 || string.IsNullOrEmpty(input.Text("opponentHistoryId"))) ||
-                mode == "practice" && input.ContainsKey("opponentHistoryId") || input.ContainsKey("opponentSource") || input.ContainsKey("opponentAlgorithmId"))
-                throw new ServiceFault(400, "이전 경기 대결은 로그인 후 본인의 경기 기록으로만 가능합니다.");
+            var duel = mode != "practice";
+            var publicDuel = mode == "public-duel";
+            if (mode is not ("practice" or "duel" or "public-duel") || dummy < 0 || dummy > (duel ? 2 : 3) || slot is < 0 or > 3 || !new[] { "pengko", "nyangtami", "dino", "lumi" }.Contains(character) || input["blackMatter"] is null || input["destroyWalls"] is null)
+                throw new ServiceFault(400, "맵·봇·캐릭터·기믹 설정을 확인하세요.");
+            if (duel && scope.Kind != "user") throw new ServiceFault(publicDuel ? 401 : 400, "로그인이 필요합니다.");
+            if ((mode == "duel") != input.ContainsKey("opponentHistoryId") ||
+                publicDuel != input.ContainsKey("opponentRegistrationId") ||
+                publicDuel != input.ContainsKey("opponentRegistrationVersion") ||
+                mode == "duel" && string.IsNullOrWhiteSpace(input.Text("opponentHistoryId")) ||
+                input.ContainsKey("opponentSource") || input.ContainsKey("opponentAlgorithmId"))
+                throw new ServiceFault(400, "대결에 사용할 상대를 선택하세요.");
             var algorithmId = input["algorithmId"] is null ? null : input.Text("algorithmId");
             int? expectedRevision = input.ContainsKey("algorithmRevision") ? input.Int("algorithmRevision") : null;
             if (expectedRevision is <= 0 || expectedRevision is not null && algorithmId is null)
@@ -106,6 +112,7 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
             languagePolicy.Require(language, scope.Kind == "user");
             var sources = new List<SourceReference> { primary };
             var languages = new List<string> { language };
+            AlgorithmPublication? opponent = null;
             if (mode == "duel")
             {
                 var previous = await accounts.Algorithm(scope.SubjectId.ToString(), input.Text("opponentHistoryId"), true);
@@ -114,20 +121,46 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
                 var copied = await accounts.Sources.Copy(Guid.Parse(previous.Text("sourceKey")), Exchange, previousLanguage); staged.Add(copied.SourceKey); sources.Add(copied);
                 languages.Add(previousLanguage);
             }
-            else
-                for (var i = 0; i < dummy; i++)
+            else if (publicDuel)
+            {
+                if (!Guid.TryParseExact(input.Text("opponentRegistrationId"), "D", out var registrationId) ||
+                    input.Int("opponentRegistrationVersion") < 1)
+                    throw new ServiceFault(400, "대결에 사용할 등록 버전을 선택하세요.");
+                opponent = await store.FindOpponent(scope.SubjectId.ToString(), registrationId.ToString(), input.Int("opponentRegistrationVersion"));
+                languagePolicy.Require(opponent.Language, true);
+                try
                 {
-                    await using var example = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(content.Value.Text("example")));
-                    var copied = await Exchange.Put(example); staged.Add(copied.SourceKey); sources.Add(copied);
-                    languages.Add("javascript");
+                    var copied = await accounts.Sources.Copy(opponent.SourceKey, Exchange, opponent.Language);
+                    staged.Add(copied.SourceKey);
+                    if (!string.Equals(copied.Sha256, opponent.SourceHash, StringComparison.OrdinalIgnoreCase))
+                        throw new IOException("Registered source integrity check failed.");
+                    sources.Add(copied);
+                    languages.Add(opponent.Language);
                 }
+                catch (IOException) { throw new ServiceFault(503, "등록한 상대 코드를 준비할 수 없습니다."); }
+            }
+            for (var i = 0; i < dummy; i++)
+            {
+                await using var example = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(content.Value.Text("example")));
+                var copied = await Exchange.Put(example); staged.Add(copied.SourceKey); sources.Add(copied);
+                languages.Add("javascript");
+            }
             if ((await store.ActiveMatchIds(owner)).Length > 0)
                 throw new ServiceFault(409, "진행 중인 게임을 먼저 종료하세요.");
             // Revalidate immutable snapshots at server admission, including history opponents.
             // Client-supplied flags, old stored statuses and a successful save are not execution permission.
-            for (int i = 0; i < (mode == "duel" ? 2 : 1); i++) await validation.RequirePassed(scope, sources[i], languages[i], token);
+            await validation.RequirePassed(scope, primary, language, token);
+            if (duel)
+            {
+                try { await validation.RequirePassed(scope, sources[1], languages[1], token, updateStored: !publicDuel); }
+                catch (ServiceFault fault) when (publicDuel)
+                {
+                    throw new ServiceFault(fault.Status, "등록한 상대 코드가 현재 실행 검사를 통과하지 못했습니다.");
+                }
+            }
             var id = Guid.NewGuid();
-            var slots = mode == "duel" ? new[] { slot, 3 - slot } : new[] { slot }.Concat(new[] { 0, 1, 2, 3 }.Where(value => value != slot)).ToArray();
+            var selectedSlots = duel ? new[] { slot, 3 - slot } : new[] { slot };
+            var slots = selectedSlots.Concat(Enumerable.Range(0, 4).Except(selectedSlots)).ToArray();
             var request = new ExecutionRequest
             {
                 ContractVersion = 1,
@@ -135,8 +168,8 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
                 MatchId = id,
                 Scope = scope,
                 Map = new MapSnapshot { Id = map.Text("id"), Revision = map.Int("revision"), Columns = map.Int("columns"), Rows = map.Int("rows"), Tiles = map["tiles"]!.AsArray().Select(value => value!.GetValue<int>()).ToArray(), Settings = JsonSerializer.SerializeToElement(map["settings"]) },
-                Participants = sources.Select((source, index) => new ParticipantRequest { PlayerId = index, RunId = Guid.NewGuid(), Language = languages[index], Source = source, StartSlot = slots[index], CharacterId = index == 0 ? character : mode == "duel" ? character == "pengko" ? "nyangtami" : "pengko" : "kobi" }).ToArray(),
-                Options = new MatchOptions { Mode = mode, BlackMatter = input.Bool("blackMatter"), DestroyWalls = input.Bool("destroyWalls") }
+                Participants = sources.Select((source, index) => new ParticipantRequest { PlayerId = index, RunId = Guid.NewGuid(), Language = languages[index], Source = source, StartSlot = slots[index], CharacterId = index == 0 ? character : duel && index == 1 ? character == "pengko" ? "nyangtami" : "pengko" : "kobi" }).ToArray(),
+                Options = new MatchOptions { Mode = mode, OpponentName = opponent?.Name, BlackMatter = input.Bool("blackMatter"), DestroyWalls = input.Bool("destroyWalls") }
             };
             var match = new JsonObject
             {
@@ -148,7 +181,7 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
             if (waitForStart) match["waitForStart"] = true;
             // Register against the selected revision under the same writer lock as saves and deletions.
             token.ThrowIfCancellationRequested();
-            await store.RegisterMatch(match, scope.Kind == "user" ? scope.SubjectId.ToString() : null, savedSource);
+            await store.RegisterMatch(match, scope.Kind == "user" ? scope.SubjectId.ToString() : null, savedSource, opponent);
             committed = true;
             try
             {
@@ -317,15 +350,38 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
                     ["mode"] = request.Options.Mode, ["sourceKey"] = historySource.SourceKey.ToString(), ["language"] = primary.Language,
                     ["sourceHash"] = primary.Source.Sha256
                 };
+                var isDuel = request.Options.Mode != "practice";
+                history["botCount"] = request.Participants.Length - (isDuel ? 2 : 1);
+                if (isDuel && snapshot["game"]?["players"]?[1] is JsonObject opponent)
+                {
+                    var opponentScore = opponent.Int("score");
+                    history["opponentName"] = opponent.Text("name");
+                    history["opponentScore"] = opponentScore;
+                    if (reason == "coins-collected")
+                        history["duelOutcome"] = player.Int("score") == opponentScore ? "draw" :
+                            player.Int("score") > opponentScore ? "win" : "loss";
+                }
             }
             await store.FinalizeMatch(new(id, hash, snapshot, result["recording"], history));
-            await Acknowledge(id);
+            await Acknowledge(item);
         }
         finally { applying.Release(); }
     }
-    private async Task Acknowledge(string id)
+    private async Task Acknowledge(JsonObject match)
     {
+        var id = match.Text("id");
         await execution.Call(HttpMethod.Post, $"/internal/v1/results/{id}/ack", new ResultAcknowledgement(Guid.Parse(id), 1));
+        // Finalization has committed the history snapshot. Keep the receipt pending if
+        // file removal fails so reconciliation can retry without reading the original code.
+        var request = match["request"]!.Deserialize<ExecutionRequest>(Protocol.JsonOptions)!;
+        try
+        {
+            var exchange = Exchange;
+            if (Directory.Exists(exchange.Root))
+                foreach (var participant in request.Participants)
+                    await exchange.Delete(participant.Source.SourceKey);
+        }
+        catch (UnauthorizedAccessException error) { throw new IOException("Match source cleanup must be retried.", error); }
         await store.MarkMatchAcknowledged(id);
     }
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -358,7 +414,7 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
         // Applied summaries must never be recreated as games when an execution record is unavailable.
         if (item.Bool("completed"))
         {
-            await Acknowledge(item.Text("id"));
+            await Acknowledge(item);
             return;
         }
         var request = item["request"]!.Deserialize<ExecutionRequest>(Protocol.JsonOptions)!;

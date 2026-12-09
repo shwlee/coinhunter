@@ -1459,7 +1459,7 @@ footer > span:last-child {
   font-size: 12px;
   line-height: 1.35;
 }
-#opponent-history:not([hidden]) ~ .file-next-feedback {
+:is(#opponent-history, #opponent-registration):not([hidden]) ~ .file-next-feedback {
   min-height: calc(var(--feedback-gap) + var(--feedback-lines) * 1lh);
 }
 .setup-wizard #file-next-reason {
@@ -1625,7 +1625,8 @@ footer > span:last-child {
   min-width: 0;
   font-size: 13px;
 }
-#history-refresh {
+#history-refresh,
+#registered-refresh {
   margin-top: 4px;
   padding: 4px 8px;
   font-size: 11px;
@@ -1635,6 +1636,10 @@ footer > span:last-child {
 }
 .setup-wizard .settings-fields select {
   padding: 8px 6px;
+}
+.setup-wizard #participant-summary {
+  margin: 4px 0 0;
+  text-align: left;
 }
 .setup-wizard .dummy-note {
   margin: 3px 0;

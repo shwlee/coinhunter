@@ -22,6 +22,8 @@ public sealed class LanguagesController(AlgorithmLanguages languages, ExecutionC
                 javascriptReady = status["languages"]!.AsArray().Any(item => item!.Text("id") == "javascript" && item.Bool("enabled"));
             }
             catch (Exception error) when (error is ServiceFault or IOException or InvalidOperationException or System.Text.Json.JsonException || error is OperationCanceledException && !HttpContext.RequestAborted.IsCancellationRequested) { /* Do not advertise a language without an execution capability. */ }
-        return Ok(languages.Describe(ready, javascriptReady));
+        var capabilities = languages.Describe(ready, javascriptReady);
+        capabilities["registeredOpponents"] = true;
+        return Ok(capabilities);
     }
 }
