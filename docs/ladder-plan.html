@@ -247,6 +247,7 @@
         <a href="#season">시즌 운영</a>
         <a href="#admin">관리자 기능</a>
         <a href="#implementation">구현 순서</a>
+        <a href="#work-detail">단계별 상세 작업</a>
         <a href="#review">정책 결정 시점</a>
       </nav>
       <main>
@@ -482,6 +483,53 @@
             <li><div><strong>래더 홈과 경기 상세</strong> · FE·운영 API<p>참가·대표 코드 교체·직접 신청을 연결한다. 진행·종료 목록(각 10개)에서 같은 대결 상세를 열고 차전별 관전·결과·다시보기를 확인한다. 리더보드에서 배치 진행, 내 순위 이동과 지난 시즌 조회를 검증한다.</p></div></li>
             <li><div><strong>관리자 운영과 시즌 개방</strong> · 관리자 화면·통합 검증<p>관리자가 시즌·맵·매칭 설정과 무효 사유를 확인한다. 두 사용자 모두 로그아웃한 JS/C# 대결, 서버 재시작, 시즌 마감과 다음 시즌 전환을 검증하고 경기 기록·순위가 일치하면 자동 배정을 개방한다.</p></div></li>
           </ol>
+        </section>
+
+        <section id="work-detail">
+          <h2>단계별 상세 작업</h2>
+          <p class="intro">1단계는 기존 단일 경기로 시작한다. 각 단계를 펼치면 구현할 순서와 다음 단계로 넘기는 조건을 확인할 수 있다.</p>
+          <details class="card" open>
+            <summary><strong>1단계 · 단일 경기 기록 검증</strong></summary>
+            <p><a href="../backend/node/src/game/match.js">경기 이벤트 생성</a> · <a href="../backend/node/src/execution/jsonl-collector.js">JSONL 수집·완결</a> · <a href="../backend/node/src/execution/engine-host.js">최종 결과 저장</a> · <a href="../backend/src/CoinHunter.Execution.Host/Services/JournalRecovery.cs">부분 기록 복구</a></p>
+            <p>현행 출발점은 Node 엔진의 Match → MatchOutput → EventCollector → JSONL이다. 엔진은 started·action-started·action-completed·world-updated·finished를 기록하고, 실행 종료 시 결과 파일에 최종 점수와 기록 영수증을 남긴다. 이 단계의 산출물은 독립적으로 실행 가능한 기록 대조 테스트와 2단계에서 읽을 관람 데이터 계약이다.</p>
+            <ol><li><strong>기준 경기 만들기</strong> — integration/test/match-lifecycle.test.js의 제어 가능한 시계와 실행기, integration/test/execution-collector.test.js의 저장 어댑터를 활용한다. 테스트 맵에 시작 위치·동작 시간·입력 방향·난수열을 지정한다. 한 번 실행하면서 판정 직후의 GameState와 저장된 JSONL을 각각 수집한다. 엔진 상태는 대조의 기대값으로만 사용한다.</li><li><strong>이벤트별 대응표 작성</strong> — backend/node/src/game/match.js와 state.js를 기준으로 초기 타일·캐릭터·아이템, 이동 시작 위치와 목적지·종료 시각, 획득 후 점수·효과·벽, hurry up, 종료 사유가 어느 이벤트의 어느 필드에 있는지 표시한다. started를 경기 시간 0으로 삼고 엔진 시각과 수집 시각(timeMs)을 구분한다. 화면 스냅숏의 sequence와 저널의 seq도 별도로 취급한다.</li><li><strong>기록만 읽어 복원</strong> — started.game으로 초기화하고 action-started로 진행 중 동작을, action-completed·world-updated의 확정 보드로 도착과 환경 변화를 반영한다. 같은 시각에 발생한 두 획득은 엔진이 부여한 점수를 그대로 읽는다. 이벤트 순서와 경과 시간으로 중간 장면과 종료 장면을 복원하며 알고리즘이나 난수를 다시 호출하지 않는다.</li><li><strong>판정 경계 비교</strong> — 동일 코인에 동시 도착과 선후 도착, 망치 벽 파괴, 랜덤점프, 기믹 발생, hurry up 코인 제거를 각각 재현한다. 시작·이동 중·도착 직후·종료 시점의 플레이어 위치와 동작, 점수, 효과, 타일과 아이템을 비교한다. 실패하면 최초 불일치 시각·seq·필드·기대값·복원값을 출력한다.</li><li><strong>실제 파일과 장애 확인</strong> — 엔진 호스트를 거친 단일 경기에서 .jsonl의 마지막 seq와 .result.json의 recording.durableThroughSeq, 엔진 종료 사유·선수별 점수를 대조한다. 잘린 마지막 줄, 순번 누락·중복, 부분 파일, 결과 파일 누락도 검사한다. 판정 근거와 재생 가능 범위를 별도로 보고한다. 이전 형식은 복원 가능한 필드와 구간을 명시한다.</li><li><strong>누락 보완과 인계</strong> — 불일치가 확인된 필드만 엔진의 판정 지점에서 보완하고 기존 기록과 새 기록을 함께 검증한다. 재생에 쓸 필드를 명시적으로 선별해 원본 소스 참조·알고리즘 출력·디버그 로그를 제외한다. 정상 사례의 최초·중간·최종 상태 일치와 손상 사례의 탐지가 통과하면 2단계로 넘긴다.</li></ol>
+            <p>루트에서 실행할 기존 회귀 검증 명령</p><p><code>node --test integration/test/match-lifecycle.test.js integration/test/execution-collector.test.js integration/test/game.test.js</code></p><p>추가할 복원 사례와 실제 파일 왕복 검증도 함께 통과해야 한다.</p>
+          </details>
+          <details class="card">
+            <summary><strong>2단계 · 실시간 중계와 결과 리플레이</strong></summary>
+            <p>입력은 1단계 관람 데이터 계약이다. 산출물은 단일 경기용 읽기 전용 API와 공용 게임판 재생 화면이다.</p>
+            <ol><li><strong>조회 경로</strong> — 기존 운영 API의 소유자용 SSE와 기록 다운로드에서 관람용 필드와 권한을 분리한다. 진행 중 입장·재접속 시 최신 보드부터 구독하고 관전자 종료는 구독만 해제한다.</li><li><strong>완료 경기 재생</strong> — 차전 기록에 시각별 탐색 기준점을 두고 타임라인 앞뒤 이동·정방향 재생·일시정지·배속을 연결한다. 기록 준비 중, 부분 기록, 만료를 별도 상태로 표시한다.</li><li><strong>인수 검증</strong> — 두 창으로 같은 경기를 보며 한 창을 닫고 다른 창을 재접속한다. 완료 후 여러 시점으로 이동해 1단계 기대 장면과 비교한다. 기록 보관 기간과 동시 관람 목표는 이 단계 시작 전에 정한다.</li></ol>
+          </details>
+          <details class="card">
+            <summary><strong>3단계 · 시즌·참가·경기 소유권</strong></summary>
+            <p>산출물은 운영 BE의 시즌·참가·대결·차전 저장 모델과 참가자 권한이다.</p>
+            <ol><li><strong>저장 모델</strong> — 시즌과 참가 계정을 연결하고 대표 코드의 불변 버전을 참조한다. 대결 아래에 차전별 실행 ID·상태·기록 참조를 저장한다. 파일 어댑터와 PostgreSQL 마이그레이션에 같은 의미를 적용한다.</li><li><strong>실행 수명</strong> — 사용자 로그아웃 경로와 시즌 소유 경기를 분리한다. 참가 등록·코드 교체·양쪽 참가자 조회를 연결하고, C# 실행 준비의 사용자 범위 검사에서도 서버 소유 경기와 코드 소유자의 관계를 확인한다.</li><li><strong>인수 검증</strong> — 양쪽 로그아웃 후에도 준비한 경기가 계속되고 재로그인 후 양쪽이 조회할 수 있어야 한다. 제3자 조회와 관람자의 경기 중지 요청은 거부한다. 기존 개인 경기의 로그아웃 동작을 함께 검증한다.</li></ol>
+          </details>
+          <details class="card">
+            <summary><strong>4단계 · 두 차전 실행과 결과 확정</strong></summary>
+            <p>준비한 대진 하나로 서버 실행부터 결과 확정까지 연결한다.</p>
+            <ol><li><strong>대결 준비</strong> — 두 코드 버전·맵 버전·옵션을 고정하고, 시작 모서리를 바꾼 두 차전을 연결한다. 랜덤 기믹의 실제 발생 결과를 차전별 기록에 남긴다.</li><li><strong>마감 처리</strong> — 차전별 최종 점수가 확인되면 완료, 대결 마감 시 미완료면 무효로 표시한다. 완료 2개는 합산, 1개는 해당 점수, 0개는 대결 무효다. 동점은 무승부이며 무효 차전은 다시 실행하지 않는다.</li><li><strong>인수 검증</strong> — 차전 사이 코드 교체, 종료 통지 중복, 차전 중 서버 재시작을 재현한다. 고정 버전과 완료 판정을 보존하고 한 대결의 공식 결과가 한 번만 확정되는지 확인한다.</li></ol>
+          </details>
+          <details class="card">
+            <summary><strong>5단계 · 레이팅과 시즌 리더보드</strong></summary>
+            <p>입력은 4단계의 확정 결과다. 산출물은 집계와 시즌별 순위 조회 API다.</p>
+            <ol><li><strong>원자적 집계</strong> — 대결 ID로 중복 반영을 방지하고 두 참가자의 레이팅·승무패·배치 진행을 함께 갱신한다. 1개 차전만 완료된 대결도 1회, 전체 무효는 0회로 집계한다.</li><li><strong>순위 조회</strong> — 배치 완료 계정을 레이팅순으로 집계하고 공동 순위와 전일 마감 대비 변동을 산출한다. 내 순위의 페이지와 시즌 마감 당시의 대표 알고리즘·성적을 조회할 수 있게 한다.</li><li><strong>인수 검증</strong> — 첫 등재, 공동 2위 다음 4위, 10명 페이지 경계의 공동 순위, 중복 결과 수신, 다음 시즌 코드 교체 후 과거 순위 보존을 확인한다. 산식·배치 횟수·마감 시간대는 집계 구현 전에 정한다.</li></ol>
+          </details>
+          <details class="card">
+            <summary><strong>6단계 · 자동 매칭과 직접 신청</strong></summary>
+            <p>5단계 집계를 연결한 뒤 서버 배정을 활성화할 수 있는 상태로 만든다.</p>
+            <ol><li><strong>대기열과 예약</strong> — 정기 배정과 직접 신청에 같은 참가 자격·레이팅·반복 상대 규칙을 적용한다. 양쪽 참가자의 진행 대결과 일일 반영 한도를 함께 확인해 예약한다.</li><li><strong>경합과 재시작</strong> — 이중 클릭, 정기 배정과 직접 신청의 동시 발생, 예약 직후 재시작을 처리한다. 동일한 대결을 복구할 때 차전 중복 실행과 이중 집계를 검사한다.</li><li><strong>인수 검증</strong> — 참가자 2명·3명, 오프라인 상위권, 시즌 말 신규 참가로 시험한다. 상대 부족 시의 대기 처리, 반복 배정 제한과 양쪽 기회 상한은 이 단계 전에 정한다.</li></ol>
+          </details>
+          <details class="card">
+            <summary><strong>7단계 · 래더 홈과 경기 상세</strong></summary>
+            <p>산출물은 참가 등록부터 결과 분석과 다음 신청까지 이어지는 사용자 화면이다.</p>
+            <ol><li><strong>진입과 참가</strong> — 대표 코드 등록·교체, 자동 참가 안내, 직접 신청, 배치 진행과 내 순위 이동을 연결한다. 대기·진행 시 중복 신청을 방지한다.</li><li><strong>경기와 순위 탐색</strong> — 진행 목록과 종료 목록을 각각 10개씩 표시하고 동일한 대결 상세로 연결한다. 현재 차전은 실시간, 완료 차전은 타임라인으로 연다. 시즌 선택과 내 순위 이동을 리더보드에 연결한다.</li><li><strong>인수 검증</strong> — 2차전 중에 1차전 다시보기, 대결 종료 시 목록 이동, 상세를 열어 둔 동안의 결과 반영, 무효 사유·만료 기록 표시를 두 계정으로 검증한다.</li></ol>
+          </details>
+          <details class="card">
+            <summary><strong>8단계 · 관리자 운영과 시즌 개방</strong></summary>
+            <p>산출물은 관리자 운영 화면과 시즌 개방 여부를 판단할 통합 검증 결과다.</p>
+            <ol><li><strong>시즌 운영</strong> — 시즌 생성·시작·마감, 맵·기믹·매칭 설정, 대기열·무효 사유 조회와 참가 제한을 연결한다. 마감 중인 대결의 귀속 기준에 따라 순위를 보관한다.</li><li><strong>운영 리허설</strong> — 로컬 PostgreSQL과 영속 기록 경로로 일반 경기와 JS/C# 래더를 함께 실행한다. 참가자 로그아웃, BE 재시작, 부분 기록, 시즌 전환을 거쳐 양쪽 기록·재생 가능 범위·공식 순위를 대조한다.</li><li><strong>개방 판단</strong> — 시즌 설정과 보관·복구 절차를 확인하고 사전에 정한 동시 실행·관람 목표에서 일반 경기와 래더를 검증한다. 무효 차전 재실행이나 중복 집계가 없고 운영자가 원인을 조회할 수 있으면 자동 배정을 개방한다.</li></ol>
+          </details>
         </section>
 
         <section id="review">
