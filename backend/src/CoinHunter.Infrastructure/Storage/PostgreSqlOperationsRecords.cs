@@ -7,6 +7,46 @@ namespace CoinHunter.Infrastructure.Storage;
 public sealed partial class PostgreSqlAccountStore
 {
     private const string ActiveAlgorithm = "payload->>'deletedAt' IS NULL";
+    private const string PublicationId = "a.payload->'publication'->>'id'";
+    private static string ActiveOpponents => $"""
+        FROM {Schema}.algorithms a JOIN {Schema}.users u ON u.id = a.owner_id
+        WHERE a.payload->>'deletedAt' IS NULL AND {PublicationId} IS NOT NULL
+        AND a.owner_id <> $1 AND u.payload->'active' = 'true'::jsonb
+        """;
+
+    public Task<JsonObject[]> ListOpponents(string owner) => ReadDatabase(async () =>
+    {
+        await using var command = database.CreateCommand($"""
+            SELECT jsonb_build_object(
+                'id', a.payload->'publication'->'id', 'revision', a.payload->'publication'->'revision',
+                'name', a.payload->'publication'->'name', 'language', a.payload->'publication'->'language',
+                'nickname', COALESCE(u.payload->>'nickname', '플레이어'))
+            {ActiveOpponents} ORDER BY a.ordinal
+            """);
+        AddParameters(command, owner);
+        return (await ReadRecords(command)).ToArray();
+    });
+
+    private static string OpponentLookup => $"""
+        SELECT a.payload->'publication' {ActiveOpponents} AND {PublicationId} = $2
+        """;
+
+    public async Task<AlgorithmPublication> FindOpponent(string owner, string id, int revision)
+    {
+        var row = await Lookup(OpponentLookup, owner, id);
+        if (row is null || row.Int("revision") != revision) throw AlgorithmPublication.Unavailable();
+        return AlgorithmPublication.Read(row);
+    }
+
+    public Task<JsonObject?> SetPublication(string owner, string id, int? revision, string? expectedPublicationId) =>
+        WriteTransaction(async (connection, transaction) =>
+        {
+            await RequireActiveWriter(connection, transaction, owner);
+            var item = await ReadAlgorithmForWrite(connection, transaction, owner, id);
+            var result = AlgorithmPublication.Change(item, revision, expectedPublicationId);
+            await WriteRecord(connection, transaction, "algorithms", item!);
+            return result;
+        });
 
     public Task<JsonObject?> FindActiveUser(string id) =>
         Lookup($"SELECT payload FROM {Schema}.users WHERE id = $1 AND payload->'active' = 'true'::jsonb", id);
@@ -107,12 +147,9 @@ public sealed partial class PostgreSqlAccountStore
             source.RequireCurrent(userId is null ? null : await ReadAlgorithmForWrite(connection, transaction, userId, source.Id));
         if (opponent is not null)
         {
-            await using var command = new NpgsqlCommand($"""
-                SELECT a.payload FROM {Schema}.algorithms a JOIN {Schema}.users u ON u.id = a.owner_id
-                WHERE a.payload->'publication'->>'id' = $1 AND a.owner_id <> $2 AND u.payload->'active' = 'true'::jsonb
-                """, connection, transaction);
-            AddParameters(command, opponent.Id, userId ?? "");
-            if (userId is null || AlgorithmPublication.From(await ReadOne(command)) != opponent)
+            await using var command = new NpgsqlCommand(OpponentLookup, connection, transaction);
+            AddParameters(command, userId ?? "", opponent.Id);
+            if (userId is null || await ReadOne(command) is not { } row || AlgorithmPublication.Read(row) != opponent)
                 throw AlgorithmPublication.Unavailable();
         }
         await WriteRecord(connection, transaction, "matches", match, insertOnly: true);

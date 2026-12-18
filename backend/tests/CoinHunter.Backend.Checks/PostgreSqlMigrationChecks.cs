@@ -89,11 +89,22 @@ internal static class PostgreSqlMigrationChecks
         Require(await Scalar<bool>(database, "SELECT to_regclass('coinhunter_operations.history_owner_played_at') IS NOT NULL"),
             "Upgrade did not add the history index.");
 
-        if (target == 5)
+        if (target == 6)
         {
+            await Execute(database, "ALTER INDEX coinhunter_operations.algorithms_active_publication_id RENAME TO algorithms_publication_test");
+            await ExpectFault(() => PostgreSqlAccountStore.GetSchemaStatus(connectionString), "operations_database_schema");
             await Execute(database, """
+                DROP INDEX coinhunter_operations.algorithms_publication_test;
+                DELETE FROM coinhunter_operations.schema_version WHERE version = 6;
+                """);
+            Require((await PostgreSqlAccountStore.GetSchemaStatus(connectionString)) is { CurrentVersion: 5, IsCurrent: false },
+                "A schema without the publication index was not reported as pending.");
+            Require((await PostgreSqlAccountStore.Migrate(connectionString)).IsCurrent && await Scalar<string>(database, records) == before,
+                "Upgrading v5 to the publication index changed existing operation records.");
+            await Execute(database, """
+                DROP INDEX coinhunter_operations.algorithms_active_publication_id;
                 DROP INDEX coinhunter_operations.algorithms_active_owner_ordinal;
-                DELETE FROM coinhunter_operations.schema_version WHERE version = 5;
+                DELETE FROM coinhunter_operations.schema_version WHERE version >= 5;
                 """);
             Require((await PostgreSqlAccountStore.GetSchemaStatus(connectionString)) is { CurrentVersion: 4, IsCurrent: false },
                 "A pre-deletion schema was not reported as pending.");
@@ -101,6 +112,7 @@ internal static class PostgreSqlMigrationChecks
                 "Upgrading v4 to the soft deletion schema changed existing operation records.");
             await Execute(database, """
                 DROP TABLE coinhunter_operations.map_display_order, coinhunter_operations.maps, coinhunter_operations.map_revisions;
+                DROP INDEX coinhunter_operations.algorithms_active_publication_id;
                 DROP INDEX coinhunter_operations.algorithms_active_owner_ordinal;
                 DELETE FROM coinhunter_operations.schema_version WHERE version >= 4;
                 """);

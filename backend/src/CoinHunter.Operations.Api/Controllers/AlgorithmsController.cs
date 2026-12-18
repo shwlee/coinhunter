@@ -25,6 +25,15 @@ public sealed class AlgorithmsController(SessionService sessions, AccountService
         var user = await sessions.Require(HttpContext);
         var owner = user.Text("id");
         int? revision = null;
+        var expected = Request.Query["expectedPublicationId"];
+        if (expected.Count != 1) throw new ServiceFault(400, "확인한 등록 상태를 지정하세요.");
+        string? expectedPublicationId = null;
+        if (!string.IsNullOrEmpty(expected[0]))
+        {
+            if (!Guid.TryParseExact(expected[0], "D", out var publicationId) || publicationId == Guid.Empty)
+                throw new ServiceFault(400, "확인한 등록 ID를 지정하세요.");
+            expectedPublicationId = publicationId.ToString();
+        }
         if (HttpMethods.IsPut(Request.Method))
         {
             var payload = await RequestInput.Json(Request, 4096);
@@ -32,7 +41,8 @@ public sealed class AlgorithmsController(SessionService sessions, AccountService
             var algorithm = await accounts.Algorithm(owner, id.ToString());
             languages.Require(algorithm.Text("language", "javascript"), true);
         }
-        var publication = await store.SetPublication(owner, id.ToString(), revision);
+        else if (expectedPublicationId is null) throw new ServiceFault(400, "해제할 등록 ID를 지정하세요.");
+        var publication = await store.SetPublication(owner, id.ToString(), revision, expectedPublicationId);
         return Ok(new { publication });
     }
 
@@ -169,7 +179,8 @@ public sealed class AlgorithmsController(SessionService sessions, AccountService
         var page = limit is null && cursor is null ? null : new HistoryPage(limit ?? 50, HistoryCursor.Decode(cursor));
         if (page?.After is null)
         {
-            try { await matches.Refresh(); } catch (ServiceFault fault) when (fault.Status is 429 or 503) { }
+            try { await matches.RefreshHistory(new ExecutionScope { Kind = "user", SubjectId = Guid.Parse(user.Text("id")) }); }
+            catch (ServiceFault fault) when (fault.Status is 429 or 503) { }
         }
         var list = await accounts.History(user.Text("id"), page);
         return page is null ? Ok(new { history = list.Items }) : Ok(new { history = list.Items, nextCursor = list.NextCursor?.Encode() });

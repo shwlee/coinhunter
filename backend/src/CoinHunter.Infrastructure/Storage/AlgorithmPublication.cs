@@ -8,15 +8,26 @@ public sealed record AlgorithmPublication(string Id, int Revision, string Name, 
     {
         if (algorithm is null || !OperationsRecords.IsActiveAlgorithm(algorithm) ||
             algorithm["publication"] is not JsonObject publication) return null;
-        return new(publication.Text("id"), publication.Int("revision"), publication.Text("name"),
-            publication.Text("language"), Guid.Parse(publication.Text("sourceKey")), publication.Text("sourceHash"));
+        return Read(publication);
     }
 
-    internal static JsonObject Set(JsonObject? algorithm, int revision)
+    internal static AlgorithmPublication Read(JsonObject publication) =>
+        new(publication.Text("id"), publication.Int("revision"), publication.Text("name"),
+            publication.Text("language"), Guid.Parse(publication.Text("sourceKey")), publication.Text("sourceHash"));
+
+    internal static JsonObject? Change(JsonObject? algorithm, int? revision, string? expectedPublicationId)
     {
         if (algorithm is null || !OperationsRecords.IsActiveAlgorithm(algorithm))
             throw new ServiceFault(404, "알고리즘을 찾을 수 없습니다.");
-        if (revision < 1 || algorithm.Int("revision") != revision)
+        var current = From(algorithm);
+        if (current?.Id != expectedPublicationId)
+            throw new ServiceFault(409, "다른 창에서 등록 상태가 변경됐습니다. 최신 등록을 확인하세요.", "publication_changed");
+        if (revision is null)
+        {
+            algorithm.Remove("publication");
+            return null;
+        }
+        if (revision.Value < 1 || algorithm.Int("revision") != revision.Value)
             throw new ServiceFault(409, "코드 목록을 새로 불러온 뒤 등록하세요.");
         var validation = algorithm["validation"];
         if ((validation.Text("state") is not ("passed" or "warning")) ||
@@ -24,11 +35,11 @@ public sealed record AlgorithmPublication(string Id, int Revision, string Name, 
             !Guid.TryParse(algorithm.Text("sourceKey"), out _) || algorithm.Text("sourceHash").Length != 64 ||
             validation.Text("sourceHash") != algorithm.Text("sourceHash"))
             throw new ServiceFault(409, "코드 검사를 통과한 저장 버전만 등록할 수 있습니다.");
-        if (From(algorithm) is not { Revision: var current } || current != revision)
+        if (current?.Revision != revision.Value)
             algorithm["publication"] = new JsonObject
             {
                 ["id"] = Guid.NewGuid().ToString(),
-                ["revision"] = revision,
+                ["revision"] = revision.Value,
                 ["name"] = algorithm.Text("name"),
                 ["language"] = algorithm.Text("language", "javascript"),
                 ["sourceKey"] = algorithm.Text("sourceKey"),

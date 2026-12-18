@@ -116,15 +116,17 @@ public sealed partial class PostgreSqlAccountStore : IAccountStore, IDisposable
         catch (TimeoutException) { throw Unavailable(); }
     }
 
-    public async Task<JsonObject[]> PendingMatches()
+    public async Task<JsonObject[]> PendingMatches(string? owner = null)
     {
         try
         {
+            var ownerFilter = owner is null ? "" : " AND payload->>'owner' = $1";
             await using var command = database.CreateCommand($"""
                 SELECT payload FROM {Schema}.matches
-                WHERE payload->>'completed' IS DISTINCT FROM 'true' OR payload->>'acknowledged' IS DISTINCT FROM 'true'
+                WHERE (payload->>'completed' IS DISTINCT FROM 'true' OR payload->>'acknowledged' IS DISTINCT FROM 'true'){ownerFilter}
                 ORDER BY ordinal
                 """);
+            if (owner is not null) AddParameters(command, owner);
             await using var reader = await command.ExecuteReaderAsync();
             var results = new List<JsonObject>();
             while (await reader.ReadAsync())

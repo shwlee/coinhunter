@@ -685,8 +685,9 @@ async function updatePublication(remove) {
   const status = $('publication-status');
   buttons.forEach((button) => (button.disabled = true));
   try {
+    const query = new URLSearchParams({ expectedPublicationId: item.publication?.id || '' });
     const { publication } = await api(
-      `/api/algorithms/${encodeURIComponent(item.id)}/publication`,
+      `/api/algorithms/${encodeURIComponent(item.id)}/publication?${query}`,
       remove
         ? { method: 'DELETE' }
         : { method: 'PUT', body: JSON.stringify({ revision: item.revision }) },
@@ -697,6 +698,7 @@ async function updatePublication(remove) {
   } catch (error) {
     status.textContent = error.message;
     status.hidden = false;
+    if (error.status === 409) void refresh('codes');
   } finally {
     buttons.forEach((button, index) => (button.disabled = disabled[index]));
   }

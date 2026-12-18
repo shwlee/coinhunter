@@ -282,10 +282,18 @@ internal static class PostgreSqlMigrations
                 AND pg_catalog.pg_get_indexdef(i.indexrelid, 1, true) = 'owner_id'
                 AND pg_catalog.pg_get_indexdef(i.indexrelid, 2, true) = 'ordinal'
                 AND pg_catalog.pg_get_expr(i.indpred, i.indrelid) = '((payload ->> ''deletedAt''::text) IS NULL)'
+            ) AND EXISTS (
+                SELECT 1 FROM pg_catalog.pg_index AS i
+                WHERE i.indexrelid = to_regclass('{Schema}.algorithms_active_publication_id')
+                AND i.indrelid = to_regclass('{Schema}.algorithms')
+                AND i.indisvalid AND i.indisready AND i.indisunique AND i.indnkeyatts = 1
+                AND pg_catalog.pg_get_indexdef(i.indexrelid, 1, true) = '((payload -> ''publication''::text) ->> ''id''::text)'
+                AND pg_catalog.pg_get_expr(i.indpred, i.indrelid) =
+                    '(((payload ->> ''deletedAt''::text) IS NULL) AND (((payload -> ''publication''::text) ->> ''id''::text) IS NOT NULL))'
             )
             """, connection, transaction);
         if (!Equals(await command.ExecuteScalarAsync(cancellationToken), true))
-            throw InvalidHistory("DB에 활성 알고리즘 목록 인덱스가 없습니다.");
+            throw InvalidHistory("DB에 활성 알고리즘 또는 대결 등록 인덱스가 없습니다.");
     }
 
     private static async Task RecordBaseline(NpgsqlConnection connection, NpgsqlTransaction transaction, Migration baseline, bool legacy)

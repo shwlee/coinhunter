@@ -47,15 +47,12 @@ public interface IAccountStore
     }, "users", "algorithms");
     Task<AlgorithmPublication> FindOpponent(string owner, string id, int revision) => Read(data =>
         RequireOpponent(data, owner, id, revision), "users", "algorithms");
-    Task<JsonObject?> SetPublication(string owner, string id, int? revision) => Change(data =>
+    Task<JsonObject?> SetPublication(string owner, string id, int? revision, string? expectedPublicationId) => Change(data =>
     {
         RequireActiveWriter(data, owner);
         var item = OperationsRecords.Rows(data, "algorithms").SingleOrDefault(row =>
-            row.Text("id") == id && row.Text("ownerId") == owner && OperationsRecords.IsActiveAlgorithm(row))
-            ?? throw new ServiceFault(404, "알고리즘을 찾을 수 없습니다.");
-        if (revision.HasValue) return Task.FromResult<JsonObject?>(AlgorithmPublication.Set(item, revision.Value));
-        item.Remove("publication");
-        return Task.FromResult<JsonObject?>(null);
+            row.Text("id") == id && row.Text("ownerId") == owner);
+        return Task.FromResult(AlgorithmPublication.Change(item, revision, expectedPublicationId));
     }, "users", "algorithms");
 
     private static AlgorithmPublication RequireOpponent(JsonObject data, string owner, string id, int revision)
@@ -118,8 +115,9 @@ public interface IAccountStore
         JsonData.Array(data, "matches").Add(match);
         return Task.FromResult(true);
     }, source is null && opponent is null ? ["users", "matches"] : ["users", "matches", "algorithms"]);
-    Task<JsonObject[]> PendingMatches() => Read(data => OperationsRecords.Rows(data, "matches")
-        .Where(item => !item.Bool("completed") || !item.Bool("acknowledged")).Select(item => item.CloneObject()).ToArray(), "matches");
+    Task<JsonObject[]> PendingMatches(string? owner = null) => Read(data => OperationsRecords.Rows(data, "matches")
+        .Where(item => (owner is null || item.Text("owner") == owner) && (!item.Bool("completed") || !item.Bool("acknowledged")))
+        .Select(item => item.CloneObject()).ToArray(), "matches");
     Task FinalizeMatch(MatchCompletion completion) => Change(data =>
     {
         var match = JsonData.Find(data, "matches", completion.Id);

@@ -1104,6 +1104,8 @@ try {
     await gamePage.click('#start-button');
     const preparedResponse = await preparedDuel;
     const { id: publicMatchId, players } = await preparedResponse.json();
+    const publicationPath = base + `/api/algorithms/${publishedAlgorithm.id}/publication`;
+    const oldPublicationPath = publicationPath + `?expectedPublicationId=${opponent.id}`;
     assert.deepEqual(
       players.map((player) => player.role),
       ['current', 'opponent', 'bot', 'bot'],
@@ -1115,12 +1117,7 @@ try {
       (response) =>
         response.url().endsWith(`/api/matches/${publicMatchId}/start`) && response.status() === 200,
     );
-    assert.equal(
-      (
-        await page.request.delete(base + `/api/algorithms/${publishedAlgorithm.id}/publication`)
-      ).status(),
-      200,
-    );
+    assert.equal((await page.request.delete(oldPublicationPath)).status(), 200);
     await started;
     await gamePage.locator('#result-podium').waitFor({ timeout: 120000 });
     assert.match(
@@ -1156,6 +1153,40 @@ try {
       },
     });
     assert.equal((await expired.json()).code, 'opponent_unavailable');
+
+    const staleReplace = await page.request.put(oldPublicationPath, { data: { revision: 2 } });
+    assert.equal(staleReplace.status(), 409);
+    assert.equal((await staleReplace.json()).code, 'publication_changed');
+    const replacement = await page.request.put(publicationPath + '?expectedPublicationId=', {
+      data: { revision: 2 },
+    });
+    assert.equal(replacement.status(), 200);
+    const { publication } = await replacement.json();
+    const staleRemoval = await page.request.delete(oldPublicationPath);
+    assert.equal(staleRemoval.status(), 409);
+    assert.equal((await staleRemoval.json()).code, 'publication_changed');
+    const current = await (await gamePage.request.get(base + '/api/algorithm-opponents')).json();
+    assert.deepEqual(
+      current.opponents.map((item) => item.id),
+      [publication.id],
+    );
+
+    // Replay the same standings with an infrastructure failure to check the result message.
+    snapshot.game.reason = 'recording-failure';
+    await gamePage.route(matchPath + '/events', (route) =>
+      route.fulfill({
+        contentType: 'text/event-stream',
+        body: `event: snapshot\ndata: ${JSON.stringify(snapshot)}\n\n`,
+      }),
+    );
+    await gamePage.evaluate((id) => sessionStorage.setItem('coinhunter-match', id), publicMatchId);
+    await gamePage.reload();
+    await gamePage.locator('#result-podium').waitFor({ state: 'visible' });
+    assert.match(await gamePage.locator('#arena-message p').textContent(), /경기 기록 저장에 실패/);
+    assert.doesNotMatch(
+      await gamePage.locator('#arena-message p').textContent(),
+      /승리|무승부|패배/,
+    );
     await challenger.close();
   }
 

@@ -1061,7 +1061,7 @@ async function verifyOperationsImport(postgres) {
     );
     const algorithmPath = '/api/algorithms/' + algorithm.id;
     const { publication } = expect(
-      await admin(algorithmPath + '/publication', {
+      await admin(algorithmPath + '/publication?expectedPublicationId=', {
         ...json({ revision: algorithm.revision }),
         method: 'PUT',
       }),

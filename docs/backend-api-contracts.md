@@ -46,7 +46,8 @@
 - 알고리즘 저장은 `name`, 갱신 시 `revision`을 사용하고 충돌은 409다. 사용자 관리의 expected 상태와 맵의 expectedRevision/expected 게시 상태도 유지한다.
 - 맵은 schemaVersion/id/revision/name/description/columns/rows/tiles/settings와 draft/published·enabled·표시 순서를 유지한다. 배열의 타일/방향/아이템 의미는 기존 규약을 사용한다.
 - 경기 준비·생성 입력에는 `mapId`, `dummyCount`, `blackMatter`, `destroyWalls`, `startSlot`, `characterId`, `mode`와 현재 코드의 `source` 또는 `algorithmId`가 들어간다. `practice`는 봇 0~3명을 허용한다. `duel`은 본인 `opponentHistoryId`, `public-duel`은 `opponentRegistrationId`와 `opponentRegistrationVersion`을 사용하며 둘 다 봇 0~2명을 허용한다.
-- 등록 PUT은 `{revision}`에 검사에 통과한 저장 버전 번호를 받고 `{publication}`을 반환한다. DELETE 응답은 `{publication:null}`이다. 로그인 사용자에게 제공하는 `{opponents}`의 각 항목은 `id`, `revision`, `name`, `language`, `nickname`으로 구성된다. `/api/languages`의 `registeredOpponents`가 켜진 서버에서 이 API를 사용할 수 있다.
+- 등록 PUT은 `{revision}`에 검사에 통과한 저장 버전 번호를 받고 `{publication}`을 반환한다. PUT과 DELETE는 `expectedPublicationId`에 화면에서 확인한 등록 ID를 보낸다. 최초 등록 PUT은 빈 값을 보낸다. 등록 상태가 달라졌으면 `409 publication_changed`를 반환한다. DELETE 성공 응답은 `{publication:null}`이다.
+- 로그인 사용자에게 제공하는 `{opponents}`의 각 항목은 `id`, `revision`, `name`, `language`, `nickname`으로 구성된다. `/api/languages`의 `registeredOpponents`가 켜진 서버에서 이 API를 사용할 수 있다.
 - 선택한 등록이 경기 승인 전에 해제되거나 교체되면 `409 opponent_unavailable`을 반환한다. 이미 승인된 경기는 확보한 소스로 진행한다. 다른 사람과의 대결에서 요청자에게 전달하는 스냅샷, 실시간 이벤트, JSONL에는 상대 디버그 출력, 상세 오류와 원문 참조를 제외한다. 경기 이력은 상대 이름·점수와 봇 수를 보관하고, 정상 종료한 대결에는 승패도 기록한다.
 - 생성 응답은 201 `{id}`다. 조회와 SSE의 snapshot은 `{sequence,game,logs}`다. game의 serverTime과 액션 startedAt/endsAt는 같은 단조 시간 기준의 ms 숫자로 유지하고 UTC 날짜 문자열로 바꾸지 않는다. 메타데이터의 저장 시각과 구분한다.
 - 공개 오류는 `{error}`의 읽기 가능한 메시지를 유지한다. 진단 경로의 diagnostic·offset/line/column·단계/로그/생략 수는 기존 의미를 보존한다. -1은 정상 방향값이며 timeout/exception/invalid-result 상태와 구분한다.

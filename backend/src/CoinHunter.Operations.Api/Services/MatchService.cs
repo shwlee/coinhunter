@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -12,10 +11,8 @@ namespace CoinHunter.Operations.Api.Services;
 public sealed class MatchService(IAccountStore store, AccountService accounts, IMapStore maps, GameContent content, StorageSettings storage, ExecutionClient execution, AlgorithmValidationService validation, IConfiguration? configuration = null) : BackgroundService
 {
     private readonly AlgorithmLanguages languagePolicy = new(configuration ?? new ConfigurationBuilder().Build());
-    private readonly SemaphoreSlim creation = new(1);
-    private readonly SemaphoreSlim reconciliation = new(1);
-    private readonly SemaphoreSlim applying = new(1);
-    private readonly ConcurrentDictionary<(string Owner, Guid RequestKey), TaskCompletionSource> preparations = new();
+    private readonly KeyedGate creation = new();
+    private readonly KeyedGate applying = new();
     private FileSourceStore Exchange => new(storage.ExchangeRoot);
     private static string Owner(ExecutionScope scope) => scope.Kind + ":" + scope.SubjectId;
     internal static Guid HistorySourceKey(string id) =>
@@ -23,33 +20,20 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
     public async Task<string> Create(ExecutionScope scope, JsonObject input, SourceReference? upload, string? idempotencyKey) =>
         (await CreateMatch(scope, input, upload, idempotencyKey, waitForStart: false)).Id;
 
-    public async Task<(string Id, JsonArray? Players)> Prepare(ExecutionScope scope, JsonObject input, SourceReference? upload, string? idempotencyKey, CancellationToken token = default)
-    {
-        var key = (Owner: Owner(scope), RequestKey: Guid.TryParseExact(idempotencyKey, "D", out var requestKey) ? requestKey : Guid.Empty);
-        var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var tracked = key.RequestKey != Guid.Empty && preparations.TryAdd(key, finished);
-        try { return await CreateMatch(scope, input, upload, idempotencyKey, waitForStart: true, token: token); }
-        finally
-        {
-            if (tracked)
-            {
-                preparations.TryRemove(key, out _);
-                finished.SetResult();
-            }
-        }
-    }
+    public Task<(string Id, JsonArray? Players)> Prepare(ExecutionScope scope, JsonObject input, SourceReference? upload, string? idempotencyKey, CancellationToken token = default) =>
+        CreateMatch(scope, input, upload, idempotencyKey, waitForStart: true, token: token);
 
     private async Task<(string Id, JsonArray? Players)> CreateMatch(ExecutionScope scope, JsonObject input, SourceReference? upload, string? idempotencyKey, bool waitForStart, CancellationToken token = default)
     {
         var staged = new HashSet<Guid>(); if (upload is not null) staged.Add(upload.SourceKey);
         var committed = false;
-        var entered = false;
+        IDisposable? ownerLease = null;
         try
         {
-            await creation.WaitAsync(token);
-            entered = true;
+            var owner = Owner(scope);
+            ownerLease = await creation.Enter(owner, token);
             token.ThrowIfCancellationRequested();
-            var owner = Owner(scope); var mode = input.Text("mode", "practice"); var dummy = input.Int("dummyCount", -1); var slot = input.Int("startSlot"); var character = input.Text("characterId", "pengko");
+            var mode = input.Text("mode", "practice"); var dummy = input.Int("dummyCount", -1); var slot = input.Int("startSlot"); var character = input.Text("characterId", "pengko");
             var duel = mode != "practice";
             var publicDuel = mode == "public-duel";
             if (mode is not ("practice" or "duel" or "public-duel") || dummy < 0 || dummy > (duel ? 2 : 3) || slot is < 0 or > 3 || !new[] { "pengko", "nyangtami", "dino", "lumi" }.Contains(character) || input["blackMatter"] is null || input["destroyWalls"] is null)
@@ -217,7 +201,7 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
         finally
         {
             try { if (!committed) foreach (var key in staged) await Exchange.Delete(key); }
-            finally { if (entered) creation.Release(); }
+            finally { ownerLease?.Dispose(); }
         }
     }
     private static string Fingerprint(JsonObject input, IEnumerable<string> hashes, IReadOnlyList<string> languages)
@@ -244,8 +228,8 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
     public async Task CancelPreparation(ExecutionScope scope, Guid requestKey)
     {
         var owner = Owner(scope);
-        // Wait for this disconnected prepare to complete its cleanup, even if it was committing.
-        if (preparations.TryGetValue((owner, requestKey), out var pending)) await pending.Task;
+        // Wait for any preparation already in progress for this owner to settle.
+        using var lease = await creation.Enter(owner);
         // Also handles a 201 that the server sent before the browser could read it.
         var match = await store.FindMatchRequest(owner, requestKey);
         if (match is not null && match.Bool("waitForStart") && !match.Bool("startRequested") && !match.Bool("completed"))
@@ -317,15 +301,14 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
         if (view["result"] is not JsonObject result) return;
         if(view["resultFinalized"] is null)throw new ServiceFault(503,"실행 서비스의 결과 확정 계약이 일치하지 않습니다. 운영·실행 서비스를 함께 업데이트하세요.");
         if(!view["resultFinalized"]!.GetValue<bool>())return;
-        await applying.WaitAsync();
-        try
+        using (await applying.Enter(item.Text("id")))
         {
             item = await store.FindMatch(item.Text("id")) ?? throw new ServiceFault(404, "게임을 찾을 수 없습니다.");
             var id = item.Text("id"); var hash = Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(result.ToJsonString())));
             var snapshot = (result["snapshot"] as JsonObject ?? view["snapshot"] as JsonObject)?.CloneObject();
-            var reason = snapshot?["game"]?.Text("reason") ?? "";
-            if (string.IsNullOrEmpty(reason)) reason = result.Text("reason", "runtime-failure");
-            if (snapshot?["game"] is JsonObject game && game.Text("status") != "finished")
+            var reason = result.Text("reason");
+            if (string.IsNullOrEmpty(reason)) reason = snapshot?["game"]?.Text("reason", "runtime-failure") ?? "runtime-failure";
+            if (snapshot?["game"] is JsonObject game && (game.Text("status") != "finished" || game.Text("reason") != reason))
             {
                 game["status"] = "finished"; game["reason"] = reason; snapshot["sequence"] = snapshot.Int("sequence") + 1;
             }
@@ -365,7 +348,6 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
             await store.FinalizeMatch(new(id, hash, snapshot, result["recording"], history));
             await Acknowledge(item);
         }
-        finally { applying.Release(); }
     }
     private async Task Acknowledge(JsonObject match)
     {
@@ -393,21 +375,25 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
             try { await Task.Delay(500, stoppingToken); } catch (OperationCanceledException) { break; }
         }
     }
-    public async Task Refresh()
+    public Task RefreshHistory(ExecutionScope scope) => Refresh(Owner(scope));
+
+    public async Task Refresh(string? owner = null)
     {
-        await creation.WaitAsync();
-        await reconciliation.WaitAsync();
-        try
+        var pending = await store.PendingMatches(owner);
+        foreach (var item in pending)
         {
-            var pending = await store.PendingMatches();
-            foreach (var item in pending)
+            var itemOwner = item.Text("owner");
+            using var lease = await creation.Enter(itemOwner, skipBusy: true);
+            if (lease is null) continue;
+            try
             {
-                try { await Reconcile(item); }
-                catch (Exception error) when (error is ServiceFault or HttpRequestException or IOException or OperationCanceledException or JsonException or InvalidOperationException)
-                { /* Retain this receipt for retry; one game must not starve later owners. */ }
+                var current = await store.FindMatch(item.Text("id"), itemOwner);
+                if (current is not null && (!current.Bool("completed") || !current.Bool("acknowledged")))
+                    await Reconcile(current);
             }
+            catch (Exception error) when (error is ServiceFault or HttpRequestException or IOException or OperationCanceledException or JsonException or InvalidOperationException)
+            { /* Retain this receipt for retry; one game must not starve later owners. */ }
         }
-        finally { reconciliation.Release(); creation.Release(); }
     }
     private async Task Reconcile(JsonObject item)
     {

@@ -792,21 +792,27 @@ function renderInfo() {
     $('replay-hint').hidden = showingMessage;
     const message = $('arena-message');
     const title = message.querySelector('strong');
-    title.textContent = game.reason === 'user-stopped' ? '경기를 종료했습니다' : '최종 경기 결과';
+    const completed = game.reason === 'coins-collected';
+    title.textContent = completed ? '최종 경기 결과' : '경기를 종료했습니다';
     const detail = message.querySelector('p');
     const rival = game.players.find((player) => ['previous', 'opponent'].includes(player.role));
     const myScore = game.players[0]?.score ?? 0;
-    detail.textContent =
-      {
-        'runtime-failure': '실행 환경 오류로 경기가 종료되었습니다.',
-        'all-players-disabled':
-          '모든 알고리즘의 실행이 중단되었습니다. 작업실에서 실패 원인과 코드를 확인하세요.',
-        'runner-cleanup-unconfirmed':
-          '실행기 자원 회수를 확인하지 못해 게임을 종료했습니다. 운영자 확인이 필요합니다.',
-      }[game.reason] ||
-      (rival && game.reason !== 'user-stopped'
+    detail.textContent = completed
+      ? rival
         ? `대결 ${myScore === rival.score ? '무승부' : myScore > rival.score ? '승리' : '패배'} · ${myScore} 대 ${rival.score}`
-        : '');
+        : ''
+      : ({
+          'user-stopped': '',
+          'recording-failure': '경기 기록 저장에 실패해 경기를 종료했습니다.',
+          'resource-memory-limit': '실행 메모리 한도를 초과해 경기를 종료했습니다.',
+          'runtime-failure': '실행 환경 오류로 경기가 종료되었습니다.',
+          'all-players-disabled':
+            '모든 알고리즘의 실행이 중단되었습니다. 작업실에서 실패 원인과 코드를 확인하세요.',
+          'runner-cleanup-unconfirmed':
+            '실행기 자원 회수를 확인하지 못해 게임을 종료했습니다. 운영자 확인이 필요합니다.',
+          'resource-cleanup-unconfirmed':
+            '실행기 자원 회수를 확인하지 못해 게임을 종료했습니다. 운영자 확인이 필요합니다.',
+        }[game.reason] ?? '경기가 정상적으로 끝나지 않아 승패를 판정할 수 없습니다.');
     detail.hidden = !detail.textContent;
   }
   $('rank-panel').hidden = preparing && !countdownPlayers;

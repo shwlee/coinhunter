@@ -92,6 +92,44 @@ internal static class CSharpAdmissionRecoveryChecks
         Check(File.Exists(exchange.PathFor(uncertainSource.SourceKey)), "Ambiguous failure discarded a possibly active source.");
         await operations.Stop(uncertain.Text("id"), scope);
         Check(await Completed(Guid.Parse(uncertain.Text("id"))), "Ambiguous admission could not be cancelled safely.");
+
+        var otherScope = scope with { SubjectId = other };
+        transport.RejectionCode = Protocol.AdmissionRejectedCode;
+        transport.PausedOwner = owner;
+        var waitingSource = await exchange.Put(new MemoryStream(Encoding.UTF8.GetBytes(content.Value.Text("example"))));
+        var otherSource = await exchange.Put(new MemoryStream(Encoding.UTF8.GetBytes(content.Value.Text("example"))));
+        var pendingPrepare = Fault(() => operations.Prepare(scope, Options(), waitingSource, null), 503, Protocol.AdmissionRejectedCode);
+        try
+        {
+            await transport.AdmissionPaused.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var otherResult = Request("javascript", other);
+            await Add(otherResult);
+            transport.Views[otherResult.MatchId] = RecoveryTransport.Closed("runtime-failure");
+            await operations.RefreshHistory(otherScope).WaitAsync(TimeSpan.FromSeconds(5));
+            Check(await Completed(otherResult.MatchId), "Another owner's history was blocked by the paused preparation.");
+            await Fault(() => operations.Prepare(otherScope, Options(), otherSource, null), 503, Protocol.AdmissionRejectedCode)
+                .WaitAsync(TimeSpan.FromSeconds(5));
+            Check(!pendingPrepare.IsCompleted, "The test preparation resumed before verifying independent admission.");
+        }
+        finally
+        {
+            transport.ResumeAdmission.TrySetResult();
+            await pendingPrepare;
+        }
+
+        var failedAfterSnapshot = Request("javascript");
+        await Add(failedAfterSnapshot);
+        var failedView = RecoveryTransport.Closed("recording-failure");
+        failedView["result"]!["snapshot"] = new JsonObject
+        {
+            ["sequence"] = 10,
+            ["game"] = new JsonObject { ["status"] = "finished", ["reason"] = "coins-collected" }
+        };
+        transport.Views[failedAfterSnapshot.MatchId] = failedView;
+        var failureSnapshot = await operations.View(failedAfterSnapshot.MatchId.ToString(), scope);
+        Check(failureSnapshot.Int("sequence") == 11 && failureSnapshot["game"].Text("reason") == "recording-failure",
+            "An engine failure was obscured by the earlier finished snapshot.");
+
         var missingFence=Request();await Add(missingFence);var legacyView=RecoveryTransport.Closed("runtime-failure");legacyView.Remove("resultFinalized");transport.Views[missingFence.MatchId]=legacyView;
         await Fault(()=>operations.View(missingFence.MatchId.ToString(),scope),503);Check(!await Completed(missingFence.MatchId),"R1: an old result without a finalization contract was applied.");legacyView["resultFinalized"]=true;
         var provisional=Request();await Add(provisional);var pendingView=RecoveryTransport.Closed("runtime-failure");pendingView["resultFinalized"]=false;pendingView["result"]!["recording"]!["durableThroughSeq"]=0;transport.Views[provisional.MatchId]=pendingView;
@@ -123,6 +161,9 @@ internal static class CSharpAdmissionRecoveryChecks
         internal Guid? BrokenLookup;
         internal bool Reject;
         internal string RejectionCode = Protocol.AdmissionRejectedCode;
+        internal Guid? PausedOwner;
+        internal readonly TaskCompletionSource AdmissionPaused = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal readonly TaskCompletionSource ResumeAdmission = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal int Admissions;
         internal Dictionary<Guid, JsonObject> Views { get; } = [];
         internal HashSet<Guid> Cancelled { get; } = [];
@@ -150,7 +191,16 @@ internal static class CSharpAdmissionRecoveryChecks
             }
             if (path.EndsWith("/matches", StringComparison.Ordinal))
             {
-                Admissions++;
+                Interlocked.Increment(ref Admissions);
+                if (PausedOwner is { } owner)
+                {
+                    var match = JsonSerializer.Deserialize<ExecutionRequest>(await request.Content!.ReadAsStringAsync(token), Protocol.JsonOptions)!;
+                    if (match.Scope.SubjectId == owner)
+                    {
+                        AdmissionPaused.TrySetResult();
+                        await ResumeAdmission.Task.WaitAsync(token);
+                    }
+                }
                 if (Reject) return Reply(Response("Admission unavailable", RejectionCode), 503);
                 throw new Exception("Unexpected new admission.");
             }
