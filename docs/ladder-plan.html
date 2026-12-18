@@ -1,0 +1,512 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <title>코인헌터 · 알고리즘 래더 기획안</title>
+    <style>
+      :root {
+        color-scheme: light;
+        --ink: #192c27;
+        --muted: #52665e;
+        --green: #176647;
+        --green-light: #e9f5ec;
+        --paper: #fff;
+        --bg: #f5f7f3;
+        --line: #dce5dc;
+        --amber: #a86b11;
+        --amber-light: #fff3d9;
+        --blue: #285fa2;
+        --blue-light: #edf3fe;
+      }
+      * { box-sizing: border-box; }
+      html { scroll-behavior: smooth; scroll-padding-top: 24px; }
+      body {
+        margin: 0;
+        font: 16px/1.7 "Pretendard", "Malgun Gothic", "Apple SD Gothic Neo", system-ui, sans-serif;
+        color: var(--ink);
+        background: var(--bg);
+        overflow-wrap: anywhere;
+      }
+      a { color: var(--green); text-underline-offset: 3px; }
+      a:focus-visible { outline: 3px solid #e9ac48; outline-offset: 4px; }
+      h1, h2, h3, p, figure { margin: 0; }
+      h1, h2, h3 { line-height: 1.3; letter-spacing: -.045em; }
+      h1 { font-size: clamp(34px, 4.4vw, 56px); }
+      h2 { font-size: clamp(24px, 3vw, 32px); margin-bottom: 9px; }
+      h3 { font-size: 19px; margin-bottom: 8px; }
+      p + p { margin-top: 10px; }
+      ul { margin: 10px 0 0; padding-left: 21px; }
+      li + li { margin-top: 6px; }
+      small, .muted { color: var(--muted); }
+      .topbar {
+        display: flex; justify-content: space-between; align-items: center; gap: 14px;
+        padding: 17px max(24px, calc((100vw - 1312px) / 2));
+        color: #f4fbf5; background: #163d31;
+      }
+      .brand { display: flex; align-items: center; gap: 10px; font-weight: 850; letter-spacing: -.015em; }
+      .brand img { width: 32px; height: 32px; }
+      .topbar a { color: #d5e9da; font-size: 14px; }
+      .layout {
+        display: grid; grid-template-columns: 190px minmax(0, 1fr); align-items: start;
+        gap: 28px; max-width: 1360px; margin: auto; padding: 32px 24px 64px;
+      }
+      nav {
+        position: sticky; top: 24px; border: 1px solid var(--line); border-radius: 15px;
+        padding: 20px 16px; background: var(--paper); font-size: 14px;
+      }
+      nav strong { display: block; margin-bottom: 10px; }
+      nav a { display: block; padding: 6px 7px; border-radius: 5px; color: var(--muted); text-decoration: none; }
+      nav a:hover { background: var(--green-light); color: var(--green); }
+      main { min-width: 0; display: grid; gap: 20px; }
+      section, .hero {
+        padding: 30px; border: 1px solid var(--line); border-radius: 20px; background: var(--paper);
+      }
+      .hero {
+        display: grid; grid-template-columns: 1.2fr 1fr; align-items: center; gap: 24px;
+        background: #e9f2e7; border-color: #d0e1d2;
+      }
+      .meta { font-size: 13px; color: var(--muted); font-weight: 650; margin-bottom: 14px; }
+      .hero p { max-width: 35em; margin-top: 16px; color: #38564a; font-size: 17px; }
+      .hero-card { padding: 20px; border: 1px solid #d2e3d6; border-radius: 15px; background: #fff; }
+      .hero-card .rating { font-weight: 850; font-size: 48px; line-height: 1.2; letter-spacing: -.065em; }
+      .hero-card .change { color: var(--green); font-weight: 750; }
+      .hero-card .legend { display: flex; justify-content: space-between; font-size: 13px; color: var(--muted); }
+      .hero-card .mini-chart {
+        height: 94px; display: flex; align-items: end; gap: 8px; padding-top: 12px;
+        border-bottom: 1px solid var(--line); margin: 2px 0 6px;
+      }
+      .mini-chart span { flex: 1; height: var(--v); background: #a3cbb2; border-radius: 4px 4px 0 0; }
+      .mini-chart span:last-child { background: var(--green); }
+      .intro { color: var(--muted); max-width: 75em; margin-bottom: 22px; }
+      .note { font-size: 14px; color: var(--muted); margin-top: 14px; }
+      .callout {
+        padding: 13px 16px; margin-top: 18px; background: var(--green-light);
+        border-left: 4px solid var(--green); border-radius: 0 9px 9px 0;
+      }
+      .callout.proposal { background: var(--amber-light); border-color: #ca8a28; }
+      .grid-2, .grid-3 { display: grid; gap: 14px; align-items: stretch; }
+      .grid-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .grid-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      .card { padding: 18px; border: 1px solid var(--line); background: #f9fbf8; border-radius: 12px; min-width: 0; }
+      .card p { color: var(--muted); font-size: 14px; }
+      .label { font-size: 13px; font-weight: 750; color: var(--muted); }
+      .pill { display: inline-block; border-radius: 50px; padding: 3px 10px; font-size: 13px; font-weight: 700; color: var(--green); background: var(--green-light); }
+      .pill.blue { color: var(--blue); background: var(--blue-light); }
+      .pill.gold { color: #85530c; background: var(--amber-light); }
+      .flow {
+        display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 28px;
+        padding: 18px; border-radius: 14px; background: var(--bg);
+        border: 1px solid var(--line);
+      }
+      .flow .node { position: relative; border: 1px solid var(--line); background: #fff; border-radius: 11px; padding: 15px 11px; text-align: center; }
+      .flow strong { display: block; font-size: 15px; }
+      .flow small { display: block; font-size: 12px; margin-top: 4px; }
+      .flow .auto { background: #e6f3e9; border-color: #b8d7c2; }
+      .flow .right::after, .flow .left::after, .flow .down::after, .flow .up::after {
+        position: absolute; color: #648374; font-size: 22px; line-height: 1; font-weight: 700;
+      }
+      .flow .right::after { content: "→"; right: -25px; top: calc(50% - 11px); }
+      .flow .left::after { content: "←"; left: -25px; top: calc(50% - 11px); }
+      .flow .down::after { content: "↓"; bottom: -25px; right: calc(50% - 9px); }
+      .flow .up::after { content: "↑"; top: -25px; right: calc(50% - 9px); }
+      .flow .bottom-right { grid-column: 4; grid-row: 2; }
+      .flow .bottom-mid { grid-column: 3; grid-row: 2; }
+      .flow .bottom-left { grid-column: 2; grid-row: 2; }
+      .flow .return { grid-column: 1; grid-row: 2; }
+      .version-flow {
+        display: grid; grid-template-columns: 1fr auto 1fr auto 1fr; align-items: center;
+        gap: 12px; margin-bottom: 15px;
+      }
+      .arrow { font-size: 22px; color: var(--green); text-align: center; font-weight: 750; }
+      .version-flow .card { min-height: 128px; }
+      .version-flow .number { font-size: 28px; font-weight: 830; line-height: 1.3; display: block; margin: 9px 0; }
+      .pair-example { display: grid; grid-template-columns: 1fr auto 1fr; gap: 12px; align-items: center; margin: 18px 0; }
+      .pair-example .player { padding: 14px; border-radius: 12px; border: 1px solid var(--line); text-align: center; background: var(--bg); }
+      .pair-example .player b { display: block; font-size: 24px; line-height: 1.5; }
+      .pair-example .vs { font-size: 13px; font-weight: 800; color: var(--muted); }
+      .match-pair { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 12px; }
+      .match-card { padding: 16px; background: #fafbf8; border-radius: 12px; border: 1px solid var(--line); text-align: center; }
+      .board {
+        width: min(100%, 215px); aspect-ratio: 1; position: relative; margin: 12px auto;
+        border: 1px solid #a7bba4; border-radius: 7px; overflow: hidden;
+        background-color: #dfe9d7;
+        background-image: linear-gradient(to right, #adc0a7 1px, transparent 1px), linear-gradient(to bottom, #adc0a7 1px, transparent 1px);
+        background-size: 20% 20%;
+      }
+      .board .coin { position: absolute; width: 10%; aspect-ratio: 1; border-radius: 50%; background: #e6b94c; border: 2px solid #bd8d24; left: var(--x); top: var(--y); transform: translate(-50%, -50%); }
+      .board .wall { position: absolute; width: 19%; height: 19%; background: #92aa89; border-radius: 3px; left: var(--x); top: var(--y); }
+      .marker { display: grid; place-items: center; position: absolute; border-radius: 50%; width: 15%; aspect-ratio: 1; color: #fff; font-weight: 800; font-size: 14px; box-shadow: 0 0 0 2px #fff; }
+      .marker.a { background: var(--blue); }
+      .marker.b { background: var(--amber); }
+      .marker.top-left { top: 2.5%; left: 2.5%; }
+      .marker.bottom-right { bottom: 2.5%; right: 2.5%; }
+      .match-score { display: flex; justify-content: space-evenly; gap: 10px; font-weight: 750; }
+      .a-text { color: var(--blue); }
+      .b-text { color: var(--amber); }
+      .sum-panel { margin-top: 15px; padding: 18px; background: #edf5f0; border: 1px solid #c5dccd; border-radius: 12px; text-align: center; }
+      .sum-panel .score { font-size: clamp(25px, 4vw, 34px); font-weight: 850; letter-spacing: -.04em; }
+      .ranks { display: grid; gap: 9px; }
+      .rank { display: grid; grid-template-columns: 78px 1fr 112px; align-items: center; gap: 12px; font-size: 14px; }
+      .rank strong { line-height: 1.3; }
+      .rank-bar { height: 13px; border-radius: 7px; background: #ecf0eb; overflow: hidden; }
+      .rank-bar span { display: block; width: var(--w); height: 100%; border-radius: 7px; background: var(--c); }
+      .rank small { text-align: right; }
+      .sample-ui { border: 1px solid var(--line); border-radius: 14px; overflow: hidden; display: grid; grid-template-columns: 122px minmax(0, 1fr); background: #f1f5f0; }
+      .sample-menu { padding: 16px 10px; background: #1e4034; color: #b8d6c5; font-size: 13px; }
+      .sample-menu strong { color: #fff; display: block; margin-bottom: 18px; }
+      .sample-menu span { display: block; padding: 7px 9px; }
+      .sample-menu .current { background: #315b46; color: #fff; border-radius: 5px; font-weight: 750; }
+      .sample-content { padding: 17px; min-width: 0; display: grid; gap: 12px; }
+      .mock-heading { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+      .mock-heading b { font-size: 18px; }
+      .mock-card { background: #fff; padding: 14px; border: 1px solid var(--line); border-radius: 9px; min-width: 0; }
+      .mock-number { font-size: 27px; font-weight: 850; line-height: 1.4; letter-spacing: -.05em; }
+      .mock-button { display: inline-block; background: var(--green); color: #fff; border-radius: 6px; padding: 5px 10px; font-weight: 700; font-size: 12px; margin-top: 8px; }
+      .recent { display: flex; gap: 4px; margin-top: 8px; flex-wrap: wrap; }
+      .recent span { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 4px; background: var(--green-light); color: var(--green); font-size: 12px; font-weight: 750; }
+      .recent .loss { background: #fae9e7; color: #9d3630; }
+      .recent .draw { background: #edf0ee; color: #52665e; }
+      .table-wrap { overflow-x: auto; }
+      table { width: 100%; border-collapse: collapse; font-size: 14px; text-align: left; }
+      th, td { padding: 10px 9px; vertical-align: top; border-bottom: 1px solid var(--line); }
+      th { background: #edf3ed; font-weight: 750; color: #38564a; }
+      th:first-child { border-radius: 6px 0 0 0; }
+      th:last-child { border-radius: 0 6px 0 0; }
+      .season-line { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5px; margin: 18px 0 7px; }
+      .season-line div { padding: 15px 8px; text-align: center; color: #164c36; background: #e6f1e5; border: 1px solid #c7dfc9; border-radius: 7px; font-weight: 750; }
+      .season-line div:last-child { background: var(--green); color: #fff; }
+      .season-end { display: flex; justify-content: space-between; gap: 10px; color: var(--muted); font-size: 13px; }
+      .steps { display: grid; gap: 9px; list-style: none; padding: 0; margin: 20px 0 0; counter-reset: stage; }
+      .steps li { counter-increment: stage; margin: 0; display: flex; align-items: center; gap: 13px; padding: 12px 15px; border: 1px solid var(--line); border-radius: 8px; background: #f8faf7; }
+      .steps li::before { content: counter(stage); flex: 0 0 30px; height: 30px; display: grid; place-items: center; border-radius: 50%; background: var(--green-light); color: var(--green); font-weight: 800; }
+      .review-table th:first-child, .review-table td:first-child { width: 118px; font-weight: 750; }
+      footer { border-top: 1px solid var(--line); padding-top: 14px; font-size: 14px; color: var(--muted); }
+      @media (max-width: 960px) {
+        .layout { grid-template-columns: minmax(0, 1fr); padding-top: 18px; gap: 16px; }
+        nav { position: static; display: flex; flex-wrap: wrap; gap: 4px 8px; padding: 10px 14px; }
+        nav strong { flex-basis: 100%; margin: 0; }
+        nav a { padding: 4px 6px; }
+      }
+      @media (max-width: 670px) {
+        .topbar { padding: 13px 16px; }
+        .topbar a { font-size: 12px; }
+        .layout { padding: 14px 12px 30px; }
+        section, .hero { padding: 18px; border-radius: 14px; }
+        .hero, .grid-2, .grid-3, .version-flow { grid-template-columns: minmax(0, 1fr); }
+        .flow { grid-template-columns: minmax(0, 1fr); gap: 24px; padding: 12px; }
+        .flow .node { grid-column: auto; grid-row: auto; }
+        .flow .right::after, .flow .left::after, .flow .down::after { content: "↓"; bottom: -24px; top: auto; left: auto; right: calc(50% - 9px); }
+        .flow .up::after { display: none; }
+        .version-flow .arrow { transform: rotate(90deg); }
+        .version-flow .card { min-height: 0; }
+        .rank { grid-template-columns: 69px 1fr 92px; gap: 7px; font-size: 12px; }
+        .sample-ui { grid-template-columns: minmax(0, 1fr); }
+        .sample-menu { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+        .sample-menu strong { margin: 0 6px; }
+        .sample-menu span { padding: 4px 7px; }
+        .sample-content { padding: 11px; }
+        .match-pair { gap: 5px; }
+        .match-card { padding: 8px; }
+        .match-card .label { font-size: 12px; }
+        .match-pair .arrow { font-size: 15px; }
+        .match-score { font-size: 12px; }
+        .marker { font-size: 11px; }
+        .season-line div { font-size: 12px; padding: 10px 5px; }
+        .review-table th:first-child, .review-table td:first-child { width: 78px; }
+      }
+      @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+      @media print {
+        body { background: #fff; font-size: 12px; }
+        .layout { display: block; padding: 0; }
+        .topbar { padding: 12px; }
+        nav { display: none; }
+        section, .hero { margin: 12px 0; border-radius: 6px; padding: 16px; break-inside: avoid-page; }
+        main { display: block; }
+        * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+      }
+    </style>
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand"><img src="../frontend/public/coin-hunter-icon.svg" alt="" /> COIN HUNTER</div>
+      <a href="ladder-plan.md">원본 기획안</a>
+    </header>
+    <div class="layout">
+      <nav aria-label="문서 목차">
+        <strong>래더 기획안</strong>
+        <a href="#overview">기획 목적</a>
+        <a href="#flow">사용자 흐름</a>
+        <a href="#entry">참가와 코드 등록</a>
+        <a href="#match">매칭과 경기 규칙</a>
+        <a href="#watch">중계와 리플레이</a>
+        <a href="#rating">레이팅과 등급</a>
+        <a href="#screen">사용자 화면</a>
+        <a href="#leaderboard">시즌 리더보드</a>
+        <a href="#season">시즌 운영</a>
+        <a href="#admin">관리자 기능</a>
+        <a href="#implementation">구현 순서</a>
+        <a href="#review">정책 결정 시점</a>
+      </nav>
+      <main>
+        <section class="hero" id="overview" aria-labelledby="title">
+          <div>
+            <div class="meta">래더 1차 기획 확정 · v1.0 · 2026.12.18</div>
+            <h1 id="title">알고리즘 래더</h1>
+            <p>대표 알고리즘 하나를 등록하면 접속하지 않은 동안에도 자동으로 대결한다. 경기 결과를 확인하고 전략을 개선하면서 시즌 순위를 올리는 상시 경쟁 콘텐츠다.</p>
+            <div class="callout proposal">1차 범위는 시즌 래더, 자동·직접 매칭, 두 차전 판정, 참가자용 중계·리플레이, 시즌 리더보드와 관리자 운영이다. 하루 3대결·초기 1,000점·4주 시즌은 운영 예시다.</div>
+          </div>
+          <figure class="hero-card" aria-label="래더 성적의 화면 예시">
+            <span class="pill gold">골드 · 시즌 진행 중</span>
+            <p class="label">현재 레이팅</p>
+            <div class="rating">1,340 <span class="change" style="font-size: 17px">↑ 24</span></div>
+            <div class="mini-chart" aria-label="예시 레이팅의 상승 추이">
+              <span style="--v: 24%"></span><span style="--v: 35%"></span><span style="--v: 29%"></span>
+              <span style="--v: 51%"></span><span style="--v: 44%"></span><span style="--v: 65%"></span>
+              <span style="--v: 78%"></span><span style="--v: 92%"></span>
+            </div>
+            <figcaption class="legend"><span>시즌 초반</span><span>현재 · 화면 예시</span></figcaption>
+          </figure>
+        </section>
+
+        <section id="flow">
+          <h2>사용자가 계속 돌아오는 흐름</h2>
+          <p class="intro">새 전략을 작성해 테스트하고 래더에 제출한다. 서버에서 자동으로 경기와 순위 반영을 수행하며 사용자는 결과를 보고 다시 전략을 개선한다.</p>
+          <figure class="flow" aria-label="작성에서 시작해 등록, 자동 경기, 분석과 개선으로 돌아오는 순환 흐름">
+            <div class="node right"><strong>알고리즘 작성</strong><small>전략 설계</small></div>
+            <div class="node right"><strong>테스트 플레이</strong><small>성능 확인</small></div>
+            <div class="node right"><strong>래더 참가 등록</strong><small>대표 버전 선택</small></div>
+            <div class="node auto down"><strong>서버 상대 배정</strong><small>정기 배정 · 직접 신청</small></div>
+            <div class="node auto bottom-right left"><strong>랭크 경기</strong><small>서버 자동 실행</small></div>
+            <div class="node auto bottom-mid left"><strong>레이팅 반영</strong><small>전적과 순위 갱신</small></div>
+            <div class="node bottom-left left"><strong>경기 분석</strong><small>성공·실패 확인</small></div>
+            <div class="node return up"><strong>전략 개선</strong><small>새 코드로 돌아가기</small></div>
+          </figure>
+          <div class="grid-3" style="margin-top: 14px">
+            <div class="card"><h3>대표 알고리즘 1개</h3><p>계정마다 경쟁에 참가할 대표 버전을 등록한다.</p></div>
+            <div class="card"><h3>오프라인 경쟁</h3><p>등록한 사용자끼리 서버에서 자동으로 매칭한다.</p></div>
+            <div class="card"><h3>시즌 순위</h3><p>레이팅을 통해 자신의 경쟁 성과와 전적을 확인한다.</p></div>
+          </div>
+        </section>
+
+        <section id="entry">
+          <h2>참가와 대표 코드 교체</h2>
+          <p class="intro">코드 검사를 통과한 버전을 선택하고 원하는 시점에 교체한다. 이전 전적과 레이팅은 계정에 연결해 유지한다.</p>
+          <figure class="version-flow" aria-label="최초 등록 후 원본을 개선하고 대표 버전을 변경해도 기존 레이팅 유지">
+            <div class="card"><span class="label">래더 등록</span><strong class="number">v1</strong><span class="pill">참가 중</span><p>검사를 통과한 버전</p></div>
+            <div class="arrow" aria-hidden="true">→</div>
+            <div class="card"><span class="label">작업실에서 개선</span><strong class="number">v2</strong><span class="pill blue">테스트 중</span><p>래더는 기존 v1으로 진행</p></div>
+            <div class="arrow" aria-hidden="true">→</div>
+            <div class="card"><span class="label">래더 알고리즘 교체</span><strong class="number">v2</strong><span class="pill">참가 중</span><p>기존 레이팅·전적 유지</p></div>
+          </figure>
+          <div class="grid-2">
+            <div class="card"><h3>시즌 참가</h3><p>등록하면 자동 매칭이 계속 적용된다. 일시정지할 수 없으며 오프라인 경기 결과도 레이팅에 반영된다.</p></div>
+            <div class="card"><h3>비공개 실행</h3><p>등록 버전의 고정된 원문은 서버에서 실행한다. 기존 소스 보호 및 실행 격리 구조를 활용한다.</p></div>
+          </div>
+        </section>
+
+        <section id="match">
+          <h2>자동 매칭과 랭크 경기</h2>
+          <p class="intro">정기 배정을 기다리는 동안 직접 경기를 신청할 수도 있다. 두 경로 모두 서버가 레이팅과 최근 대진에 따라 상대를 정한다. 하루 3대결은 양쪽의 완료 경기를 합산하는 자동 배정 목표 예시다. 직접 신청 상한과 상대 부족 시 기준은 추가 검토한다.</p>
+          <figure class="pair-example" aria-label="레이팅 1340과 1365의 가까운 두 사용자를 매칭하는 예시">
+            <div class="player"><span class="label">플레이어 A</span><b>1,340</b><small>레이팅</small></div>
+            <div class="vs">자동 매칭</div>
+            <div class="player"><span class="label">플레이어 B</span><b>1,365</b><small>레이팅</small></div>
+          </figure>
+          <h3>한 대결에 두 경기</h3>
+          <p class="muted">두 차전은 같은 기본 맵과 옵션에서 시작 위치를 바꿔 진행한다. 랜덤 기믹은 필수다. 같은 상대라도 서로 다른 상황이 생길 수 있어 알고리즘이 변화에 어떻게 대응하는지 겨룬다.</p>
+          <figure>
+            <div class="match-pair">
+              <div class="match-card">
+                <strong>첫 번째 경기</strong>
+                <div class="board" role="img" aria-label="A 좌상단, B 우하단에서 출발하는 게임판">
+                  <span class="wall" style="--x: 21%; --y: 21%"></span><span class="wall" style="--x: 60%; --y: 60%"></span>
+                  <span class="coin" style="--x: 50%; --y: 10%"></span><span class="coin" style="--x: 10%; --y: 50%"></span>
+                  <span class="coin" style="--x: 50%; --y: 50%"></span><span class="coin" style="--x: 90%; --y: 50%"></span><span class="coin" style="--x: 50%; --y: 90%"></span>
+                  <span class="marker a top-left">A</span><span class="marker b bottom-right">B</span>
+                </div>
+                <div class="match-score"><span class="a-text">A 600점</span><span class="b-text">B 450점</span></div>
+              </div>
+              <div class="arrow" aria-hidden="true">⇄</div>
+              <div class="match-card">
+                <strong>두 번째 경기</strong>
+                <div class="board" role="img" aria-label="B 좌상단, A 우하단에서 출발하는 게임판">
+                  <span class="wall" style="--x: 21%; --y: 21%"></span><span class="wall" style="--x: 60%; --y: 60%"></span>
+                  <span class="coin" style="--x: 50%; --y: 10%"></span><span class="coin" style="--x: 10%; --y: 50%"></span>
+                  <span class="coin" style="--x: 50%; --y: 50%"></span><span class="coin" style="--x: 90%; --y: 50%"></span><span class="coin" style="--x: 50%; --y: 90%"></span>
+                  <span class="marker b top-left">B</span><span class="marker a bottom-right">A</span>
+                </div>
+                <div class="match-score"><span class="a-text">A 550점</span><span class="b-text">B 500점</span></div>
+              </div>
+            </div>
+            <div class="sum-panel"><span class="label">두 경기 합산 결과</span><div class="score"><span class="a-text">A 1,150</span> : <span class="b-text">B 950</span></div><span class="pill">플레이어 A 승리</span></div>
+            <figcaption class="note">게임판과 점수는 합산 판정을 설명하기 위한 예시다.</figcaption>
+          </figure>
+          <h3>완료된 차전으로 대결 판정</h3>
+          <div class="grid-3">
+            <div class="card"><h3>2개 완료</h3><p>각 선수의 두 차전 점수를 합산한다.</p></div>
+            <div class="card"><h3>1개 완료</h3><p>완료된 차전 점수로 결정한다. 나머지 차전에는 무효를 표시한다.</p></div>
+            <div class="card"><h3>0개 완료</h3><p>대결 무효로 종료한다. 승·무·패와 레이팅에 반영하지 않는다.</p></div>
+          </div>
+          <p>엔진이 정상 종료와 최종 점수를 확정하면 차전이 완료된다. 반영 점수가 같으면 무승부다. 미완료 차전은 중간 점수를 제외하고 재경기 없이 마감한다. 턴 단위 알고리즘 오류에는 기존 패널티를 적용한다.</p>
+        </section>
+
+        <section id="rating">
+          <h2>레이팅과 등급</h2>
+          <p class="intro">Elo 방식, 최초 1,000점이 초기 제안이다. 승패에 따라 레이팅이 달라지고 높은 레이팅의 상대에게 승리하면 더 많은 점수를 얻는다. 배치 경기 이후 공식 순위를 부여한다.</p>
+          <figure class="ranks" aria-label="제안하는 여섯 등급과 해당 레이팅 구간">
+            <div class="rank"><strong>브론즈</strong><div class="rank-bar"><span style="--w: 20%; --c: #b5865b"></span></div><small>1,000 미만</small></div>
+            <div class="rank"><strong>실버</strong><div class="rank-bar"><span style="--w: 36%; --c: #8b9ba6"></span></div><small>1,000~1,199</small></div>
+            <div class="rank"><strong>골드</strong><div class="rank-bar"><span style="--w: 52%; --c: #d2a22f"></span></div><small>1,200~1,399</small></div>
+            <div class="rank"><strong>플래티넘</strong><div class="rank-bar"><span style="--w: 68%; --c: #59ac92"></span></div><small>1,400~1,599</small></div>
+            <div class="rank"><strong>다이아몬드</strong><div class="rank-bar"><span style="--w: 84%; --c: #5b8de0"></span></div><small>1,600~1,799</small></div>
+            <div class="rank"><strong>마스터</strong><div class="rank-bar"><span style="--w: 100%; --c: #754ba6"></span></div><small>1,800 이상</small></div>
+          </figure>
+          <p class="note">막대는 등급 순서를 나타낸다. 상세 레이팅 계산 규칙과 등급 경계는 리뷰와 운영 결과에 따라 확정한다.</p>
+        </section>
+
+        <section id="screen">
+          <h2>래더 사용자 화면</h2>
+          <p class="intro">메인 페이지 좌측 메뉴에서 래더에 진입하고 내 성적, 전체 순위, 경기 이력을 확인하는 구성이다.</p>
+          <figure>
+            <div class="sample-ui">
+              <div class="sample-menu"><strong>COIN HUNTER</strong><span>홈</span><span>내 코드</span><span>게임 기록</span><span class="current">래더</span><span>대회</span></div>
+              <div class="sample-content">
+                <div class="mock-heading"><b>내 래더 현황</b><span class="pill">참가 중</span></div>
+                <div class="grid-2">
+                  <div class="mock-card"><span class="label">골드 · 레이팅</span><div class="mock-number">1,340 <small style="font-size: 13px; color: var(--green)">↑24</small></div><small>전체 12위 · ↑2</small></div>
+                  <div class="mock-card"><span class="label">대표 알고리즘</span><p><b>Golden Path</b></p><small>JavaScript · v2</small><br /><span class="mock-button">알고리즘 교체</span></div>
+                </div>
+                <div class="mock-card"><span class="label">시즌 전적 · 최근 10경기</span><p><b>18승 2무 10패</b> · 승률 60%</p><div class="recent" aria-label="최근 열 경기의 승무패 예시"><span>승</span><span>승</span><span class="loss">패</span><span>승</span><span class="draw">무</span><span>승</span><span class="loss">패</span><span>승</span><span>승</span><span>승</span></div></div>
+                <div class="mock-card">
+                  <h3 style="font-size: 16px"><a href="#leaderboard">전체 리더보드</a></h3>
+                  <div class="table-wrap"><table aria-label="전체 순위표 예시">
+                    <thead><tr><th>순위</th><th>사용자</th><th>알고리즘</th><th>언어</th><th>레이팅</th><th>승률</th><th>변동</th></tr></thead>
+                    <tbody>
+                      <tr><td>1</td><td>코인탐험가</td><td>Golden Path</td><td>C#</td><td>1,842</td><td>82%</td><td class="a-text">↑2</td></tr>
+                      <tr><td>공동 2</td><td>Algorithm King</td><td>BFS Master</td><td>JS</td><td>1,795</td><td>80%</td><td>↓1</td></tr>
+                      <tr><td>공동 2</td><td>Maze Hunter</td><td>Smart Search</td><td>C#</td><td>1,795</td><td>75%</td><td>신규</td></tr>
+                    </tbody>
+                  </table></div>
+                </div>
+              </div>
+            </div>
+            <figcaption class="note">화면 배치와 예시 데이터. 실제 UI 디자인은 기획 리뷰 후 조정한다.</figcaption>
+          </figure>
+          <div class="grid-2" style="margin-top: 16px">
+            <div class="card"><h3>경기 기록과 분석</h3><p>상대, 맵, 두 경기의 점수, 최종 승패, 레이팅 변화와 경기 분석을 연결한다. 내 성적 화면에는 시즌 레이팅 변화 그래프를 제공한다.</p></div>
+            <div class="card"><h3>내 경기 관람</h3><p>진행 중인 경기는 바로 관전하고, 놓친 경기는 차전별로 다시 본다.</p></div>
+          </div>
+        </section>
+
+        <section id="leaderboard">
+          <h2>시즌 리더보드</h2>
+          <p class="intro">래더 홈에서 전체 순위를 열면 현재 시즌이 먼저 보인다. 내 순위로 이동하면 내 행이 있는 페이지에서 바로 위아래 경쟁자의 레이팅과 전적을 비교할 수 있다.</p>
+          <figure class="mock-card">
+            <div class="mock-heading"><strong>현재 시즌 · 공식 순위</strong><span class="pill">내 순위 12위 · ↑2</span></div>
+            <div class="table-wrap"><table aria-label="현재 시즌 리더보드 상위 네 명 예시">
+              <thead><tr><th>순위</th><th>닉네임</th><th>대표 알고리즘 · 언어</th><th>등급</th><th>레이팅</th><th>승·무·패</th><th>승률</th><th>전일 대비</th></tr></thead>
+              <tbody>
+                <tr><td>1</td><td>코인탐험가</td><td>Golden Path · C#</td><td>마스터</td><td>1,842</td><td>18·2·2</td><td>82%</td><td>↑2</td></tr>
+                <tr><td>공동 2</td><td>Algorithm King</td><td>BFS Master · JS</td><td>다이아몬드</td><td>1,795</td><td>16·1·3</td><td>80%</td><td>↓1</td></tr>
+                <tr><td>공동 2</td><td>Maze Hunter</td><td>Smart Search · C#</td><td>다이아몬드</td><td>1,795</td><td>15·1·4</td><td>75%</td><td>신규</td></tr>
+                <tr><td>4</td><td>길잡이</td><td>Coin Scout · JS</td><td>다이아몬드</td><td>1,710</td><td>12·3·5</td><td>60%</td><td>—</td></tr>
+              </tbody>
+            </table></div>
+            <figcaption class="note">화면 예시 · 한 페이지에 10명. 배치 중에는 내 배치 진행 횟수를, 미참가 상태에서는 시즌 참가 진입점을 표시한다.</figcaption>
+          </figure>
+          <h3>1차 집계와 조회 기준</h3>
+          <div class="grid-2">
+            <div class="card"><h3>공식 순위</h3><p>배치를 마친 계정을 공식 레이팅순으로 정렬한다. 동점은 공동 순위이고 그 안의 표시 순서는 고정한다. 대표 코드를 교체하면 같은 계정의 행을 갱신한다.</p></div>
+            <div class="card"><h3>결과 반영</h3><p>자동·직접 대결이 확정되면 양쪽에 한 번 반영한다. 한 차전만 완료해도 유효 대결 1회다. 전체 무효는 배치·전적·레이팅에서 제외한다. 승률은 승수 ÷ 유효 대결 수다.</p></div>
+            <div class="card"><h3>전일 대비</h3><p>시즌 운영 시간대의 전일 마감 순위와 비교한다. 공식 순위에 처음 나타나면 ‘신규’, 순위를 유지하면 ‘—’로 표시한다.</p></div>
+            <div class="card"><h3>지난 시즌</h3><p>시즌을 선택해 마감 당시의 순위와 대표 알고리즘, 성적을 확인한다. 다음 시즌에 코드를 교체해도 당시 기록은 유지한다.</p></div>
+          </div>
+          <p class="note">시즌 참가 전에도 로그인 사용자는 공식 순위를 조회할 수 있다. 공개 항목은 닉네임·알고리즘 표시 정보·성적이며, 경기 상세와 리플레이는 참가자 관람 권한을 따른다.</p>
+        </section>
+
+        <section id="watch">
+          <h2>실시간 중계와 리플레이</h2>
+          <p class="intro">퇴근 후 내 알고리즘이 세 번 대결했다면 다음 로그인에서 어떤 경기가 진행 중이고 어떤 경기를 놓쳤는지 바로 확인할 수 있어야 한다.</p>
+          <div class="grid-2">
+            <div class="card"><h3>진행 중인 경기</h3><p>시작 시각 · 상대 · 맵 · 현재 차전과 점수</p><p>현재 차전은 실시간으로만 본다. 2차전 중에도 완료된 1차전의 결과와 리플레이를 별도로 열 수 있다.</p></div>
+            <div class="card"><h3>종료된 경기</h3><p>종료 시각 · 상대 · 맵 · 반영 점수 · 승무패 또는 무효</p><p>차전별 완료·무효, 최종 판정과 레이팅 변화를 확인한다. 완료 차전의 타임라인에서 과거나 이후 시점을 선택하면 그 지점부터 정방향으로 재생한다. 일시정지·배속이 가능하고 역방향 재생은 제공하지 않는다.</p></div>
+          </div>
+          <p>래더 홈에 두 목록을 각각 표시하고 각 목록은 10개 단위로 넘긴다. 한 항목이 1·2차전을 묶은 대결 하나다. 두 목록은 같은 대결 상세로 연결된다.</p>
+          <div class="callout">실시간 관전은 2차전으로 이어지고, 다시보기 중에는 보던 시점을 유지한다. 대결이 끝나면 해당 항목은 종료 목록으로 한 번만 이동하고 열려 있는 상세에 최종 결과가 표시된다.</div>
+          <figure aria-label="엔진에서 확정한 경기 기록이 실시간 중계와 다시보기로 이어지는 흐름">
+            <div class="callout"><strong>게임 엔진 → 순서와 시각이 있는 경기 기록</strong><p>최초 맵, 플레이어 이동 시간, 획득 판정, 점수와 맵 변화, 종료 결과를 기록한다.</p></div>
+            <div class="grid-2"><div class="card"><h3>진행 중 → 현재 게임판</h3><p>최신 상태부터 변경을 구독한다. 재접속 시 순번을 확인하고 화면을 복구한다.</p></div><div class="card"><h3>종료 후 → 같은 게임판</h3><p>저장된 상태부터 해당 시점까지 변경을 그린다. 알고리즘 재실행 없이 실제 결과를 재생한다.</p></div></div>
+          </figure>
+          <p>1차에서는 양쪽 참가자에게 읽기 전용으로 제공한다. 소스·디버그 출력·이메일은 관람 데이터에서 제외한다. 준비 중·부분 기록·만료는 경기 결과와 별도로 표시한다.</p>
+          <h3>자동 배정 개방 전 확인할 순서</h3>
+          <ol class="steps"><li>기존 단일 경기의 기록을 게임판과 대조한다. 실제 랜덤 기믹, 동시 획득·벽 파괴·랜덤점프까지 일치해야 한다.</li><li>현재 차전의 실시간 입장·재접속·동시 관람과 관전자 전원 퇴장 후의 정상 진행을 확인한다.</li><li>완료 차전에서 타임라인 앞뒤로 이동한 뒤 정방향 재생을 확인한다. 서버 재시작·부분 기록·만료도 검증한다.</li><li>양쪽 계정이 오프라인이어도 완료 차전 2개·1개·0개 및 동점일 때 종료 목록과 상세의 판정이 일치해야 한다.</li></ol>
+          <p class="note">기존 소유자용 SSE와 종료 기록을 출발점으로 삼는다. 운영 DB는 대결과 기록 참조를 연결하고 독립 기록 모듈이 턴별 데이터를 보관한다. 타인 경기의 공개 범위·보관 기간·동시 관람 규모는 추가 리뷰한다.</p>
+        </section>
+
+        <section id="season">
+          <h2>시즌 운영</h2>
+          <p class="intro">4주 단위 시즌을 최초 제안으로 두며 시즌별로 새로운 맵과 전략에 적응할 수 있는 환경을 제공한다.</p>
+          <figure aria-label="4주간 진행한 뒤 최종 순위를 보관하고 새 시즌으로 전환">
+            <div class="season-line"><div>1주차</div><div>2주차</div><div>3주차</div><div>4주차</div></div>
+            <div class="season-end"><span>시즌 시작 및 경기 진행</span><span>시즌 종료</span></div>
+          </figure>
+          <div class="grid-3" style="margin-top: 14px">
+            <div class="card"><h3>시즌 기록 보관</h3><p>최종 순위, 최고 달성 등급과 상위 사용자 기록.</p></div>
+            <div class="card"><h3>레이팅 재조정</h3><p>새 시즌 시작 시 적용할 정책을 확정한다.</p></div>
+            <div class="card"><h3>새 시즌 맵</h3><p>시즌별 맵을 구성해 전략 변화의 계기를 만든다.</p></div>
+          </div>
+        </section>
+
+        <section id="admin">
+          <h2>관리자가 운영하는 영역</h2>
+          <p class="intro">관리자 페이지에 래더 관리 메뉴를 추가한다.</p>
+          <div class="grid-3">
+            <div class="card"><h3>시즌 관리</h3><ul><li>시즌 생성·시작·종료</li><li>래더 전용 맵과 게임 옵션</li></ul></div>
+            <div class="card"><h3>매칭과 경쟁 정책</h3><ul><li>주기 및 경기 수</li><li>등급·레이팅 정책</li></ul></div>
+            <div class="card"><h3>경기 운영</h3><ul><li>대기열 및 진행 확인</li><li>무효 차전의 종료 사유 조회</li><li>참가 제한</li></ul></div>
+          </div>
+        </section>
+
+        <section id="implementation">
+          <h2>1차 구현 순서와 완료 기준</h2>
+          <p class="intro">기존 경기로 기록·중계·재생을 먼저 검증한다. 준비한 대진으로 실행과 집계까지 확인한 후 자동 매칭과 직접 신청을 연결한다.</p>
+          <ol class="steps">
+            <li><div><strong>단일 경기 기록 검증</strong> · 엔진·기록 모듈<p>기존 경기에서 최초 맵, 이벤트 순번·시각, 최종 점수를 대조한다. 동시 획득·벽 파괴·랜덤 기믹 이후에도 기록에서 같은 보드를 복원한다.</p></div></li>
+            <li><div><strong>실시간 중계와 결과 리플레이</strong> · 운영 BE·FE<p>단일 경기 상세에서 도중 입장과 재접속은 현재 보드로 연결된다. 완료 기록은 타임라인 앞뒤로 이동한 지점부터 정방향으로 재생된다. 관전자용 응답에서 코드와 디버그 출력을 제외한다.</p></div></li>
+            <li><div><strong>시즌·참가·경기 소유권</strong> · 운영 BE·저장소<p>시즌, 참가 계정, 대표 코드 버전, 대결과 차전의 관계를 저장한다. 랭크 경기의 수명은 서버가 관리한다. 참가자 로그아웃 후에도 경기가 지속되고 양쪽 계정이 다시 접속해 읽을 수 있다.</p></div></li>
+            <li><div><strong>두 차전 실행과 결과 확정</strong> · 운영 BE·실행 호스트·엔진<p>고정한 두 코드 버전과 맵·옵션으로 시작 위치를 교환하고 랜덤 기믹을 적용한다. 완료 차전 2개·1개·0개와 동점을 검증한다. 중복 결과가 도착해도 판정은 한 번만 확정된다.</p></div></li>
+            <li><div><strong>레이팅과 시즌 리더보드</strong> · 운영 BE·저장소<p>확정된 유효 대결 1건으로 양쪽 배치·전적·레이팅을 함께 갱신한다. 공동 순위, 전일 대비, 지난 시즌 보관을 확인한다. 무효 대결은 집계에서 제외한다.</p></div></li>
+            <li><div><strong>자동 매칭과 직접 신청</strong> · 운영 BE·스케줄러<p>같은 대기열에서 서버가 상대를 배정한다. 두 경로가 겹쳐도 같은 계정에 대결을 중복 배정하지 않는다. 참가자 2~3명, 반복 상대, 시즌 후반 참가와 오프라인 참가 시나리오를 검증한다.</p></div></li>
+            <li><div><strong>래더 홈과 경기 상세</strong> · FE·운영 API<p>참가·대표 코드 교체·직접 신청을 연결한다. 진행·종료 목록(각 10개)에서 같은 대결 상세를 열고 차전별 관전·결과·다시보기를 확인한다. 리더보드에서 배치 진행, 내 순위 이동과 지난 시즌 조회를 검증한다.</p></div></li>
+            <li><div><strong>관리자 운영과 시즌 개방</strong> · 관리자 화면·통합 검증<p>관리자가 시즌·맵·매칭 설정과 무효 사유를 확인한다. 두 사용자 모두 로그아웃한 JS/C# 대결, 서버 재시작, 시즌 마감과 다음 시즌 전환을 검증하고 경기 기록·순위가 일치하면 자동 배정을 개방한다.</p></div></li>
+          </ol>
+        </section>
+
+        <section id="review">
+          <h2>단계별 정책 결정 시점</h2>
+          <table class="review-table">
+            <thead><tr><th>시점</th><th>결정할 내용</th></tr></thead>
+            <tbody>
+              <tr><td>2단계 전</td><td>관람 기록의 보관 기간과 동시 관람 목표를 정한다. 1차 관람 대상은 양쪽 참가자이며 제3자 공개 관람은 후속 범위다.</td></tr>
+              <tr><td>3~4단계 전</td><td>시즌 기권·재참가와 계정 비활성화 처리 기준, 차전별 난수 설정과 서버 장애 시 완료 기록 확인 절차를 정한다.</td></tr>
+              <tr><td>5단계 전</td><td>레이팅 산식(Elo 제안), 초기 점수, 배치 횟수, 등급 경계, 전일 집계 시간대와 시즌 마감 중인 대결의 귀속 기준을 정한다.</td></tr>
+              <tr><td>6단계 전</td><td>자동 배정 목표, 양쪽의 일일 랭크 반영 상한, 동일 상대 반복과 대기 시간, 상대 부족 시 처리 기준을 정한다.</td></tr>
+              <tr><td>8단계 전</td><td>시즌 기간과 맵 목록, 일반 경기와 래더의 동시 실행 한도, 기록 보관·복구 설정을 운영 환경에서 확인한다.</td></tr>
+            </tbody>
+          </table>
+          <p class="note">2026-12-18 · v0.1 최초 기획. v0.2 시즌 참가 중 자동 매칭 필수 및 직접 신청 경로 반영. v0.3 중계와 리플레이를 래더 선행 과제로 지정. v0.4 진행·종료 목록에서 공통 대결 상세와 차전별 리플레이 연결. v0.5 랜덤 기믹 필수, 실시간 전용 관전, 타임라인 기반 결과 리플레이, 완료 차전 기준 판정 확정.</p>
+          <p class="note">2026-12-18 · v0.6 시즌 리더보드 화면, 공동 순위와 전일 변동 집계, 지난 시즌 조회 추가.</p>
+          <p class="note">2026-12-18 · v1.0 1차 제공 범위 및 구현 순서 확정. 단계별 완료 기준과 정책 결정 시점 지정.</p>
+        </section>
+        <footer>
+          관련 문서
+          <a href="ladder-plan.md">래더 원본 기획안</a> ·
+          <a href="algorithm-opponent-and-bots-plan.md">대결 상대 등록과 봇 참가</a> ·
+          <a href="game-operations-database-plan.md">운영 DB 계획</a>
+        </footer>
+      </main>
+    </div>
+  </body>
+</html>
