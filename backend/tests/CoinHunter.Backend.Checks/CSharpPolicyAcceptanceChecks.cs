@@ -64,7 +64,7 @@ internal static class CSharpPolicyAcceptanceChecks
             Check(!init.Bool("ok")&&!init.Bool("executionAllowed")&&init["report"]!["diagnostic"]!.Text("phase")=="initialize","warning samples never skip preparation checks on later fixtures");
             foreach(var source in new[]{Code("return System.Environment.TickCount;"),Code("return -1;","public System.Type X;"),"public class Player { nonsense",Code("return -1;").Replace("return \"policy\";","throw new InvalidOperationException();")})
             {var result=await Inspect(source);Check(!result.Bool("ok")&&!result.Bool("executionAllowed"),"essential/unsupported/syntax/preparation failure stays blocked "+checks.Count);}
-            var sample=await exchange.Put(new MemoryStream(Encoding.UTF8.GetBytes(Code("throw new InvalidOperationException();"))));
+            var sample=await exchange.Put(new MemoryStream(Encoding.UTF8.GetBytes(Code("for(int i=0;i<30;i++)Debug.Print(\"debug\");throw new InvalidOperationException();"))));
             var js=await exchange.Put(new MemoryStream(Encoding.UTF8.GetBytes("module.exports=class{initialize(){}getName(){return 'healthy'}moveNext(){return -1}}")));
             var map=content.Value["samples"]![0]!["document"]!;var defaults=content.Defaults;defaults["actionMs"]=50;
             var request=new ExecutionRequest{ContractVersion=1,RequestId=Guid.NewGuid(),MatchId=Guid.NewGuid(),Scope=scope,Map=new(){Id=map.Text("id"),Revision=map.Int("revision"),Columns=map.Int("columns"),Rows=map.Int("rows"),Tiles=map["tiles"]!.AsArray().Select(x=>x!.GetValue<int>()).ToArray(),Settings=JsonSerializer.SerializeToElement(defaults)},Options=new(){Mode="practice",BlackMatter=false,DestroyWalls=false},Participants=[new(){PlayerId=0,RunId=Guid.NewGuid(),Language="csharp",Source=sample,StartSlot=0,CharacterId="pengko"},new(){PlayerId=1,RunId=Guid.NewGuid(),Language="javascript",Source=js,StartSlot=1,CharacterId="kobi"}]};
@@ -73,8 +73,13 @@ internal static class CSharpPolicyAcceptanceChecks
             Check(game.State=="running"&&game.Snapshot!["game"]!["players"]![1]!.Int("turn")>1,"warning-admitted failure disables only its player while JS continues");await execution.Stop(game,"user-stopped");
             Check(execution.View(game).Bool("resultFinalized")&&execution.View(game)["result"]?["recording"]?.Text("status")=="complete","public result appears only after cleanup and recording finalize");
             var journal = await File.ReadAllLinesAsync(Path.Combine(settings.ExecutionRoot, "journals", request.MatchId + ".jsonl"));
-            var exceptions = journal.Select(line => JsonNode.Parse(line)!).Where(e => e.Text("type") == "algorithm-result" && e["payload"]!.Int("player") == 0 && e["payload"]!["result"]!.Text("status") == "exception")
-                .Select(e => e["payload"]!["result"]!["timings"]!["officialCall"]!).ToArray();
+            var failedCalls = journal.Select(line => JsonNode.Parse(line)!).Where(e => e.Text("type") == "algorithm-result" && e["payload"]!.Int("player") == 0 && e["payload"]!["result"]!.Text("status") == "exception")
+                .Select(e => e["payload"]!["result"]!).ToArray();
+            Check(failedCalls.Length > 0 && failedCalls.All(c => c["logs"]!.AsArray().Count is > 0 and <= 30 &&
+                c["logs"]!.AsArray().Count + c.Int("droppedLogs") == 31 &&
+                c["logs"]!.AsArray().Last()!.GetValue<string>().StartsWith("[실행기]", StringComparison.Ordinal)),
+                "full C# user log and the exception diagnostic stay within the runner contract");
+            var exceptions = failedCalls.Select(c => c["timings"]!["officialCall"]!).ToArray();
             var totals = game.Result!["officialTiming"]![0]!;
             Check(exceptions.Length > 0 && exceptions.All(c => c.Bool("invoked") && c["elapsedNs"]!.GetValue<long>() >= 0) &&
                 totals.Int("invoked") == exceptions.Length && totals.Int("measured") == exceptions.Length &&

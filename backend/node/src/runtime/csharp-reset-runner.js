@@ -1,9 +1,14 @@
 import { EventEmitter } from 'node:events';
 import { performance } from 'node:perf_hooks';
 import { isDeepStrictEqual } from 'node:util';
-import { PipeChannel } from './csharp-runner.js';
+import { directFailureTiming, PipeChannel } from './csharp-runner.js';
 import { RunnerLifecycle } from './contracts/lifecycle.js';
-import { assertOfficialCall, RunnerFault, TIMING_BOUNDARIES } from './contracts/validation.js';
+import {
+  assertOfficialCall,
+  LOG_LIMITS,
+  RunnerFault,
+  TIMING_BOUNDARIES,
+} from './contracts/validation.js';
 
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
 const token = /^[a-f0-9]{64}$/;
@@ -116,7 +121,7 @@ export class CSharpResetRunner extends EventEmitter {
       droppedLogs: value.droppedLogs,
       timings: {
         executionMs: value.executionMs,
-        ...(value.officialCall && { officialCall: value.officialCall }),
+        ...(value.officialCall != null && { officialCall: value.officialCall }),
         executionBoundary: TIMING_BOUNDARIES.dotNetCall,
         roundTripMs: performance.now() - before,
         inputPreparationMs: (value.inputPreparationMs ?? 0) + (value.requestEncodingMs ?? 0),
@@ -151,7 +156,10 @@ export class CSharpResetRunner extends EventEmitter {
           value.executionMs < 0))
     )
       fail();
-    if (value.officialCall != null) assertOfficialCall(value.officialCall);
+    if (value.officialCall != null) {
+      if (!Number.isFinite(value.executionMs)) fail();
+      assertOfficialCall(value.officialCall, value.executionMs);
+    }
     return value;
   }
   async move(request) {
@@ -165,13 +173,21 @@ export class CSharpResetRunner extends EventEmitter {
       this.lifecycle.completeMove(result);
       return result;
     } catch (error) {
+      const direct = directFailureTiming(error, previous, request.callId);
+      const observed = (fault) => {
+        if (direct && fault instanceof RunnerFault) Object.assign(fault, direct);
+        return fault;
+      };
+      observed(error);
       if (this.closed || this.state === 'closing' || this.state === 'closed') throw error;
       if (
         !(error instanceof RunnerFault) ||
         !['host-exited', 'unresponsive'].includes(error.code)
       ) {
         throw await this.disableFault(
-          error instanceof RunnerFault ? error : new RunnerFault('protocol-error', 'move'),
+          observed(
+            error instanceof RunnerFault ? error : new RunnerFault('protocol-error', 'move'),
+          ),
           request.callId,
         );
       }
@@ -197,22 +213,59 @@ export class CSharpResetRunner extends EventEmitter {
           previous,
         );
       } catch (failure) {
-        if (this.closed) throw failure;
+        if (this.closed) throw observed(failure);
         throw await this.disableFault(
-          failure instanceof RunnerFault ? failure : new RunnerFault('protocol-error', 'move'),
+          observed(
+            failure instanceof RunnerFault ? failure : new RunnerFault('protocol-error', 'move'),
+          ),
           request.callId,
         );
       }
+      // Both receipts originate from the same settled call. Preserve a single
+      // valid observation, and withhold the total if concrete observations disagree.
+      const parentCall = decision.officialCall;
+      const directCall = direct?.officialCall;
+      let officialCall = parentCall ?? directCall;
+      const officialExecutionMs = decision.executionMs ?? direct?.officialExecutionMs;
+      if (parentCall && directCall) {
+        if (
+          parentCall.invoked !== directCall.invoked ||
+          parentCall.clockFrequencyHz !== directCall.clockFrequencyHz ||
+          (parentCall.elapsedNs !== null &&
+            directCall.elapsedNs !== null &&
+            parentCall.elapsedNs !== directCall.elapsedNs)
+        )
+          officialCall = undefined;
+        else if (parentCall.elapsedNs === null) officialCall = directCall;
+      }
+      if (officialCall) {
+        try {
+          assertOfficialCall(officialCall, officialExecutionMs);
+        } catch {
+          officialCall = undefined;
+        }
+      }
       if (this.closed || this.state === 'closing' || this.state === 'closed')
-        throw new RunnerFault('cancelled', 'move');
+        throw Object.assign(new RunnerFault('cancelled', 'move'), {
+          officialCall,
+          officialExecutionMs,
+        });
       if (!decision.cleanupConfirmed || !decision.executionSettled) {
         this.transition('failed', { callId: request.callId, reason: 'cleanup-unconfirmed' });
-        throw new RunnerFault('unresponsive', 'close');
+        throw Object.assign(new RunnerFault('unresponsive', 'close'), {
+          officialCall,
+          officialExecutionMs,
+        });
       }
       const runtime = decision.runtime;
       let result;
       if (decision.classification === 'user' && decision.executionSettled) {
-        const logs = [...(runtime?.logs || []), `[실행기] ${runtime?.message || decision.reason}`];
+        const userLogs = runtime?.logs || [];
+        const logs = userLogs.slice(0, LOG_LIMITS.lines - 1);
+        const droppedLogs = (runtime?.droppedLogs ?? 0) + userLogs.length - logs.length;
+        logs.push(
+          `[실행기] ${runtime?.message || decision.reason}`.slice(0, LOG_LIMITS.lineCharacters),
+        );
         result = this.result(
           {
             status: 'exception',
@@ -221,9 +274,9 @@ export class CSharpResetRunner extends EventEmitter {
             hostId: previous.hostId,
             executionSettled: true,
             executionMs: decision.executionMs,
-            officialCall: decision.officialCall,
+            officialCall,
             logs,
-            droppedLogs: runtime?.droppedLogs ?? 0,
+            droppedLogs,
           },
           request,
           before,
@@ -273,8 +326,9 @@ export class CSharpResetRunner extends EventEmitter {
         state: this.state,
         reason: decision.reason,
         classification: 'infrastructure',
-        callStarted: decision.callStarted,
-        officialCall: decision.officialCall,
+        callStarted: decision.callStarted || officialCall?.invoked === true,
+        officialCall,
+        officialExecutionMs,
       };
       throw unavailable;
     }
@@ -356,7 +410,16 @@ export class CSharpResetRunner extends EventEmitter {
     });
   }
   async disableFault(fault, callId) {
-    await this.close();
+    try {
+      await this.close();
+    } catch (error) {
+      if (fault.officialCall)
+        Object.assign(error, {
+          officialCall: fault.officialCall,
+          officialExecutionMs: fault.officialExecutionMs,
+        });
+      throw error;
+    }
     this.disabled = true;
     this.transition('disabled', { callId, reason: fault.code, classification: 'infrastructure' });
     fault.playerRecovery = {

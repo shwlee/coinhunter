@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Runtime.Loader;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -129,16 +130,41 @@ public sealed class CSharpCandidate : IDisposable
         null=>null,
         _=>"알고리즘 호출에서 예외가 발생했습니다. 예외 종류와 Debug.Print 출력을 확인하세요."
     };
-    public CandidateCall Construct() => Call(() =>
+    public CandidateCall Construct()
     {
-        if (constructed) throw new InvalidOperationException("Already constructed.");
-        player = Activator.CreateInstance(type!);
-        const BindingFlags entryMethods = BindingFlags.Instance | BindingFlags.Public | BindingFlags.DeclaredOnly;
-        initialize=type!.GetMethod("Initialize", entryMethods)!.CreateDelegate<Action<int,int,int>>(player);
-        getName=type.GetMethod("GetName", entryMethods)!.CreateDelegate<Func<string>>(player);
-        moveNext=type.GetMethod("MoveNext", entryMethods)!.CreateDelegate<Func<int[],int,int[],int>>(player);
-        constructed = true; return null;
-    }, TimeSpan.FromMilliseconds(500), preparation: true);
+        lock (gate)
+        {
+            var result = Call(() =>
+            {
+                if (constructed) throw new InvalidOperationException("Already constructed.");
+                player = Activator.CreateInstance(type!);
+                const BindingFlags entryMethods = BindingFlags.Instance | BindingFlags.Public | BindingFlags.DeclaredOnly;
+                initialize=type!.GetMethod("Initialize", entryMethods)!.CreateDelegate<Action<int,int,int>>(player);
+                getName=type.GetMethod("GetName", entryMethods)!.CreateDelegate<Func<string>>(player);
+                moveNext=type.GetMethod("MoveNext", entryMethods)!.CreateDelegate<Func<int[],int,int[],int>>(player);
+                constructed = true; return null;
+            }, TimeSpan.FromMilliseconds(500), preparation: true);
+            if (result.Status == "ok")
+            {
+                // Compile closed methods before publishing readiness. No extra
+                // user invocation, state change or per-turn budget is consumed.
+                const BindingFlags declared = BindingFlags.Instance | BindingFlags.Static |
+                    BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
+                foreach (var candidateType in type!.Assembly.GetTypes())
+                {
+                    if (candidateType.ContainsGenericParameters) continue;
+                    foreach (var method in candidateType.GetMethods(declared).Cast<MethodBase>()
+                        .Concat(candidateType.GetConstructors(declared)))
+                    {
+                        if (!method.ContainsGenericParameters && method.GetMethodBody() is not null)
+                            RuntimeHelpers.PrepareMethod(method.MethodHandle);
+                    }
+                }
+                RuntimeHelpers.PrepareDelegate(moveNext!);
+            }
+            return result;
+        }
+    }
     public CandidateCall Initialize(int number, int columns, int rows) => Call(() =>
     {
         if (!constructed || initialized) throw new InvalidOperationException("Invalid initialization state.");

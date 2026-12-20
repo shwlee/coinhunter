@@ -108,6 +108,48 @@ public sealed record SnapshotPayload(long Sequence, JsonElement Game, DebugRecor
 
 public static class ContractValidation
 {
+    public static void FinalResult(FinalExecutionResult value, ExecutionRequest request)
+    {
+        if (value.ContractVersion != Protocol.Version || value.MatchId != request.MatchId ||
+            value.ResultVersion != 1 || value.Outcome is not ("finished" or "aborted" or "failed") ||
+            string.IsNullOrWhiteSpace(value.Reason) ||
+            value.Recording is null || value.Recording.Status is not ("complete" or "partial" or "failed") ||
+            value.Recording.DurableThroughSeq < 0 || value.Scores is null ||
+            value.Recording.Key is { } key && (!Guid.TryParse(key, out var matchId) || matchId != request.MatchId) ||
+            value.Snapshot is { ValueKind: not (JsonValueKind.Object or JsonValueKind.Null) })
+            throw new InvalidDataException("Invalid final result.");
+
+        var participants = request.Participants.ToDictionary(p => p.PlayerId);
+        var scores = new HashSet<int>();
+        foreach (var score in value.Scores)
+            if (score is null || !participants.ContainsKey(score.PlayerId) || !scores.Add(score.PlayerId) || score.Score < 0)
+                throw new InvalidDataException("Invalid result score.");
+        if (value.Outcome == "finished" && scores.Count != participants.Count)
+            throw new InvalidDataException("Incomplete result scores.");
+
+        if (value.OfficialTiming is not { } timing) return; // Older receipts have no observations.
+        var seen = new HashSet<int>();
+        const long max = OfficialCallTiming.MaxSafeInteger;
+        foreach (var observation in timing)
+        {
+            if (observation is null || !participants.TryGetValue(observation.PlayerId, out var player) ||
+                player.RunId != observation.RunId || !seen.Add(observation.PlayerId) ||
+                request.Options.Mode == "public-duel" && observation.PlayerId == 1 ||
+                observation.Invoked is < 0 or > max || observation.Measured < 0 ||
+                observation.Measured > observation.Invoked || observation.Unknown is < 0 or > max ||
+                observation.Unknown > max - observation.Invoked ||
+                observation.MeasuredNs is < 0 or > max || observation.Measured == 0 && observation.MeasuredNs != 0)
+                throw new InvalidDataException("Invalid official timing result.");
+            long? expected = observation.Unknown == 0 && observation.Invoked == observation.Measured
+                ? observation.MeasuredNs : null;
+            if (observation.TotalNs != expected)
+                throw new InvalidDataException("Invalid official timing total.");
+        }
+        if (value.Outcome == "finished" &&
+            seen.Count != participants.Count - (request.Options.Mode == "public-duel" ? 1 : 0))
+            throw new InvalidDataException("Incomplete official timing result.");
+    }
+
     public static void Envelope(EngineEnvelope value)
     {
         if (value.ContractVersion != Protocol.Version || value.MatchId == Guid.Empty ||

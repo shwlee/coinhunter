@@ -1,16 +1,22 @@
 using System.Text.Json.Nodes;
-using CoinHunter.Infrastructure.Storage;
 
 namespace CoinHunter.Execution.Host.Services;
 
 public static class JournalRecovery
 {
-    public static async Task<JsonObject> Recover(string root, Guid id)
+    public sealed record Recovery(JsonObject Recording, JsonObject? Finished);
+
+    public static async Task<JsonObject> Recover(string root, Guid id) =>
+        (await Scan(root, id)).Recording;
+
+    public static async Task<Recovery> Scan(string root, Guid id)
     {
         var complete = Path.Combine(root, "journals", id + ".jsonl");
         var partial = Path.Combine(root, "journals", id + ".partial.jsonl");
         var path = File.Exists(complete) ? complete : partial;
         long seq = 0, validBytes = 0;
+        JsonObject? finished = null;
+        bool sawFinish = false;
         if (File.Exists(path))
         {
             // Stream lines with a bounded event size. Preserve partial records for operator inspection.
@@ -24,8 +30,20 @@ public static class JournalRecovery
                     if (buffer[i] != 10) { line.Add(buffer[i]); if (line.Count > 4 * 1024 * 1024) { bad = true; break; } continue; }
                     try
                     {
-                        var item = JsonNode.Parse(line.ToArray())!.AsObject();
-                        if (item["seq"]!.GetValue<long>() != seq + 1) { bad = true; break; }
+                        if (JsonNode.Parse(line.ToArray()) is not JsonObject item ||
+                            item["seq"] is not JsonValue sequence || !sequence.TryGetValue<long>(out var next) || next != seq + 1)
+                        { bad = true; break; }
+                        var type = item["type"] is JsonValue tag && tag.TryGetValue<string>(out var eventType) ? eventType : null;
+                        if (type == "finished")
+                        {
+                            finished = !sawFinish && item["payload"] is JsonObject payload &&
+                                payload["reason"] is JsonValue reason && reason.TryGetValue<string>(out var endReason) &&
+                                endReason == "coins-collected" ? payload : null;
+                            sawFinish = true;
+                        }
+                        else if (finished is not null && (type is "late-result" or "late-failure") &&
+                            item["payload"] is JsonObject late && late["officialTiming"] is JsonArray timing)
+                            finished["officialTiming"] = timing.DeepClone();
                         seq++; validBytes += line.Count + 1; line.Clear();
                     }
                     catch (System.Text.Json.JsonException) { bad = true; break; }
@@ -34,6 +52,6 @@ public static class JournalRecovery
             if (path == partial) { stream.SetLength(validBytes); stream.Flush(true); }
             else if (bad || line.Count != 0) throw new InvalidDataException("Completed journal is corrupt.");
         }
-        return new JsonObject { ["status"] = File.Exists(complete) ? "complete" : "partial", ["key"] = id.ToString(), ["durableThroughSeq"] = seq };
+        return new(new JsonObject { ["status"] = File.Exists(complete) ? "complete" : "partial", ["key"] = id.ToString(), ["durableThroughSeq"] = seq }, finished);
     }
 }

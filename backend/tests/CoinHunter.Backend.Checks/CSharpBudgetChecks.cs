@@ -87,6 +87,12 @@ internal static class CSharpBudgetChecks
             int[] map = [0], items = [-1, -1, -1, -1];
             candidate.MoveNext(map, 0, items); Assert(map[0] == 0 && items[0] == -1, "Input ownership leaked.");
         }
+        using (var candidate = Ready(Source("return Tick();", "int Tick(){return ++turn;}")))
+        {
+            Assert((int?)candidate.MoveNext([0], 0, [-1,-1,-1,-1]).Value == 1 &&
+                (int?)candidate.MoveNext([0], 0, [-1,-1,-1,-1]).Value == 2,
+                "Preparation must compile the entry and helpers without invoking the user's algorithm.");
+        }
         using (var candidate = Ready(Source("return 7;"))) Assert(candidate.MoveNext([0], 0, [-1,-1,-1,-1]).Status == "invalid-result", "Invalid direction accepted.");
         using (var candidate = Ready(Source("return map[100];")))
         {

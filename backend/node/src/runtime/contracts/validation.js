@@ -27,7 +27,7 @@ export const RUNNER_FAULT_CODES = Object.freeze([
 export const RUNNER_FAULT_STAGES = Object.freeze(['prepare', 'initialize', 'move', 'close']);
 export const LOG_LIMITS = Object.freeze({ lines: 30, lineCharacters: 1024 });
 export const TIMING_BOUNDARIES = Object.freeze({
-  quickJsCall: 'quickjs-call-v2',
+  quickJsCall: 'quickjs-call-v3',
   dotNetCall: 'dotnet-guarded-call-v1',
 });
 
@@ -283,13 +283,23 @@ export function assertMoveRequest(value, context, initialization, lastCallId = 0
   return value;
 }
 
-export function assertOfficialCall(value) {
+export function assertOfficialCall(value, executionMs) {
   record(value, ['invoked', 'elapsedNs', 'clockFrequencyHz'], 'officialCall');
   if (typeof value.invoked !== 'boolean') fail('officialCall.invoked');
   integer(value.clockFrequencyHz, 'officialCall.clockFrequencyHz', 1);
+  if (executionMs !== undefined) duration(executionMs, 'executionMs');
   if (value.elapsedNs !== null) {
     if (!value.invoked) fail('officialCall.invoked');
     integer(value.elapsedNs, 'officialCall.elapsedNs');
+    if (executionMs !== undefined) {
+      // The official call is enclosed by the budget timer. Allow one clock
+      // tick for converting/rounding between integer ns and floating-point ms.
+      if (
+        value.elapsedNs >
+        Math.ceil(executionMs * 1e6) + Math.min(1000, Math.ceil(1e9 / value.clockFrequencyHz))
+      )
+        fail('officialCall.elapsedNs');
+    }
   }
   return value;
 }
@@ -310,7 +320,8 @@ export function assertCallTimings(value) {
     'timings',
   );
   duration(value.executionMs, 'executionMs');
-  if (Object.hasOwn(value, 'officialCall')) assertOfficialCall(value.officialCall);
+  if (Object.hasOwn(value, 'officialCall'))
+    assertOfficialCall(value.officialCall, value.executionMs);
   if (typeof value.executionBoundary !== 'string' || !token.test(value.executionBoundary))
     fail('executionBoundary');
   for (const field of [
@@ -362,6 +373,11 @@ export function assertMoveResult(value, info, callId) {
     fail('logs');
   integer(value.droppedLogs, 'droppedLogs');
   assertCallTimings(value.timings);
+  if (
+    ['ok', 'invalid-result'].includes(value.status) &&
+    value.timings.officialCall?.invoked === false
+  )
+    fail('officialCall.invoked');
   if (
     ['ok', 'invalid-result'].includes(value.status) &&
     value.timings.executionMs > RUNNER_TURN_LIMIT_MS

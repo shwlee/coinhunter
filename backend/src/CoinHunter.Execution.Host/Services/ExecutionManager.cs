@@ -115,6 +115,11 @@ public sealed class ExecutionManager : IHostedService, IDisposable
             var request = JsonSerializer.Deserialize<ExecutionRequest>(await File.ReadAllTextAsync(path, cancellationToken), Protocol.JsonOptions)!;
             var state = await AtomicFile.Read(Path.Combine(directory, "status.json"), new JsonObject());
             var record = new ExecutionRecord { Request = request, Fingerprint = Fingerprint(request), State = state.Text("state", "failed"), Snapshot = state["snapshot"] as JsonObject, Result = state["result"] as JsonObject, Acknowledged = state.Bool("acknowledged") };
+            if (record.Result is not null && !ValidResult(record.Result, request))
+            {
+                record.Result = null;
+                record.Acknowledged = false;
+            }
             if (record.Result is null)
             {
                 // The engine fsyncs a receipt before delivering IPC. Recover that same result after a host crash.
@@ -124,19 +129,35 @@ public sealed class ExecutionManager : IHostedService, IDisposable
                     if (File.Exists(receiptPath))
                     {
                         var receipt = await AtomicFile.Read(receiptPath, new JsonObject());
-                        if (receipt.Int("contractVersion") != 1 || receipt.Text("matchId") != request.MatchId.ToString()) throw new InvalidDataException("Invalid engine receipt.");
-                        record.Result = receipt["payload"]!.CloneObject(); record.Snapshot = record.Result["snapshot"]?.CloneObject(); record.State = "closed"; break;
+                        if (receipt.Int("contractVersion") == 1 && receipt.Text("matchId") == request.MatchId.ToString() &&
+                            receipt["payload"] is JsonObject result && ValidResult(result, request))
+                        {
+                            record.Result = result.CloneObject(); record.Snapshot = record.Result["snapshot"]?.CloneObject(); record.State = "closed";
+                        }
+                        break;
                     }
                     if (!File.Exists(Path.Combine(settings.ExecutionRoot, "journals", request.MatchId + ".partial.jsonl"))) break;
                     await Task.Delay(100, cancellationToken);
                 }
             }
-            if (record.Result is null)
+            if (record.Result?["recording"]?.Text("status") != "complete")
             {
-                record.State = "failed";
-                record.Result = Failure(record, "execution-host-restarted", await JournalRecovery.Recover(settings.ExecutionRoot, request.MatchId));
+                var recovery = await JournalRecovery.Scan(settings.ExecutionRoot, request.MatchId);
+                if (record.Result is null)
+                {
+                    if (!RecoverFinished(record, recovery))
+                    {
+                        record.State = "failed";
+                        record.Result = Failure(record, "execution-host-restarted", recovery.Recording);
+                    }
+                }
+                else
+                {
+                    if (record.Result["recording"]?["receiptStatus"] is { } receiptStatus)
+                        recovery.Recording["receiptStatus"] = receiptStatus.DeepClone();
+                    record.Result["recording"] = recovery.Recording;
+                }
             }
-            if(record.Result?["recording"]?.Text("status")!="complete")record.Result!["recording"]=await JournalRecovery.Recover(settings.ExecutionRoot,request.MatchId);
             record.Closed.TrySetResult(); records[request.MatchId] = record;
             TryPrivateCleanup(record);
             await Persist(record);
@@ -222,6 +243,7 @@ public sealed class ExecutionManager : IHostedService, IDisposable
     {
         var directory = DirectoryFor(record.Request.MatchId);
         Process? process = null;
+        bool receivedFinalResult = false;
         try
         {
             var sourceDirectory = Path.Combine(directory, "sources");
@@ -261,8 +283,9 @@ public sealed class ExecutionManager : IHostedService, IDisposable
                         case "snapshot": record.Snapshot = payload; break;
                         case "closed":
                             var result = payload.Deserialize<FinalExecutionResult>(Protocol.JsonOptions)!;
-                            if (result.ContractVersion != 1 || result.MatchId != record.Request.MatchId || result.ResultVersion != 1 || result.Outcome is not ("finished" or "aborted" or "failed") || result.Recording.Status is not ("complete" or "partial" or "failed")) throw new InvalidDataException("Invalid final result.");
-                            record.Snapshot = payload["snapshot"]?.CloneObject() ?? record.Snapshot; record.Result = payload; record.State = "closed"; break;
+                            ContractValidation.FinalResult(result, record.Request);
+                            record.Snapshot = payload["snapshot"]?.CloneObject() ?? record.Snapshot; record.Result = payload; record.State = "closed";
+                            receivedFinalResult = true; break;
                         case "failed": record.State = "failed"; record.StopReason = "runtime-failure"; throw new IOException("Engine reported failure.");
                         case "ack": break;
                         default: throw new InvalidDataException("Unexpected engine reply.");
@@ -317,13 +340,78 @@ public sealed class ExecutionManager : IHostedService, IDisposable
                     record.Result = Failure(record, "resource-cleanup-unconfirmed", new JsonObject { ["status"] = "partial", ["key"] = record.Request.MatchId.ToString(), ["durableThroughSeq"] = 0 });
                 }
                 if (resourcesReleased) { record.CSharpPlayers.Clear(); TryPrivateCleanup(record); }
-                if (record.Result?["recording"]?.Text("status") != "complete") record.Result!["recording"] = await JournalRecovery.Recover(settings.ExecutionRoot, record.Request.MatchId);
+                if (record.Result?["recording"]?.Text("status") != "complete")
+                {
+                    var recovery = await JournalRecovery.Scan(settings.ExecutionRoot, record.Request.MatchId);
+                    if (receivedFinalResult || !resourcesReleased || record.ResourceUsage?.OomKills > 0 ||
+                        !RecoverFinished(record, recovery))
+                        record.Result!["recording"] = recovery.Recording;
+                }
                 await Persist(record);
             }
             finally { if (resourcesReleased) record.Closed.TrySetResult(); record.NotifySnapshotChanged(); }
         }
     }
     private static async Task DiscardDiagnostics(StreamReader reader) { var buffer = new char[4096]; while (await reader.ReadAsync(buffer) != 0) { } }
+    private static bool ValidResult(JsonObject payload, ExecutionRequest request)
+    {
+        try
+        {
+            var result = payload.Deserialize<FinalExecutionResult>(Protocol.JsonOptions);
+            if (result is null) return false;
+            ContractValidation.FinalResult(result, request);
+            return true;
+        }
+        catch (Exception error) when (error is JsonException or InvalidDataException or InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
+    // A terminal score event precedes runner cleanup. If cleanup is confirmed
+    // but the engine was killed before the final receipt, keep the durable
+    // score and the timing observations available at that exact boundary.
+    internal static bool RecoverFinished(ExecutionRecord record, JournalRecovery.Recovery recovery)
+    {
+        if (recovery.Finished is not { } finish || finish["game"] is not JsonObject game ||
+            game["status"] is not JsonValue status || !status.TryGetValue<string>(out var state) || state != "finished" ||
+            game["reason"] is not JsonValue reason || !reason.TryGetValue<string>(out var endReason) || endReason != "coins-collected" ||
+            game["players"] is not JsonArray players) return false;
+        var scores = new JsonArray();
+        foreach (var player in players)
+        {
+            if (player is not JsonObject row || row["id"] is not JsonValue id ||
+                !id.TryGetValue<int>(out var index) || row["score"] is not JsonValue points ||
+                !points.TryGetValue<int>(out var score)) return false;
+            scores.Add(new JsonObject { ["playerId"] = index, ["score"] = score });
+        }
+        var snapshot = new JsonObject
+        {
+            ["sequence"] = (record.Snapshot?.Int("sequence") ?? 0) + 1,
+            ["game"] = game.DeepClone(),
+            ["logs"] = record.Snapshot?["logs"]?.DeepClone() ?? new JsonArray()
+        };
+        var recording = recovery.Recording.CloneObject();
+        recording["receiptStatus"] = "recovered-score";
+        var payload = new JsonObject
+        {
+            ["contractVersion"] = 1, ["matchId"] = record.Request.MatchId.ToString(),
+            ["resultVersion"] = 1, ["outcome"] = "finished", ["reason"] = "coins-collected",
+            ["scores"] = scores, ["snapshot"] = snapshot.DeepClone(), ["recording"] = recording,
+            ["officialTiming"] = finish["officialTiming"]?.DeepClone()
+        };
+        if (!ValidResult(payload, record.Request))
+        {
+            // Invalid timing cannot override a valid score. The original journal
+            // is retained for subsequent official reconciliation.
+            payload.Remove("officialTiming");
+            if (!ValidResult(payload, record.Request)) return false;
+        }
+        record.Result = payload;
+        record.Snapshot = snapshot;
+        record.State = "closed";
+        return true;
+    }
     private static JsonObject Failure(ExecutionRecord record, string reason, JsonObject recording) => new()
     {
         ["contractVersion"] = 1,

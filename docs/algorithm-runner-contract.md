@@ -95,21 +95,23 @@ debug는 호출별 30줄·줄당 1024 UTF-16 code unit 이내와 droppedLogs(생
 | 값                   | 경계/처리                                                                 |
 | -------------------- | ------------------------------------------------------------------------- |
 | executionMs          | 현재 500ms 판정에 사용하는 실행 구간. 경계 ID로 의미를 명시               |
-| executionBoundary    | 현재 JS는 `quickjs-call-v2` — 입력 해석을 분리한 Player 호출 구간         |
+| executionBoundary    | 현재 JS는 `quickjs-call-v3` — 준비한 인자로 사용자 함수를 직접 호출하는 구간 |
 | roundTripMs          | 어댑터 호출 시작→응답 수신/완료의 caller 구간. 직접 경로에는 없을 수 있음 |
 | inputPreparationMs   | 엔진의 해당 입력 snapshot 준비. 미측정은 null                             |
 | responseProcessingMs | 어댑터 응답 처리의 독립 구간. 미측정은 null                               |
 | engineApplyDelayMs   | 결과 사용 가능→실제 액션 시작. 미측정은 null                              |
 
-기존 JS의 500ms는 `AlgorithmSandbox.run()` 시작부터다. guest JSON.parse/dispatch, 사용자 함수, guest의 primitive 방향 검사를 포함한다. 바깥 Node의 JSON.stringify·QuickJS 문자열 생성·IPC·결과 handle 해제는 이 예산 밖이다. `initialize/getName`과 로드 과정도 기존 run별 제한을 유지하며 준비 작업 전체 시간 제한과 구분한다.
+현재 JS의 500ms는 사용자 함수 호출을 감싼 `AlgorithmSandbox.run()` 시작부터다. guest JSON.parse와 인자 handle 준비는 별도 입력 준비 구간의 제한을 적용한다. 결과 형식·방향 확인, Node JSON.stringify·QuickJS 문자열 생성·IPC·결과 handle 해제는 사용자 호출 예산 밖이다. `initialize/getName`과 로드 과정은 각각 기존 run별 제한을 유지하며 준비 작업 전체 시간 제한과 구분한다.
 
-1단계는 이 경계를 바꾸지 않는다. 다른 언어는 대응 구간과 경계 ID를 4단계에서 검증하고 동일 조건으로 비교한다. 순수 사용자 함수 시간이라고 표시하거나 IPC를 보상하기 위해 결과를 지연시키지 않는다.
+언어별 실행 시간은 경계 ID와 실제 런타임 버전을 함께 사용한다. 순수 사용자 함수 시간이라고 표시하거나 IPC를 보상하기 위해 결과를 지연시키지 않는다.
 
 알 수 없는 값은 null이고 0은 실제 측정된 0이다. 같은 단조 시계에서 잰 duration을 사용한다. 서로 다른 프로세스의 timestamp를 그대로 빼지 않는다. caller total−executionMs는 복수 경계 밖 비용의 관찰값이며 정확한 IPC 구간이 아니다. 20ms tick/GC/스케줄링은 게임의 실제 총 경과 시간에 남으며 소급 보정하지 않는다.
 
 ### 이벤트전 공식 계측 (2026-12-20)
 
-`timings.officialCall`은 기존 예산 계측과 별도로 선택적으로 추가된 필드다. JS는 QuickJS의 비공개 호출 전후 표식에서 Node 단조 시계를 읽고, VM 인터럽트로 종료 표식이 생략된 경우 호스트가 반환을 관측하는 시각을 사용한다. C#은 입력 복사와 예산 설정이 끝난 뒤 사용자 MoveNext 대리자 호출 직전·종료 직후의 단조 시계 차이를 기록한다. 호출 내의 가드·GC·디버그 출력 비용은 포함된다.
+`timings.officialCall`은 기존 예산 계측과 별도로 선택적으로 추가된 필드다. JS v3는 신뢰할 수 있는 부트스트랩으로 확보한 사용자 함수와 Player 객체 handle을 준비된 인자와 함께 직접 호출한다. Node 단조 시계로 QuickJS 호출 직전과 반환 직후를 측정한다. 종전의 두 차례 guest→host 계측 콜백을 제거했다. QuickJS/Wasm 호출 경계 비용은 남는다. C#은 입력 복사와 예산 설정이 끝난 뒤 사용자 MoveNext 대리자 호출 직전·종료 직후의 단조 시계 차이를 기록한다. 호출 내의 가드·GC·디버그 출력 비용도 포함된다.
+
+C#은 경기 준비 중 사용자 어셈블리의 닫힌 메서드를 JIT 준비하고 실행 호스트의 tiered compilation을 끈다. 메서드를 실제로 실행하거나 플레이어 상태를 예열 호출로 변경하지 않는다. 개방 제네릭의 실제 인스턴스화, 런타임 내부 초기화, GC와 OS 스케줄링에 따른 비용은 남을 수 있다. 공식 계측에는 측정한 값을 사용하며 언어별 고정 보정값은 적용하지 않는다.
 
 | 필드 | 의미 |
 | --- | --- |
@@ -117,11 +119,11 @@ debug는 호출별 30줄·줄당 1024 UTF-16 code unit 이내와 droppedLogs(생
 | elapsedNs | 경과시간의 정수 나노초 표현. 계측할 수 없으면 null |
 | clockFrequencyHz | 시계 카운터의 초당 단위 수. 물리적 측정 정확도와 구별한다. |
 
-필드 자체가 없으면 호출 여부를 확인할 수 없는 기존·유실 관측이다. invoked=false와 elapsedNs=null은 확인된 무호출이다. invoked=true와 elapsedNs=null은 시작을 확인했지만 시간값이 없는 호출이다.
+필드 자체가 없으면 호출 여부를 확인할 수 없는 기존·유실 관측이다. invoked=false와 elapsedNs=null은 확인된 무호출이며 정상 반환·잘못된 방향 반환과 양립할 수 없다. invoked=true와 elapsedNs=null은 시작을 확인했지만 시간값이 없는 호출이다. 계측값은 enclosing executionMs보다 클 수 없으며 단위 변환에 필요한 최대 1μs의 허용 오차만 인정한다. 실패 응답의 공식 값도 실행 시간과 식별자 검증을 거친다. 직접 채널 관측이 유효하면 복구 채널의 미계측 응답 때문에 버리지 않는다. 유효한 두 관측이 충돌하면 미측정으로 처리한다.
 
-게임 엔진은 gameId·playerId·runId·callId에 해당하는 한 번의 결과 또는 실패를 집계한다. JSONL의 정상 결과·늦은 결과는 timings에, 실패·실행 불가 이벤트는 payload에 계측 필드를 남긴다. 랜덤점프처럼 실행기를 호출하지 않는 턴은 집계에 포함하지 않는다. 정상 경기 종료 시 점수와 턴은 즉시 확정하고 이미 요청된 호출은 기존 실행 제한과 감시 정책 아래에서 응답을 회수한다.
+게임 엔진은 gameId·playerId·runId·callId에 해당하는 한 번의 결과 또는 실패를 집계한다. JSONL의 정상 결과·늦은 결과는 timings에, 실패·실행 불가 이벤트는 payload에 계측 필드와 검증용 실행 시간을 남긴다. 랜덤점프처럼 실행기를 호출하지 않는 턴은 집계에 포함하지 않는다. 정상 경기 종료 시 점수와 턴은 즉시 확정하고 이미 요청된 호출의 회수는 최대 1초까지 진행한다. 별도 종료 요청이나 기록 실패가 발생하면 회수를 즉시 중단하고 실행기를 정리한다. 기존 500ms의 턴 예산은 유지한다. 완료된 점수와 해당 시점의 집계는 finished 이벤트에, 이후에 도착한 관측은 늦은 결과·실패와 갱신 집계에 기록한다. 정상 종료 receipt를 쓰지 못했더라도 자원 정리가 확인되고 영속 저널에 정상 완료 이벤트가 남아 있다면 .NET 실행 호스트는 점수와 확보된 집계를 복구하며 receiptStatus에 recovered-score를 표시한다.
 
-최종 실행 결과의 `officialTiming` 배열은 참가자별 playerId·runId·invoked(확인된 호출 수)·measured(측정된 호출 수)·unknown(호출 여부 미확인 수)·measuredNs(측정값 부분 합계)·totalNs(공식 합계)를 담는다. unknown이 0이고 invoked와 measured가 같을 때만 totalNs에 합계를 제공한다. 이전 결과에는 이 배열이 없을 수 있다. 공개 대결의 상대 계측은 기존 결과·저널의 공개 범위를 따른다. 이벤트전 2단계에서는 별도 게임 DB에 개별 호출과 턴·최종 집계를 적재하고, 원본 저널과 DB 적재 완료 순번을 대조하도록 확장한다. 운영 DB에는 채택한 공식 경기 결과 및 버전과 판정 근거를 보관한다. 자세한 저장 모델과 복구 계약은 [이벤트전 구현 계획](event-tournament-implementation-plan.html#step-2)에 정의한다.
+최종 실행 결과의 `officialTiming` 배열은 참가자별 playerId·runId·invoked(확인된 호출 수)·measured(측정된 호출 수)·unknown(호출 상태 미확인 또는 미회수 요청 수)·measuredNs(측정값 부분 합계)·totalNs(공식 합계)를 담는다. unknown이 0이고 invoked와 measured가 같을 때만 totalNs에 합계를 제공한다. 정수 안전 범위를 초과하는 합계는 확정하지 않는다. .NET 실행 호스트는 일반 결과 및 파일 복구에서 참가자 식별자·중복·집계 수와 합계의 일관성을 검증한다. 이전 결과에는 이 배열이 없을 수 있다. 공개 대결의 상대 계측은 기존 결과·저널의 공개 범위를 따른다. 이벤트전 2단계에서는 별도 게임 DB에 개별 호출과 턴·최종 집계를 적재하고, 원본 저널과 DB 적재 완료 순번을 대조하도록 확장한다. 운영 DB에는 채택한 공식 경기 결과 및 버전과 판정 근거를 보관한다. 자세한 저장 모델과 복구 계약은 [이벤트전 구현 계획](event-tournament-implementation-plan.html#step-2)에 정의한다.
 
 ## 6. 수명 검증과 종료
 

@@ -99,6 +99,13 @@ internal sealed class CSharpResetPlayer:ICSharpGamePlayer
         var close=await current.StopAsync(user?"candidate-failed":"host-transport-failed");
         stopping.Token.ThrowIfCancellationRequested();
         progress=current.Progress;
+        // A direct reply may arrive before the independent observer consumes
+        // the settlement. Recheck the same logical call after confirmed close.
+        if (progress.LastCall?.LogicalCallId == call)
+        {
+            judged = progress.LastCall;
+            user = judged.Status is "exception" or "operation-limit";
+        }
         if(progress.SuccessfulCalls>0)consecutiveFailures=0;
         if(user)consecutiveFailures++;
         long now=Stopwatch.GetTimestamp();while(resetTimes.TryPeek(out var tick)&&Stopwatch.GetElapsedTime(tick,now).TotalMilliseconds>=policy.WindowMs)resetTimes.Dequeue();

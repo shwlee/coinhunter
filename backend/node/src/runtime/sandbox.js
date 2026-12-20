@@ -30,14 +30,6 @@ export class AlgorithmSandbox {
     this.runtime.setMaxStackSize(512 * 1024);
     this.context = this.runtime.newContext();
     this.nowNs = nowNs;
-    // Captured by the trusted bootstrap and removed before loading the player.
-    const mark = this.context.newFunction('__markMove', () => {
-      const stamp = this.nowNs();
-      if (this.moveStart === null) this.moveStart = stamp;
-      else this.moveEnd = stamp;
-    });
-    this.context.setProp(this.context.global, '__markMove', mark);
-    mark.dispose();
     const json = this.context.getProp(this.context.global, 'JSON');
     this.decodeInput = this.context.getProp(json, 'parse');
     json.dispose();
@@ -194,8 +186,6 @@ export class AlgorithmSandbox {
       delete globalThis.__load;
       const emit = globalThis.__emit;
       delete globalThis.__emit;
-      const markMove = globalThis.__markMove;
-      delete globalThis.__markMove;
       const apply = Reflect.apply;
       const stringifyPrimitive = String;
       const slice = String.prototype.slice;
@@ -226,7 +216,7 @@ export class AlgorithmSandbox {
       if (typeof initialize !== 'function') throw new Error('Required player method is missing: initialize');
       if (typeof getName !== 'function') throw new Error('Required player method is missing: getName');
       if (typeof moveNext !== 'function') throw new Error('Required player method is missing: moveNext');
-      return (operation, payload) => {
+      const dispatch = (operation, payload) => {
         const args = payload;
         if (operation === 'initialize') { apply(initialize, player, args); return 0; }
         if (operation === 'getName') {
@@ -234,31 +224,35 @@ export class AlgorithmSandbox {
           if (typeof name !== 'string') throw new Error('Name must be a string');
           return apply(slice, name, [0, 40]);
         }
-        let direction;
-        markMove();
-        try { direction = apply(moveNext, player, args); }
-        finally { markMove(); }
-        return typeof direction === 'number' && (direction === -1 || direction === 0 || direction === 1 || direction === 2 || direction === 3)
-          ? direction : -99;
+        throw new Error('Unknown preparation operation');
       };
+      // The caller owns these handles. The user never receives this record.
+      return { dispatch, player, moveNext };
     })()`;
     const loaded = this.run(() => this.context.evalCode(bootstrap, 'player.js'));
     if (loaded.status !== 'ok') this.fail('load', '코드 로딩', loaded);
-    this.dispatch = loaded.handle;
+    try {
+      this.dispatch = this.context.getProp(loaded.handle, 'dispatch');
+      this.player = this.context.getProp(loaded.handle, 'player');
+      this.moveNext = this.context.getProp(loaded.handle, 'moveNext');
+    } finally {
+      loaded.handle.dispose();
+    }
   }
 
   invoke(operation, payload) {
     if (!this.dispatch) throw new Error('알고리즘이 준비되지 않았습니다.');
     const preparing = performance.now();
     this.moveStart = this.moveEnd = null;
-    const command = this.context.newString(operation);
+    const isMove = operation === 'moveNext';
+    const command = isMove ? null : this.context.newString(operation);
     const input = this.context.newString(JSON.stringify(payload));
     let prepared;
+    const args = [];
     try {
       prepared = this.run(() =>
         this.context.callFunction(this.decodeInput, this.context.undefined, input),
       );
-      const inputPreparationMs = performance.now() - preparing;
       if (prepared.status !== 'ok')
         return {
           ...prepared,
@@ -266,39 +260,52 @@ export class AlgorithmSandbox {
           value: -1,
           elapsedMs: 0,
           officialCall: this.officialCall(),
-          inputPreparationMs,
+          inputPreparationMs: performance.now() - preparing,
           exceptionMessage: '알고리즘 입력 준비에 실패했습니다.',
         };
+      // The JSON decoder returned a fresh, dense array owned by the runner.
+      // Resolve its own argument handles before entering the execution budget.
+      if (isMove) for (let i = 0; i < 3; i++) args.push(this.context.getProp(prepared.handle, i));
+      const inputPreparationMs = performance.now() - preparing;
       const result = this.run(() => {
-        const reply = this.context.callFunction(
-          this.dispatch,
-          this.context.undefined,
-          command,
-          prepared.handle,
-        );
-        // QuickJS may skip guest finally on a VM interrupt. This is the first
-        // host observation of termination, before diagnostics or result decoding.
-        if (this.moveStart !== null && this.moveEnd === null) this.moveEnd = this.nowNs();
-        return reply;
+        if (!isMove)
+          return this.context.callFunction(
+            this.dispatch,
+            this.context.undefined,
+            command,
+            prepared.handle,
+          );
+        this.moveStart = this.nowNs();
+        try {
+          return this.context.callFunction(this.moveNext, this.player, args);
+        } finally {
+          this.moveEnd = this.nowNs();
+        }
       });
-      if (operation === 'moveNext') result.officialCall = this.officialCall();
+      if (isMove) result.officialCall = this.officialCall();
       if (result.status !== 'ok') return { ...result, inputPreparationMs };
       const handle = result.handle;
       try {
         const value =
-          operation === 'getName' ? this.context.getString(handle) : this.context.getNumber(handle);
+          operation === 'getName'
+            ? this.context.getString(handle)
+            : this.context.typeof(handle) === 'number'
+              ? this.context.getNumber(handle)
+              : -99;
+        const invalid = isMove && ![-1, 0, 1, 2, 3].includes(value);
         const { handle: unused, ...metadata } = result;
         return {
           ...metadata,
-          status: value === -99 ? 'invalid-result' : 'ok',
-          value: value === -99 ? -1 : value,
+          status: invalid ? 'invalid-result' : 'ok',
+          value: invalid ? -1 : value,
           inputPreparationMs,
         };
       } finally {
         handle.dispose();
       }
     } finally {
-      command.dispose();
+      for (const arg of args) arg.dispose();
+      command?.dispose();
       input.dispose();
       prepared?.handle?.dispose();
     }
@@ -315,6 +322,10 @@ export class AlgorithmSandbox {
   dispose() {
     this.dispatch?.dispose();
     this.dispatch = null;
+    this.moveNext?.dispose();
+    this.moveNext = null;
+    this.player?.dispose();
+    this.player = null;
     this.decodeInput?.dispose();
     this.decodeInput = null;
     this.errorFormatter?.dispose();

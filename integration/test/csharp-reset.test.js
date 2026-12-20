@@ -102,6 +102,7 @@ async function fixture(options = {}) {
           hostId: identity.hostId,
           instanceId: identity.instanceId,
           logicalCallId: 2,
+          ...(options.directTiming && { officialCall: options.directTiming, executionMs: 501 }),
         });
         return;
       }
@@ -150,6 +151,7 @@ async function fixture(options = {}) {
     if (command.method === 'failure') {
       assert.equal(command.input.callId, 2);
       assert.equal(command.input.hostId, first.hostId);
+      if (options.failureDisconnect) return socket.destroy();
       receipt = {
         version: 1,
         ticket: randomUUID(),
@@ -165,13 +167,18 @@ async function fixture(options = {}) {
         status: options.infrastructure ? null : 'exception',
         reason: 'test-failure',
         executionMs: 501,
+        ...(options.parentTiming && { officialCall: options.parentTiming }),
         callStarted: !options.infrastructure,
         executionSettled: !options.cleanupUnconfirmed,
         cleanupConfirmed: !options.cleanupUnconfirmed,
         canReset: !options.cleanupUnconfirmed && options.canReset !== false,
         disabledReason: options.canReset === false ? 'reset-limit' : null,
         resets: 0,
-        runtime: { message: 'failure', logs: [], droppedLogs: 0 },
+        runtime: {
+          message: 'failure',
+          logs: options.fullLogs ? Array(30).fill('debug') : [],
+          droppedLogs: 0,
+        },
       };
       return write(socket, command.id, receipt);
     }
@@ -284,6 +291,87 @@ test('unstarted infrastructure fault never becomes a fabricated user penalty', a
     await until(() => f.runner.state === 'ready');
     assert.equal((await f.move(3)).status, 'ok');
     await f.runner.close();
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('a full user log and an exception preserve bounded diagnostics and official timing across reset', async () => {
+  const timing = { invoked: true, elapsedNs: 123456, clockFrequencyHz: 1e9 };
+  const f = await fixture({ fullLogs: true, directTiming: timing, parentTiming: timing });
+  try {
+    await f.initialize();
+    await f.move(1);
+    const failed = await f.move(2);
+    assert.equal(failed.status, 'exception');
+    assert.equal(failed.logs.length, 30);
+    assert.equal(failed.droppedLogs, 1);
+    assert.match(failed.logs.at(-1), /failure/);
+    assert.deepEqual(failed.timings.officialCall, timing);
+    await until(() => f.runner.state === 'ready');
+    assert.equal((await f.move(3)).status, 'ok');
+    await f.runner.close();
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('the identity-bound direct observation survives a missing lifecycle observation', async () => {
+  const timing = { invoked: true, elapsedNs: 654321, clockFrequencyHz: 1e9 };
+  const f = await fixture({ infrastructure: true, directTiming: timing });
+  try {
+    await f.initialize();
+    await f.move(1);
+    await assert.rejects(f.move(2), (e) => {
+      assert.deepEqual(e.playerRecovery.officialCall, timing);
+      assert.equal(e.playerRecovery.callStarted, true);
+      return e instanceof RunnerFault;
+    });
+    await f.runner.close();
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('conflicting concrete timings are withheld instead of choosing a winner', async () => {
+  const directTiming = { invoked: true, elapsedNs: 123, clockFrequencyHz: 1e9 };
+  const f = await fixture({ directTiming, parentTiming: { ...directTiming, elapsedNs: 456 } });
+  try {
+    await f.initialize();
+    await f.move(1);
+    const failed = await f.move(2);
+    assert.equal(failed.status, 'exception');
+    assert.equal(failed.timings.officialCall, undefined);
+    await f.runner.close();
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('a lifecycle observation with missing duration does not replace the measured direct one', async () => {
+  const timing = { invoked: true, elapsedNs: 123, clockFrequencyHz: 1e9 };
+  const f = await fixture({ directTiming: timing, parentTiming: { ...timing, elapsedNs: null } });
+  try {
+    await f.initialize();
+    await f.move(1);
+    assert.deepEqual((await f.move(2)).timings.officialCall, timing);
+    await f.runner.close();
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('a control-channel disconnect cannot erase the already received direct timing', async () => {
+  const directTiming = { invoked: true, elapsedNs: 123, clockFrequencyHz: 1e9 };
+  const f = await fixture({ directTiming, failureDisconnect: true });
+  try {
+    await f.initialize();
+    await f.move(1);
+    await assert.rejects(f.move(2), (error) => {
+      assert.deepEqual(error.officialCall, directTiming);
+      assert.equal(error.officialExecutionMs, 501);
+      return true;
+    });
   } finally {
     await f.cleanup();
   }

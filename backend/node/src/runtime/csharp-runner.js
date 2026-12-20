@@ -5,6 +5,28 @@ import { isDeepStrictEqual } from 'node:util';
 import { RunnerLifecycle } from './contracts/lifecycle.js';
 import { assertOfficialCall, RunnerFault, TIMING_BOUNDARIES } from './contracts/validation.js';
 
+// The direct response and the lifecycle receipt travel on separate channels.
+// A valid direct observation remains useful even if the second channel fails.
+export function directFailureTiming(fault, info, callId) {
+  const receipt = fault?.hostFailure;
+  if (
+    !receipt?.officialCall ||
+    receipt.hostId !== info.hostId ||
+    receipt.instanceId !== info.instanceId ||
+    receipt.logicalCallId !== callId ||
+    !Number.isFinite(receipt.executionMs)
+  )
+    return undefined;
+  try {
+    return {
+      officialCall: assertOfficialCall(receipt.officialCall, receipt.executionMs),
+      officialExecutionMs: receipt.executionMs,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
 // This private candidate adapter never starts a compiler or sends a turn over HTTP.
 // A separate pipe per player avoids a shared request/response queue across players.
 export class PipeChannel {
@@ -342,7 +364,7 @@ export class CSharpRunner {
         droppedLogs: value.droppedLogs,
         timings: {
           executionMs: value.executionMs,
-          ...(value.officialCall && { officialCall: value.officialCall }),
+          ...(value.officialCall != null && { officialCall: value.officialCall }),
           executionBoundary: TIMING_BOUNDARIES.dotNetCall,
           roundTripMs: performance.now() - before,
           inputPreparationMs: value.inputPreparationMs + value.requestEncodingMs,
@@ -355,19 +377,7 @@ export class CSharpRunner {
     } catch (error) {
       const fault =
         error instanceof RunnerFault ? error : new RunnerFault('protocol-error', 'move');
-      const receipt = fault.hostFailure;
-      if (
-        receipt?.officialCall &&
-        receipt.hostId === this.info.hostId &&
-        receipt.instanceId === this.info.instanceId &&
-        receipt.logicalCallId === request.callId
-      ) {
-        try {
-          fault.officialCall = assertOfficialCall(receipt.officialCall);
-        } catch {
-          /* An invalid observation cannot supply an official time. */
-        }
-      }
+      Object.assign(fault, directFailureTiming(fault, this.info, request.callId));
       // Only on a failed transport: ask the lifecycle owner for its trusted
       // terminal reason. No extra IPC or waiting is added to successful turns.
       if (

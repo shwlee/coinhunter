@@ -12,10 +12,10 @@ export const JAVASCRIPT_RUNTIME = Object.freeze({
   name: 'quickjs-emscripten',
   version: createRequire(import.meta.url)('quickjs-emscripten/package.json').version,
 });
-export const JAVASCRIPT_ADAPTER_VERSION = '2';
+export const JAVASCRIPT_ADAPTER_VERSION = '3';
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const optionsHash = sha256(
-  'coinhunter-js-source-v2:user-call500ms:separate-input:32MiB:stack512KiB',
+  'coinhunter-js-source-v3:user-call500ms:direct-function:separate-input:32MiB:stack512KiB',
 );
 
 // Session-local bindings, not the stage-5 disk/compiler cache.

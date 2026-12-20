@@ -283,6 +283,7 @@ test('unknown timing is null, finite per-call budget and bounded debug data are 
     { elapsedNs: -1 },
     { elapsedNs: 0.5 },
     { elapsedNs: Number.MAX_SAFE_INTEGER + 1 },
+    { elapsedNs: Number.MAX_SAFE_INTEGER },
     { invoked: false },
     { invoked: 'true' },
     { clockFrequencyHz: 0 },
@@ -293,6 +294,24 @@ test('unknown timing is null, finite per-call budget and bounded debug data are 
           ...valid.timings,
           officialCall: { ...officialCall, ...patch },
         }),
+      RunnerContractError,
+    );
+  }
+  for (const status of ['ok', 'invalid-result']) {
+    const result = f.result(1, status);
+    assert.throws(
+      () =>
+        assertMoveResult(
+          {
+            ...result,
+            timings: {
+              ...result.timings,
+              officialCall: { invoked: false, elapsedNs: null, clockFrequencyHz: 1e9 },
+            },
+          },
+          f.info,
+          1,
+        ),
       RunnerContractError,
     );
   }

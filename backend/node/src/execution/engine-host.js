@@ -42,7 +42,12 @@ async function send(type, payload, correlationId) {
   }
 }
 async function finish(reason = 'manager-disconnected') {
-  if (closed) return;
+  if (closed) {
+    // A stop/disconnect arriving during a natural finish must still interrupt
+    // the pending timing drain; the original finish owns receipt publication.
+    if (match && reason !== 'coins-collected') await match.stop(reason).catch(() => {});
+    return;
+  }
   closed = true;
   if (match) await match.stop(reason);
   const recording = collector

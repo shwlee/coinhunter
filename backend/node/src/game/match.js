@@ -1,16 +1,22 @@
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { JavaScriptArtifacts } from '../runtime/javascript-artifacts.js';
 import { createJavaScriptRegistry } from '../runtime/runner-registry.js';
 import { ALGORITHM_MEMORY_LIMIT_BYTES } from '../runtime/policy.js';
 import {
   RunnerFault,
+  assertOfficialCall,
   assertRunnerInfo,
   assertMoveResult,
 } from '../runtime/contracts/validation.js';
 import { GameState } from './state.js';
 import { MatchOutput } from './match-output.js';
 import { systemMatchClock, MATCH_TICK_MS } from './match-clock.js';
+
+// Give already dispatched calls their normal 500ms budget plus transport grace.
+// This is a finalization deadline, independent of each algorithm's turn budget.
+const FINAL_CALL_DRAIN_MS = 1000;
 
 export class Match extends EventEmitter {
   constructor(map, sources, options = {}, dependencies = {}) {
@@ -24,7 +30,13 @@ export class Match extends EventEmitter {
     this.runners = [];
     this.contexts = [];
     this.callIds = sources.map(() => 0);
-    this.callTotals = sources.map(() => ({ invoked: 0, measured: 0, unknown: 0, measuredNs: 0 }));
+    this.callTotals = sources.map(() => ({
+      invoked: 0,
+      measured: 0,
+      unknown: 0,
+      measuredNs: 0,
+      settled: 0,
+    }));
     this.turns = new Map();
     this.actionReady = new Map();
     this.phase = 'created';
@@ -46,12 +58,19 @@ export class Match extends EventEmitter {
   }
   countOfficialCall(id, timing) {
     const totals = this.callTotals[id];
+    totals.settled++;
     if (!timing) totals.unknown++;
     else if (timing.invoked) {
       totals.invoked++;
       if (timing.elapsedNs !== null) {
+        const sum = totals.measuredNs + timing.elapsedNs;
+        if (!Number.isSafeInteger(sum)) {
+          // The complete total is unavailable. Keep the previous exact partial
+          // sum, and stop accepting time observations for official judgement.
+          throw new RunnerFault('protocol-error', 'move');
+        }
         totals.measured++;
-        totals.measuredNs += timing.elapsedNs;
+        totals.measuredNs = sum;
       }
     }
   }
@@ -60,9 +79,13 @@ export class Match extends EventEmitter {
     return this.callTotals.flatMap((counts, playerId) => {
       if (!this.contexts[playerId]) return [];
       if (playerId === 1 && this.options.mode === 'public-duel') return [];
+      const { settled, ...measured } = counts;
+      measured.unknown += this.callIds[playerId] - settled;
       const totalNs =
-        counts.unknown === 0 && counts.invoked === counts.measured ? counts.measuredNs : null;
-      return [{ playerId, runId: this.contexts[playerId].runId, ...counts, totalNs }];
+        measured.unknown === 0 && measured.invoked === measured.measured
+          ? measured.measuredNs
+          : null;
+      return [{ playerId, runId: this.contexts[playerId].runId, ...measured, totalNs }];
     });
   }
   get latest() {
@@ -374,7 +397,17 @@ export class Match extends EventEmitter {
       result = await response;
       assertMoveResult(result, dispatchInfo, callId);
     } catch (error) {
-      const officialCall = error?.officialCall ?? error?.playerRecovery?.officialCall ?? null;
+      let officialCall = error?.officialCall ?? error?.playerRecovery?.officialCall ?? null;
+      const officialExecutionMs =
+        error?.officialExecutionMs ?? error?.playerRecovery?.officialExecutionMs;
+      if (officialCall !== null) {
+        try {
+          if (!Number.isFinite(officialExecutionMs)) throw new Error('Missing execution bound');
+          assertOfficialCall(officialCall, officialExecutionMs);
+        } catch {
+          officialCall = null;
+        }
+      }
       this.countOfficialCall(id, officialCall);
       if (
         !this.stopping &&
@@ -392,6 +425,7 @@ export class Match extends EventEmitter {
           instanceId: dispatchInfo.instanceId,
           ...error.playerRecovery,
           officialCall,
+          officialExecutionMs: officialCall ? officialExecutionMs : null,
         });
         this.publish();
         return;
@@ -404,6 +438,9 @@ export class Match extends EventEmitter {
         runId: context.runId,
         instanceId: dispatchInfo.instanceId,
         officialCall,
+        officialExecutionMs: officialCall ? officialExecutionMs : null,
+        ...(this.stopping &&
+          this.stopReason === 'coins-collected' && { officialTiming: this.officialTiming }),
         ...(['exception', 'operation-limit', 'cancelled'].includes(error?.userStatus)
           ? { status: error.userStatus }
           : {}),
@@ -425,7 +462,12 @@ export class Match extends EventEmitter {
     }
     this.countOfficialCall(id, result.timings.officialCall);
     if (this.stopping || !this.state.isRunning()) {
-      this.record('late-result', { player: id, turn, result });
+      this.record('late-result', {
+        player: id,
+        turn,
+        result,
+        ...(this.stopReason === 'coins-collected' && { officialTiming: this.officialTiming }),
+      });
       return;
     }
     this.record('algorithm-result', { player: id, turn, result });
@@ -466,11 +508,16 @@ export class Match extends EventEmitter {
     void this.stop(reason).catch(() => {});
   }
   stop(reason = 'user-stopped') {
-    if (this.closed) return this.closed;
+    if (this.closed) {
+      if (reason !== 'coins-collected') this.drainController?.abort();
+      return this.closed;
+    }
     this.stopping = true;
     this.running = false;
     this.phase = 'stopping';
     this.stopReason = this.state?.reason || reason;
+    if (reason === 'coins-collected' && !this.output.failure)
+      this.drainController = new AbortController();
     // Reserve settlement before synchronous output/listener callbacks can reenter stop.
     let resolve, reject;
     this.closed = new Promise((onResolve, onReject) => {
@@ -482,6 +529,7 @@ export class Match extends EventEmitter {
     this.record('finished', {
       reason: this.stopReason,
       game: this.state?.snapshot(this.clock.now()) || null,
+      officialTiming: this.officialTiming,
     });
     this.publish();
     void this.shutdown().then(resolve, (error) => {
@@ -501,11 +549,18 @@ export class Match extends EventEmitter {
   async shutdown() {
     let failure;
     try {
-      if (this.stopReason === 'coins-collected' && !this.output.failure) {
-        // Scoring and scheduling have already stopped. Let dispatched calls
-        // settle under their existing watchdogs so a normal game ending does
-        // not destroy otherwise available official timing observations.
-        await Promise.allSettled([...this.turns.values()]);
+      if (this.drainController) {
+        const { signal } = this.drainController;
+        try {
+          await Promise.race([
+            Promise.allSettled([...this.turns.values()]),
+            delay(FINAL_CALL_DRAIN_MS, undefined, { signal }).catch((error) => {
+              if (error.name !== 'AbortError') throw error;
+            }),
+          ]);
+        } finally {
+          this.drainController.abort();
+        }
       }
       // Start closing now, including an initializing/computing runner. Later creation is
       // prohibited by stopping; preparation will also settle its own failure/cleanup.

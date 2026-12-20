@@ -433,7 +433,7 @@ test('official timing distinguishes zero, missing measurements and confirmed non
   const f = fixture();
   await f.match.start();
   const complete = (officialCall) =>
-    f.runners[0].complete(-1, 'ok', 1, {
+    f.runners[0].complete(-1, officialCall?.invoked === false ? 'exception' : 'ok', 1, {
       timings: {
         executionMs: 1,
         executionBoundary: 'controlled-test-v1',
@@ -458,6 +458,86 @@ test('official timing distinguishes zero, missing measurements and confirmed non
   }
   await f.match.stop();
 });
+
+test('normal finish drain can be cancelled and retains the score with unknown timing for a lost call', async () => {
+  const map = board();
+  map.tiles.fill(0);
+  map.tiles[1] = 10;
+  const f = fixture(2, { map });
+  await f.match.start();
+  f.runners[0].complete(2, 'ok', 1, {
+    timings: {
+      executionMs: 1,
+      executionBoundary: 'controlled-test-v1',
+      roundTripMs: null,
+      inputPreparationMs: null,
+      responseProcessingMs: null,
+      engineApplyDelayMs: null,
+      officialCall: { invoked: true, elapsedNs: 123, clockFrequencyHz: 1e9 },
+    },
+  });
+  await flush();
+  f.clock.tick(300);
+  await flush();
+  const frozen = f.events.find((e) => e.type === 'finished').payload;
+  assert.equal(frozen.officialTiming[0].totalNs, 123);
+  assert.equal(frozen.officialTiming[1].unknown, 1);
+  assert.equal(frozen.officialTiming[1].totalNs, null);
+  assert.equal(f.runners[1].closeCount, 0);
+  await f.match.stop('server-shutdown');
+  assert.equal(f.match.phase, 'closed');
+  assert.equal(f.match.state.reason, 'coins-collected');
+  assert.equal(f.match.state.players[0].score, 10);
+  assert.equal(f.match.officialTiming[1].unknown, 1);
+  assert.equal(f.match.officialTiming[1].totalNs, null);
+});
+
+test('a cumulative timing outside exact integer range cannot become a final total', async () => {
+  const f = fixture();
+  await f.match.start();
+  const timings = (executionMs, elapsedNs) => ({
+    executionMs,
+    executionBoundary: 'controlled-test-v1',
+    roundTripMs: null,
+    inputPreparationMs: null,
+    responseProcessingMs: null,
+    engineApplyDelayMs: null,
+    officialCall: { invoked: true, elapsedNs, clockFrequencyHz: 1e9 },
+  });
+  // A hypothetical extremely late exception still has a representable individual observation.
+  const maximum = Number.MAX_SAFE_INTEGER;
+  f.runners[0].complete(-1, 'exception', maximum / 1e6 + 1, {
+    timings: timings(maximum / 1e6 + 1, maximum),
+  });
+  await flush();
+  f.clock.tick(f.match.state.players[0].action.endsAt);
+  f.runners[0].complete(-1, 'ok', 1, { timings: timings(1, 2) });
+  await flush();
+  await f.match.closed;
+  assert.equal(f.match.state.reason, 'runtime-failure');
+  const result = f.match.officialTiming[0];
+  assert.equal(result.measuredNs, maximum);
+  assert.equal(result.totalNs, null);
+});
+
+test(
+  'normal finish has a bounded drain when an outstanding reply never arrives',
+  { timeout: 4000 },
+  async () => {
+    const map = board();
+    map.tiles.fill(0);
+    map.tiles[1] = 10;
+    const f = fixture(2, { map });
+    await f.match.start();
+    f.runners[0].complete(2);
+    await flush();
+    f.clock.tick(300);
+    await f.match.closed;
+    assert.equal(f.match.state.players[0].score, 10);
+    assert.equal(f.match.officialTiming[1].totalNs, null);
+    assert.ok(f.runners.every((r) => r.closeCount === 1));
+  },
+);
 
 test('late errors drain before closed and do not replace the first terminal reason', async () => {
   const f = fixture(1, { runnerOptions: [{ close: async () => {} }] });
