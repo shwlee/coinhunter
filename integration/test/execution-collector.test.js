@@ -95,3 +95,24 @@ test('separate bursts continue draining after previous asynchronous batches fini
   assert.equal(collector.durableThroughSeq, 10);
   assert.equal((await collector.finish()).status, 'complete');
 });
+test('watermark is announced only after durable sync and never advertises a failed batch', async () => {
+  let release;
+  let synced = 0;
+  const watermarks = [];
+  const storage = memoryStorage({
+    async sync() {
+      if (++synced === 1) await new Promise(resolve => { release = resolve; });
+      else throw new Error('sync failed');
+    },
+  });
+  const collector = new EventCollector(storage, { onDurable: seq => watermarks.push(seq) });
+  await collector.initialize();
+  collector.record('first', {});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(watermarks, []);
+  collector.record('second', {});
+  release();
+  const receipt = await collector.finish();
+  assert.deepEqual(watermarks, [1]);
+  assert.deepEqual(receipt, {status: 'failed', durableThroughSeq: 1});
+});

@@ -118,7 +118,26 @@ $env:Backend__GameStore = "postgresql"
 npm --prefix backend run maintenance -- import-games
 ```
 
-`games-status`는 게임 DB 스키마 버전, `migrate-games`는 누락된 마이그레이션, `import-games`는 기존 실행 요청 및 JSONL·결과 파일을 선택된 저장소에 적재한다. 가져오기는 원본 파일을 수정하지 않으며 동일한 기록을 다시 가져오면 중복 적재 없이 확인한다. 예전 경기의 공식 계측값·호스트 환경·절대 시작 및 종료 시각이 없으면 NULL로 보존하고, 당시 저널의 상대 이벤트 시간을 별도로 유지한다. 가져온 결과는 imported 상태로 저장한다. 이후 실시간 수집 단계에서 검증된 결과를 별도 판정용 통지로 확정한다.
+`games-status`는 게임 DB 스키마 버전, `migrate-games`는 누락된 마이그레이션, `import-games`는 실시간 수집 도입 이전의 실행 요청 및 JSONL·결과 파일을 선택된 저장소에 적재한다. 가져오기는 원본 파일을 수정하지 않으며 동일한 기록을 다시 가져오면 중복 적재 없이 확인한다. 예전 경기의 공식 계측값·호스트 환경·절대 시작 및 종료 시각이 없으면 NULL로 보존하고, 당시 저널의 상대 이벤트 시간을 별도로 유지한다. 가져온 결과는 imported 상태로 저장한다.
+
+신규 경기는 자동 적재된다. 실행 호스트의 데이터 경로 아래 `private-journals`에 모든 참가자의 비공개 JSONL 및 종료 receipt를 보관한다. 기존 `journals`는 사용자에게 제공되는 기록이며 공개 대결 상대의 진단 및 계측을 제한한다. 배포 시 비공개 저널과 실행 요청·상태 파일 경로도 영속 볼륨에 두어야 DB 장애 및 재기동 후 적재를 재개할 수 있다.
+
+실행 환경에는 엔진 패키지 버전, Node.js 버전, OS 및 호스트 사양을 기록한다. 배포 버전 ID를 기록하려면 실행 호스트의 `Backend__EngineVersion`을 설정한다.
+
+게임 DB 트랜잭션은 `GameRecordIngestion`에서 처리한다. 엔진이 디스크 동기화한 순번을 넘으면 해당 순번까지 배치 적재하고, 종료 receipt·완료된 턴의 점수·참가자별 시간 집계가 일치하면 verified 결과를 확정한다. 미검증 기록은 imported 상태와 내부 적재 상태를 통해 확인할 수 있다. DB 미응답 시 저널에 기록된 내용을 재처리한다.
+
+Execution.Host의 서비스 인증이 필요한 내부 조회 API는 다음과 같다.
+
+| 경로 (GET) | 용도 |
+| --- | --- |
+| `/internal/v1/game-records?state=finished&offset=0&limit=100` | 실행 상태별 목록과 적재 상태 |
+| `/internal/v1/game-records/{id}` | 참가자·실행 환경·마지막 적재 순번 |
+| `/internal/v1/game-records/{id}/calls?playerId=0&afterCall=0` | 개별 MoveNext 호출 기록. callId로 단일 호출 조회 가능 |
+| `/internal/v1/game-records/{id}/turns?playerId=0&afterTurn=0` | 턴별 행동·점수 기록 |
+| `/internal/v1/game-records/{id}/results?version=1` | 결과 버전과 검증 상태 |
+| `/internal/v1/game-records/notifications` | 수신 확인이 없는 결과 통지 |
+
+운영 서비스는 결과를 반영한 뒤 `POST /internal/v1/game-records/notifications/ack`에 조회한 통지 객체를 보내 수신을 확인한다. 동일한 확인을 재전송해도 결과 및 통지 ID는 보존된다. 대회 판정과 운영 DB에 반영하는 소비자는 2-C에서 연결한다.
 
 2-A의 SQL 조회 예시는 다음과 같다.
 

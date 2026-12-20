@@ -9,10 +9,10 @@ public static class JournalRecovery
     public static async Task<JsonObject> Recover(string root, Guid id) =>
         (await Scan(root, id)).Recording;
 
-    public static async Task<Recovery> Scan(string root, Guid id)
+    public static async Task<Recovery> Scan(string root, Guid id, string journalDirectory = "journals")
     {
-        var complete = Path.Combine(root, "journals", id + ".jsonl");
-        var partial = Path.Combine(root, "journals", id + ".partial.jsonl");
+        var complete = Path.Combine(root, journalDirectory, id + ".jsonl");
+        var partial = Path.Combine(root, journalDirectory, id + ".partial.jsonl");
         var path = File.Exists(complete) ? complete : partial;
         long seq = 0, validBytes = 0;
         JsonObject? finished = null;
@@ -51,6 +51,7 @@ public static class JournalRecovery
             }
             if (path == partial) { stream.SetLength(validBytes); stream.Flush(true); }
             else if (bad || line.Count != 0) throw new InvalidDataException("Completed journal is corrupt.");
+            else stream.Flush(true);
         }
         return new(new JsonObject { ["status"] = File.Exists(complete) ? "complete" : "partial", ["key"] = id.ToString(), ["durableThroughSeq"] = seq }, finished);
     }

@@ -8,6 +8,7 @@ using CoinHunter.Infrastructure.Execution;
 using CoinHunter.Infrastructure.Resources;
 using CoinHunter.Infrastructure.Storage;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging.Abstractions;
 
 internal static class CSharpGameChecks
 {
@@ -30,7 +31,14 @@ internal static class CSharpGameChecks
         var settings = new StorageSettings(config); var content = new GameContent(settings); var resourceSettings = new ExecutionResourceSettings(config); var resources = new ExecutionResources(resourceSettings);
         var hosts = new CSharpHostManager(resources); await hosts.StartAsync(default);
         await using var candidate = new CSharpValidationService(settings, content, resources, hosts, config);
-        using var execution = new ExecutionManager(settings, content, resources, resourceSettings, candidate); await execution.StartAsync(default); await candidate.StartAsync(default);
+        var gameConnection = Environment.GetEnvironmentVariable("COINHUNTER_GAME_LIVE_TEST_CONNECTION");
+        if (!string.IsNullOrWhiteSpace(gameConnection)) await GamePostgreSqlMigrations.Apply(gameConnection);
+        await using IGameRecordStore gameStore = string.IsNullOrWhiteSpace(gameConnection)
+            ? new FileGameRecordStore(Path.Combine(dir, "games-db")) : new PostgreSqlGameRecordStore(gameConnection);
+        var faultingStore = new GameRecordStoreChecks.FaultingGameRecordStore(gameStore);
+        using var ingestion = new GameRecordIngestion(settings, faultingStore, NullLogger<GameRecordIngestion>.Instance);
+        using var execution = new ExecutionManager(settings, content, resources, resourceSettings, candidate, ingestion: ingestion);
+        await execution.StartAsync(default); await ingestion.StartAsync(default); await candidate.StartAsync(default);
         var exchange = new FileSourceStore(settings.ExchangeRoot);
         var csharp = await exchange.Put(new MemoryStream(Encoding.UTF8.GetBytes("public class Player{private int turn;public void Initialize(int n,int c,int r){turn=0;}public string GetName(){return \"csharp\";}public int MoveNext(int[] map,int p,int[] items){turn++;Debug.Print(\"turn=\"+turn);if(turn==4){while(true){}}return turn%4;}}")));
         var js = await exchange.Put(new MemoryStream(Encoding.UTF8.GetBytes("module.exports=class{initialize(){}getName(){return 'fast-js';}moveNext(){return -1;}}")));
@@ -52,6 +60,17 @@ internal static class CSharpGameChecks
         {
             var path = Path.Combine(settings.ExecutionRoot, "journals", record.Request.MatchId + ".jsonl");
             return (await File.ReadAllLinesAsync(path)).Select(line => JsonNode.Parse(line)!.AsObject()).ToArray();
+        }
+        async Task<GameRecordHeader> Stored(Guid id)
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            while (true)
+            {
+                var header = await gameStore.GetAsync(id, timeout.Token);
+                if (header?.Result is not null) return header;
+                if (ingestion.Status(id) == "recording-error") throw new Exception("Private journal ingestion failed for " + id);
+                await Task.Delay(50, timeout.Token);
+            }
         }
         var observations = new List<object>();
         try
@@ -98,6 +117,11 @@ internal static class CSharpGameChecks
             Assert(!File.Exists(Path.Combine(settings.ExecutionRoot, "games", request.MatchId.ToString(), "csharp-runners.private.json")), "Private channel credentials remained after cleanup.");
             var journalText = string.Join('\n', events.Select(e => e.ToJsonString()));
             Assert(!journalText.Contains("coinhunter-csharp-", StringComparison.Ordinal) && privateTokens.All(t => !journalText.Contains(t, StringComparison.Ordinal)), "Private endpoint/token leaked into journal.");
+            await Stored(game.Request.MatchId); // Recovery owns an exclusive file lease until the terminal record is committed.
+            var trustedJournalText = await File.ReadAllTextAsync(Path.Combine(settings.ExecutionRoot,
+                GameRecordIngestion.JournalDirectory, request.MatchId + ".jsonl"));
+            Assert(!trustedJournalText.Contains("coinhunter-csharp-", StringComparison.Ordinal) &&
+                privateTokens.All(t => !trustedJournalText.Contains(t, StringComparison.Ordinal)), "Private endpoint/token leaked into the trusted journal.");
             var timingSamples = results.Where(r => r["result"]!.Text("status") == "ok").Select(r => new { player = r.Int("player"), language = prepared[r.Int("player")]!.Text("language"), callId = r["result"]!.Int("callId"), executionMs = r["result"]!["timings"]!["executionMs"]!.GetValue<double>(), roundTripMs = r["result"]!["timings"]!["roundTripMs"]!.GetValue<double>() }).ToArray();
             observations.Add(new { game = request.MatchId, players = 3, results = results.Length, elapsedToTimeoutMs = timeoutTime - firstTime, timingSamples, recording = game.Result!["recording"]!.DeepClone() });
 
@@ -139,7 +163,37 @@ internal static class CSharpGameChecks
                         "Mixed-language journal does not agree with the engine official total.");
                 }
                 observations.Add(new{kind="equivalent-strategy-start-slot-swap",roles,result=match.Result!.DeepClone(),calls=calls.Select(c=>new{player=c.Int("player"),callId=c["result"]!.Int("callId"),timings=c["result"]!["timings"]!.DeepClone()}).ToArray()});
+                var stored = await Stored(match.Request.MatchId);
+                Assert(stored.Result is { Verification: "verified", NotificationId: not null } &&
+                    stored.Participants.All(p => p.Artifact is not null && p.Runner is not null),
+                    "Mixed-language live result or artifact identity was not verified.");
             }
+            var duel = Request("javascript", "csharp");
+            duel = duel with
+            {
+                Options = duel.Options with { Mode = "public-duel", OpponentName = "registered opponent" },
+                Participants = duel.Participants.Select(p => p with { Source = p.Language == "csharp" ? fairCSharp : fairJs }).ToArray()
+            };
+            faultingStore.Paused = true;
+            ExecutionRecord publicDuel;
+            try
+            {
+                publicDuel = await execution.Accept(duel, default, candidate: true);
+                await execution.Start(publicDuel);
+                await publicDuel.Closed.Task.WaitAsync(TimeSpan.FromSeconds(20));
+                Assert(publicDuel.Result?.Text("outcome") == "finished" && await gameStore.GetAsync(duel.MatchId) is null,
+                    "Database outage blocked gameplay or bypassed the paused store.");
+            }
+            finally { faultingStore.Paused = false; }
+            var privateDuel = await Stored(duel.MatchId);
+            var userJournal = await Journal(publicDuel);
+            Assert(publicDuel.Result?["officialTiming"]?.AsArray().Count == 1 &&
+                userJournal.Where(e => e.Text("type") == "algorithm-result" && e["payload"]!.Int("player") == 1)
+                    .All(e => e["payload"]!["result"]!["timings"] is null), "Private opponent data leaked to the existing result or journal.");
+            Assert(privateDuel.Result is { Verification: "verified", NotificationId: not null } &&
+                privateDuel.Result.Result.OfficialTiming?.Length == 2 &&
+                (await gameStore.CallsAsync(duel.MatchId, 1)).Any(c => c.ElapsedNs.HasValue),
+                "Registered opponent measurements were not retained in the private store.");
             var last = await execution.Accept(Request("csharp"), default, candidate: true); await execution.Start(last);
             // Actual hosted shutdown order: candidate checks stop before games; cache
             // disposal must wait until game leases and host managers have drained.
@@ -148,7 +202,7 @@ internal static class CSharpGameChecks
             var status = JsonSerializer.SerializeToNode(resources.Status)!;
             Assert(status["reservedMemoryBytes"]!.GetValue<long>() == 0 && status["reservedProcesses"]!.GetValue<int>() == 0, "Mixed game resource reservation leak.");
         }
-        finally { await execution.StopAsync(default); await candidate.StopAsync(default); await hosts.StopAsync(default); }
+        finally { await execution.StopAsync(default); await ingestion.StopAsync(default); await candidate.StopAsync(default); await hosts.StopAsync(default); }
         await File.WriteAllTextAsync(Path.Combine(root, "artifacts/csharp-c4d-report.json"), JsonSerializer.Serialize(new { date = DateTimeOffset.UtcNow, checks, publicCSharpEnabled = false, observations, resources = resources.Status }));
         Console.WriteLine($"C# C4-D Node game checks: {checks} passed; mixed independent turns, timeout instance reuse, pinned DLLs, active stop, Node crash and hosted shutdown.");
     }

@@ -9,7 +9,7 @@ namespace CoinHunter.Execution.Host.Services;
 // Shared projection for historical import and the subsequent live journal
 // ingestor. Only the current turn/call per participant and the bounded batch
 // being emitted must be kept in memory.
-internal sealed class GameJournalProjection(ExecutionRequest request)
+internal sealed class GameJournalProjection(ExecutionRequest request, bool privateStream = false)
 {
     private readonly Dictionary<int, GameTurn> currentTurns = [];
     private readonly Dictionary<int, GameMoveCall> currentCalls = [];
@@ -32,6 +32,8 @@ internal sealed class GameJournalProjection(ExecutionRequest request)
         var type = entry.Text("type");
         if (string.IsNullOrEmpty(type)) throw Invalid();
         var payload = entry["payload"] as JsonObject ?? throw Invalid();
+        if (privateStream && (entry.Int("schemaVersion") != 1 ||
+            (seq == 1) != (type == "execution-created"))) throw Invalid();
         sequence = seq;
         entries.Add(new(seq, Convert.ToHexString(SHA256.HashData(line)).ToLowerInvariant(), type));
         switch (type)
@@ -39,6 +41,8 @@ internal sealed class GameJournalProjection(ExecutionRequest request)
             case "execution-created":
                 if (payload.Text("matchId") != request.MatchId.ToString() ||
                     payload.Text("requestId") != request.RequestId.ToString()) throw Invalid();
+                if (privateStream && (!Same(payload["participants"], request.Participants) ||
+                    !Same(payload["map"], request.Map))) throw Invalid();
                 if (payload["environment"] is not null || payload["randomSeed"] is not null)
                     SetProgress(progress with { Environment = payload["environment"]?.Deserialize<GameExecutionEnvironment>(Protocol.JsonOptions),
                         RandomSeed = payload["randomSeed"]?.GetValue<string>() });
@@ -48,19 +52,27 @@ internal sealed class GameJournalProjection(ExecutionRequest request)
                 {
                     var display = (payload["players"] as JsonArray)?.FirstOrDefault(p => p.Int("id", -1) == player.PlayerId);
                     var runner = (payload["runners"] as JsonArray)?.FirstOrDefault(r => r.Int("playerId", -1) == player.PlayerId);
+                    var artifact = (payload["artifacts"] as JsonArray)?.SingleOrDefault(r => r.Int("playerId", -1) == player.PlayerId)?["artifact"];
                     if (runner is not null && (runner.Text("runId") != player.RunId.ToString() || runner.Text("language") != player.Language))
                         throw Invalid();
+                    if (privateStream && (runner is null || artifact is null || display is null ||
+                        runner.Text("gameId") != request.MatchId.ToString() || artifact.Text("language") != player.Language ||
+                        artifact.Text("adapterVersion") != runner.Text("adapterVersion") ||
+                        !JsonNode.DeepEquals(artifact["runtime"], runner["runtime"]) ||
+                        !Same(artifact["source"], player.Source)))
+                        throw Invalid();
                     participants[player.PlayerId] = new(player, display?.Text("role"),
-                        runner is null ? null : JsonSerializer.SerializeToElement(runner, Protocol.JsonOptions));
+                        runner is null ? null : JsonSerializer.SerializeToElement(runner, Protocol.JsonOptions),
+                        artifact is null ? null : JsonSerializer.SerializeToElement(artifact, Protocol.JsonOptions));
                 }
                 SetProgress(progress with { State = "prepared" });
                 break;
             case "started":
-                SetProgress(progress with { State = "running", StartedEventMs = Double(entry, "timeMs") });
+                SetProgress(progress with { State = "running", StartedEventMs = Double(entry, "timeMs"), StartedAt = entry["utc"]?.GetValue<DateTimeOffset>() });
                 break;
             case "finished":
                 SetProgress(progress with { State = payload.Text("reason") == "coins-collected" ? "finished" : "aborted",
-                    FinishedEventMs = Double(entry, "timeMs") });
+                    FinishedEventMs = Double(entry, "timeMs"), EndedAt = entry["utc"]?.GetValue<DateTimeOffset>() });
                 break;
             case "turn-requested":
             {
@@ -83,7 +95,7 @@ internal sealed class GameJournalProjection(ExecutionRequest request)
             {
                 var turn = Current(payload);
                 var result = payload["result"] as JsonObject ?? throw Invalid();
-                if (result["callId"] is null && request.Options.Mode == "public-duel" && turn.PlayerId == 1)
+                if (!privateStream && result["callId"] is null && request.Options.Mode == "public-duel" && turn.PlayerId == 1)
                     break; // Historic user-visible journal intentionally omitted opponent call identity.
                 var call = CurrentCall(turn, Long(result, "callId"));
                 if (result.Text("gameId") != request.MatchId.ToString() || result.Text("runId") != call.RunId.ToString() ||
@@ -168,6 +180,9 @@ internal sealed class GameJournalProjection(ExecutionRequest request)
     private static int Int(JsonObject value, string key) => value[key]?.GetValue<int>() ?? throw Invalid();
     private static long Long(JsonObject value, string key) => value[key]?.GetValue<long>() ?? throw Invalid();
     private static double Double(JsonObject value, string key) => value[key]?.GetValue<double>() ?? throw Invalid();
+    private static bool Same<T>(JsonNode? value, T expected) => value is not null &&
+        JsonElement.DeepEquals(JsonSerializer.SerializeToElement(value, Protocol.JsonOptions),
+            JsonSerializer.SerializeToElement(expected, Protocol.JsonOptions));
     private static InvalidDataException Invalid() => new("Journal event does not match its execution or preceding events.");
 
     public GameRecordBatch TakeBatch()
@@ -197,6 +212,9 @@ internal static class GameJournalImport
         foreach (var game in Directory.EnumerateDirectories(directory))
         {
             token.ThrowIfCancellationRequested();
+            // New executions have a separate private stream and are restored by
+            // live ingestion. Importing their public projection would corrupt the cursor.
+            if (File.Exists(Path.Combine(game, GameRecordIngestion.Marker))) continue;
             var path = Path.Combine(game, "request.json");
             if (!File.Exists(path)) continue;
             var request = JsonSerializer.Deserialize<ExecutionRequest>(await File.ReadAllTextAsync(path, token), Protocol.JsonOptions)

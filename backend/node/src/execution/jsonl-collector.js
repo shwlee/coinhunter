@@ -29,10 +29,11 @@ export class FileJournalStorage {
 }
 
 export class EventCollector {
-  constructor(storage, { maxQueueBytes = 8 * 1024 * 1024, onFailure = () => {} } = {}) {
+  constructor(storage, { maxQueueBytes = 8 * 1024 * 1024, onFailure = () => {}, onDurable = () => {} } = {}) {
     this.storage = storage;
     this.maxQueueBytes = maxQueueBytes;
     this.onFailure = onFailure;
+    this.onDurable = onDurable;
     this.seq = 0;
     this.durableThroughSeq = 0;
     this.queue = [];
@@ -47,7 +48,7 @@ export class EventCollector {
     if (this.status !== 'recording') return;
     const seq = this.seq + 1;
     const buffer = Buffer.from(
-      JSON.stringify({ schemaVersion: 1, seq, timeMs: performance.now(), type, payload }) + '\n',
+      JSON.stringify({ schemaVersion: 1, seq, timeMs: performance.now(), utc: new Date().toISOString(), type, payload }) + '\n',
     );
     if (this.bytes + buffer.length > this.maxQueueBytes) {
       this.fail(new Error('recording-overflow'));
@@ -80,6 +81,7 @@ export class EventCollector {
         await this.storage.sync();
         this.bytes -= bytes;
         this.durableThroughSeq = batch.at(-1).seq;
+        this.onDurable(this.durableThroughSeq);
       }
     } catch (error) {
       this.fail(error);

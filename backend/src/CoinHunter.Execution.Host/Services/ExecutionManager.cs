@@ -82,6 +82,8 @@ public sealed class ExecutionManager : IHostedService, IDisposable
     private readonly ExecutionResourceSettings resourceSettings;
     private readonly CSharpValidationService? csharp;
     private readonly AlgorithmLanguages languages;
+    private readonly GameRecordIngestion? ingestion;
+    private readonly string? engineVersion;
     public object ResourceStatus => resources.Status;
     private readonly ConcurrentDictionary<Guid, ExecutionRecord> records = new();
     private readonly SemaphoreSlim admission = new(1);
@@ -92,11 +94,13 @@ public sealed class ExecutionManager : IHostedService, IDisposable
     private readonly ConcurrentDictionary<Guid, byte> privateCleanup = new();
     private readonly CancellationTokenSource maintenanceStop = new();
     private Task maintenance = Task.CompletedTask;
-    public ExecutionManager(StorageSettings settings, GameContent content, ExecutionResources resources, ExecutionResourceSettings resourceSettings, CSharpValidationService? csharp = null, IConfiguration? configuration = null)
+    public ExecutionManager(StorageSettings settings, GameContent content, ExecutionResources resources, ExecutionResourceSettings resourceSettings, CSharpValidationService? csharp = null, IConfiguration? configuration = null, GameRecordIngestion? ingestion = null)
     {
         this.settings = settings; this.content = content;
         this.resources = resources; this.resourceSettings = resourceSettings;
         this.csharp = csharp;
+        this.ingestion = ingestion;
+        engineVersion = configuration?["Backend:EngineVersion"];
         languages = new AlgorithmLanguages(configuration ?? new ConfigurationBuilder().Build());
         Directory.CreateDirectory(settings.ExecutionRoot);
         lease = new FileStream(Path.Combine(settings.ExecutionRoot, ".writer.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
@@ -161,6 +165,11 @@ public sealed class ExecutionManager : IHostedService, IDisposable
             record.Closed.TrySetResult(); records[request.MatchId] = record;
             TryPrivateCleanup(record);
             await Persist(record);
+            if (File.Exists(Path.Combine(directory, GameRecordIngestion.Marker)))
+            {
+                ingestion?.Track(request, File.GetCreationTimeUtc(path));
+                if (record.Result is { } result) ingestion?.Terminal(request.MatchId, result);
+            }
         }
     }
     private static string Fingerprint(ExecutionRequest request) => Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(request, Protocol.JsonOptions)));
@@ -202,10 +211,13 @@ public sealed class ExecutionManager : IHostedService, IDisposable
             {
                 if(candidate&&reset is null)record.GcLaunch=csharp!.PlanGcGame(request,record.ResourceGroup,limits);
                 var directory = DirectoryFor(request.MatchId); Directory.CreateDirectory(directory);
+                if (ingestion is not null)
+                    await AtomicFile.Json(Path.Combine(directory, GameRecordIngestion.Marker), new JsonObject { ["version"] = 1 });
                 await AtomicFile.Json(Path.Combine(directory, "request.json"), JsonSerializer.SerializeToNode(request, Protocol.JsonOptions)!);
             }
             catch { record.Preparation.Dispose(); record.ResourceGroup.Dispose(); throw; }
             records[request.MatchId] = record;
+            ingestion?.Track(request, record.CreatedAt);
         }
         // Only failures before registration carry the definitive rejection code.
         // Preparation/start failures and lost replies remain potentially accepted.
@@ -258,6 +270,9 @@ public sealed class ExecutionManager : IHostedService, IDisposable
             }
             record.Preparation.Token.ThrowIfCancellationRequested();
             var info = StartInfo("engine-host.js", sourceDirectory); info.Environment["COINHUNTER_ENGINE_LOGS"] = Path.Combine(settings.ExecutionRoot, "journals");
+            if (ingestion is not null)
+                info.Environment["COINHUNTER_ENGINE_PRIVATE_LOGS"] = Path.Combine(settings.ExecutionRoot, GameRecordIngestion.JournalDirectory);
+            if (!string.IsNullOrWhiteSpace(engineVersion)) info.Environment["COINHUNTER_ENGINE_VERSION"] = engineVersion;
             if (record.Candidate) info.Environment["COINHUNTER_CSHARP_CANDIDATE_SNAPSHOT"] = Path.Combine(directory, "csharp-runners.private.json");
             process = new Process { StartInfo = info }; record.Process = process;
             if (!process.Start()) throw new IOException("Engine start failed.");
@@ -281,6 +296,12 @@ public sealed class ExecutionManager : IHostedService, IDisposable
                             _ = ExpirePreparation(record);
                             break;
                         case "snapshot": record.Snapshot = payload; break;
+                        case "recording-status":
+                            if (payload.Text("stream") != "private" || payload["durableThroughSeq"] is not JsonValue watermark ||
+                                !watermark.TryGetValue<long>(out var sequence) || sequence is < 1 or > OfficialCallTiming.MaxSafeInteger)
+                                throw new InvalidDataException("Invalid recording watermark.");
+                            ingestion?.Durable(record.Request.MatchId, sequence);
+                            break;
                         case "closed":
                             var result = payload.Deserialize<FinalExecutionResult>(Protocol.JsonOptions)!;
                             ContractValidation.FinalResult(result, record.Request);
@@ -348,6 +369,7 @@ public sealed class ExecutionManager : IHostedService, IDisposable
                         record.Result!["recording"] = recovery.Recording;
                 }
                 await Persist(record);
+                if (resourcesReleased && record.Result is { } result) ingestion?.Terminal(record.Request.MatchId, result);
             }
             finally { if (resourcesReleased) record.Closed.TrySetResult(); record.NotifySnapshotChanged(); }
         }
@@ -469,9 +491,13 @@ public sealed class ExecutionManager : IHostedService, IDisposable
                 // Persist before confirming cancellation. A delayed Accept must see
                 // this same terminal identity after a service restart as well.
                 Directory.CreateDirectory(DirectoryFor(request.MatchId));
+                if (ingestion is not null)
+                    await AtomicFile.Json(Path.Combine(DirectoryFor(request.MatchId), GameRecordIngestion.Marker), new JsonObject { ["version"] = 1 });
                 await AtomicFile.Json(Path.Combine(DirectoryFor(request.MatchId), "request.json"), JsonSerializer.SerializeToNode(request, Protocol.JsonOptions)!);
                 await Persist(record);
                 records[request.MatchId] = record;
+                ingestion?.Track(request, record.CreatedAt);
+                ingestion?.Terminal(request.MatchId, record.Result);
                 return record;
             }
         }

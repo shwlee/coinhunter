@@ -16,6 +16,7 @@ public sealed class FileGameRecordStore : IGameRecordStore
         public GameTurn[] Turns { get; set; } = [];
         public GameMoveCall[] Calls { get; set; } = [];
         public List<GameStoredResult> Results { get; init; } = [];
+        public HashSet<Guid> DeliveredNotifications { get; init; } = [];
     }
 
     private readonly string root;
@@ -85,6 +86,27 @@ public sealed class FileGameRecordStore : IGameRecordStore
             document.Participants, document.Entries.LastOrDefault()?.Sequence ?? 0,
             document.Results.MaxBy(r => r.Result.ResultVersion));
     }, token);
+
+    public Task<GameRecordSummary[]> ListAsync(string? state, int offset = 0, int limit = 100, CancellationToken token = default)
+    {
+        GameRecordValidation.ListPage(state, offset, limit);
+        return Locked(async () =>
+        {
+            var summaries = new List<GameRecordSummary>();
+            foreach (var path in Directory.EnumerateFiles(root, "*.json"))
+            {
+                token.ThrowIfCancellationRequested();
+                if (!Guid.TryParseExact(Path.GetFileNameWithoutExtension(path), "N", out var id)) continue;
+                var document = await Load(id);
+                if (document is null || state is not null && document.Progress.State != state) continue;
+                summaries.Add(new(id, document.Registration.CreatedAt, document.Progress.State,
+                    document.Registration.Request.Map.Id, document.Entries.LastOrDefault()?.Sequence ?? 0,
+                    document.Results.MaxBy(r => r.Result.ResultVersion)?.Verification));
+            }
+            return summaries.OrderByDescending(r => r.CreatedAt).ThenByDescending(r => r.ExecutionId)
+                .Skip(offset).Take(limit).ToArray();
+        }, token);
+    }
 
     public Task ApplyAsync(Guid executionId, GameRecordBatch batch, CancellationToken token = default) =>
         Locked(async () =>
@@ -171,6 +193,37 @@ public sealed class FileGameRecordStore : IGameRecordStore
             document.Progress = document.Progress with { State = result.Outcome };
             await Save(document);
             return stored;
+        }, token);
+
+    public Task<GameResultNotification[]> PendingNotificationsAsync(int limit = 100, CancellationToken token = default)
+    {
+        GameRecordValidation.ListPage(null, 0, limit);
+        return Locked(async () =>
+        {
+            var notifications = new List<GameResultNotification>();
+            foreach (var path in Directory.EnumerateFiles(root, "*.json"))
+            {
+                token.ThrowIfCancellationRequested();
+                if (!Guid.TryParseExact(Path.GetFileNameWithoutExtension(path), "N", out var id)) continue;
+                var document = await Load(id);
+                if (document is null) continue;
+                foreach (var result in document.Results)
+                    if (result.NotificationId is { } notice && !document.DeliveredNotifications.Contains(notice))
+                        notifications.Add(new(notice, id, result.Result.ResultVersion, result.FinalizedAt));
+            }
+            return notifications.OrderBy(n => n.CreatedAt).ThenBy(n => n.NotificationId).Take(limit).ToArray();
+        }, token);
+    }
+
+    public Task AcknowledgeNotificationAsync(GameResultNotification notification, CancellationToken token = default) =>
+        Locked(async () =>
+        {
+            var document = await Require(notification.ExecutionId);
+            if (!document.Results.Any(r => r.Result.ResultVersion == notification.ResultVersion &&
+                r.NotificationId == notification.NotificationId))
+                throw new ServiceFault(404, "결과 통지를 찾을 수 없습니다.");
+            if (document.DeliveredNotifications.Add(notification.NotificationId)) await Save(document);
+            return true;
         }, token);
 
     public ValueTask DisposeAsync()

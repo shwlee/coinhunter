@@ -38,12 +38,14 @@ var settings = BackendSettings.Read(builder.Configuration, builder.Environment, 
 builder.AddBackendFoundation(settings);
 builder.Services.AddSingleton(storage);
 builder.Services.AddSingleton<IGameRecordStore>(_ => GameStorage.Create(builder.Configuration, storage));
+builder.Services.AddSingleton<GameRecordIngestion>();
 builder.Services.AddSingleton<GameContent>();
 builder.Services.AddSingleton<AlgorithmLanguages>();
 builder.Services.AddSingleton<ExecutionResourceSettings>();
 builder.Services.AddSingleton<ExecutionResources>();
 builder.Services.AddSingleton<CSharpHostManager>();
 builder.Services.AddHostedService(services=>services.GetRequiredService<CSharpHostManager>());
+builder.Services.AddHostedService(services => services.GetRequiredService<GameRecordIngestion>());
 builder.Services.AddSingleton<ExecutionManager>();
 builder.Services.AddHostedService(services => services.GetRequiredService<ExecutionManager>());
 builder.Services.AddSingleton<CSharpValidationService>();

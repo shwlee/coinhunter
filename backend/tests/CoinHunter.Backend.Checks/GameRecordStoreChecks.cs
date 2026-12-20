@@ -3,6 +3,8 @@ using CoinHunter.Contracts;
 using CoinHunter.Execution.Host.Services;
 using CoinHunter.Infrastructure.Storage;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging.Abstractions;
+using System.Text.Json.Nodes;
 
 internal static class GameRecordStoreChecks
 {
@@ -86,6 +88,14 @@ internal static class GameRecordStoreChecks
             Check((await store.ResultAsync(id, 1))?.Result.Scores.Single().Score == 10 &&
                 await store.ResultAsync(id, 2) is null, "Immutable result version lookup failed.");
             Check((await store.CallsAsync(id, 0, 1, 1)).Single().CallId == 2, "Call pagination failed.");
+            Check((await store.ListAsync("finished", 0, 1)).Single().ExecutionId == id, "Execution state listing failed.");
+            var notice = (await store.PendingNotificationsAsync()).Single(n => n.ExecutionId == id);
+            Check(notice.NotificationId == notification && (await store.PendingNotificationsAsync()).Contains(notice),
+                "Unacknowledged result notification changed identity.");
+            await store.AcknowledgeNotificationAsync(notice);
+            await store.AcknowledgeNotificationAsync(notice);
+            Check(!(await store.PendingNotificationsAsync()).Any(n => n.ExecutionId == id) &&
+                (await store.ResultAsync(id, 1))?.NotificationId == notification, "Outbox acknowledgement deleted or repeated the result.");
 
             var failedRequest = request with { MatchId = Guid.NewGuid(), RequestId = Guid.NewGuid() };
             await store.RegisterAsync(new(failedRequest, DateTimeOffset.UtcNow));
@@ -112,6 +122,55 @@ internal static class GameRecordStoreChecks
             var metadata = await store.GetAsync(failedRequest.MatchId);
             Check(metadata?.Progress.RandomSeed == "seed" && metadata.Progress.Environment?.EngineVersion == "test",
                 "Execution environment or random seed was lost.");
+            var liveRequest = request with { MatchId = Guid.NewGuid(), RequestId = Guid.NewGuid() };
+            var liveRoot = Path.Combine(directory, "live-execution");
+            var liveSettings = new StorageSettings(new ConfigurationBuilder().AddInMemoryCollection(
+                new Dictionary<string, string?> { ["Backend:Root"] = root, ["Backend:ExecutionRoot"] = liveRoot }).Build());
+            var journalDirectory = Path.Combine(liveRoot, GameRecordIngestion.JournalDirectory);
+            Directory.CreateDirectory(journalDirectory);
+            var journal = Path.Combine(journalDirectory, liveRequest.MatchId + ".partial.jsonl");
+            string Line(int seq, string type, object payload) => JsonSerializer.Serialize(new
+            {
+                schemaVersion = 1, seq, type, timeMs = seq, utc = DateTimeOffset.UtcNow, payload
+            }, Protocol.JsonOptions);
+            await File.WriteAllLinesAsync(journal, [
+                Line(1, "execution-created", new { matchId = liveRequest.MatchId, requestId = liveRequest.RequestId,
+                    participants = liveRequest.Participants, map = liveRequest.Map }),
+                Line(2, "started", new { })
+            ]);
+            async Task WaitFor(Func<Task<bool>> ready)
+            {
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                while (!await ready()) await Task.Delay(50, timeout.Token);
+            }
+            var created = DateTimeOffset.UtcNow;
+            using (var ingestion = new GameRecordIngestion(liveSettings, new FaultingGameRecordStore(store, loseFirstCommitReply: true), NullLogger<GameRecordIngestion>.Instance))
+            {
+                ingestion.Track(liveRequest, created);
+                ingestion.Durable(liveRequest.MatchId, 1);
+                await ingestion.StartAsync(default);
+                await WaitFor(async () => (await store.GetAsync(liveRequest.MatchId))?.Checkpoint == 1);
+                await WaitFor(() => Task.FromResult(ingestion.Status(liveRequest.MatchId) == "retrying"));
+                await WaitFor(() => Task.FromResult(ingestion.Status(liveRequest.MatchId) == "pending"));
+                Check((await store.GetAsync(liveRequest.MatchId))?.Checkpoint == 1, "Lost commit reply or unannounced bytes changed the cursor.");
+                await ingestion.StopAsync(default);
+            }
+            // A restart replays the exact prefix and extends the DB cursor only
+            // after recovery validates and fsyncs the newline-terminated records.
+            await File.AppendAllTextAsync(journal, "{truncated");
+            using (var ingestion = new GameRecordIngestion(liveSettings, store, NullLogger<GameRecordIngestion>.Instance))
+            {
+                ingestion.Track(liveRequest, created);
+                var aborted = result with { MatchId = liveRequest.MatchId, Outcome = "aborted", Reason = "user-stopped",
+                    Scores = [], OfficialTiming = null, Recording = new() { Status = "partial", Key = liveRequest.MatchId.ToString() } };
+                ingestion.Terminal(liveRequest.MatchId, JsonSerializer.SerializeToNode(aborted, Protocol.JsonOptions)!.AsObject());
+                await ingestion.StartAsync(default);
+                await WaitFor(async () => (await store.GetAsync(liveRequest.MatchId))?.Result is not null);
+                var recovered = (await store.GetAsync(liveRequest.MatchId))!;
+                Check(recovered.Checkpoint == 2 && recovered.Result?.NotificationId is null && recovered.Progress.State == "aborted" &&
+                    !(await File.ReadAllTextAsync(journal)).Contains("truncated"), "Restart did not recover the durable prefix.");
+                await ingestion.StopAsync(default);
+            }
 
             if (Environment.GetEnvironmentVariable("COINHUNTER_GAME_IMPORT_ROOT") is { Length: > 0 } importRoot)
             {
@@ -128,8 +187,10 @@ internal static class GameRecordStoreChecks
                 foreach (var game in Directory.EnumerateDirectories(Path.Combine(importRoot, "games")))
                 {
                     if (!Guid.TryParse(Path.GetFileName(game), out var importedId)) continue;
-                    var imported = (await store.GetAsync(importedId))?.Result;
+                    var importedHeader = await store.GetAsync(importedId);
+                    var imported = importedHeader?.Result;
                     if (imported?.Result is not { Outcome: "finished", OfficialTiming: { } timing, Recording.Status: "complete" } completed ||
+                        timing.Length != importedHeader!.Registration.Request.Participants.Length ||
                         timing.Any(t => t.TotalNs is null)) continue;
                     var verifiedResult = await store.StoreResultAsync(completed, true);
                     Check(verifiedResult.Verification == "verified" && verifiedResult.NotificationId is not null,
@@ -141,5 +202,42 @@ internal static class GameRecordStoreChecks
             }
         }
         Console.WriteLine($"Game record store {mode}: {checks} checks passed.");
+    }
+
+    // Simulate a connection failure after the database has committed the batch.
+    // A successful retry must present the same event digests and cursor.
+    internal sealed class FaultingGameRecordStore(IGameRecordStore inner, bool loseFirstCommitReply = false) : IGameRecordStore
+    {
+        private bool failed;
+        public volatile bool Paused;
+        private void CheckAvailable()
+        {
+            if (Paused) throw new ServiceFault(503, "Simulated game database unavailable.");
+        }
+        public Task VerifyAsync(CancellationToken token = default) => inner.VerifyAsync(token);
+        public Task RegisterAsync(GameRegistration registration, CancellationToken token = default)
+        {
+            CheckAvailable();
+            return inner.RegisterAsync(registration, token);
+        }
+        public Task<GameRecordHeader?> GetAsync(Guid id, CancellationToken token = default) => inner.GetAsync(id, token);
+        public Task<GameRecordSummary[]> ListAsync(string? state, int offset = 0, int limit = 100, CancellationToken token = default) => inner.ListAsync(state, offset, limit, token);
+        public async Task ApplyAsync(Guid id, GameRecordBatch batch, CancellationToken token = default)
+        {
+            CheckAvailable();
+            await inner.ApplyAsync(id, batch, token);
+            if (loseFirstCommitReply && !failed) { failed = true; throw new ServiceFault(503, "Simulated connection lost after commit."); }
+        }
+        public Task<GameTurn[]> TurnsAsync(Guid id, int playerId, int afterTurn = 0, int limit = 100, CancellationToken token = default) => inner.TurnsAsync(id, playerId, afterTurn, limit, token);
+        public Task<GameMoveCall[]> CallsAsync(Guid id, int playerId, long afterCall = 0, int limit = 100, CancellationToken token = default) => inner.CallsAsync(id, playerId, afterCall, limit, token);
+        public Task<GameStoredResult?> ResultAsync(Guid id, int version, CancellationToken token = default) => inner.ResultAsync(id, version, token);
+        public Task<GameStoredResult> StoreResultAsync(FinalExecutionResult result, bool verify, CancellationToken token = default)
+        {
+            CheckAvailable();
+            return inner.StoreResultAsync(result, verify, token);
+        }
+        public Task<GameResultNotification[]> PendingNotificationsAsync(int limit = 100, CancellationToken token = default) => inner.PendingNotificationsAsync(limit, token);
+        public Task AcknowledgeNotificationAsync(GameResultNotification notification, CancellationToken token = default) => inner.AcknowledgeNotificationAsync(notification, token);
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 }

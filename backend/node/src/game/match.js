@@ -24,7 +24,7 @@ export class Match extends EventEmitter {
     if (sources.length < 1 || sources.length > 4) throw new Error('플레이어는 1~4명이어야 합니다.');
     this.map = structuredClone(map);
     this.sources = [...sources];
-    const { gameId, participants, runnerFactory, record, ...gameOptions } = options;
+    const { gameId, participants, runnerFactory, record, privateRecord, ...gameOptions } = options;
     this.options = structuredClone(gameOptions);
     this.participants = participants ? structuredClone(participants) : undefined;
     this.runners = [];
@@ -52,6 +52,9 @@ export class Match extends EventEmitter {
     this.output = new MatchOutput(dependencies.record || record, () =>
       this.stopDetached('recording-failure'),
     );
+    this.privateOutput = privateRecord && new MatchOutput(privateRecord, () =>
+      this.stopDetached('recording-failure'),
+    );
   }
   get logs() {
     return this.output.logs;
@@ -76,9 +79,11 @@ export class Match extends EventEmitter {
   }
 
   get officialTiming() {
+    return this.privateOfficialTiming.filter(t => this.options.mode !== 'public-duel' || t.playerId !== 1);
+  }
+  get privateOfficialTiming() {
     return this.callTotals.flatMap((counts, playerId) => {
       if (!this.contexts[playerId]) return [];
-      if (playerId === 1 && this.options.mode === 'public-duel') return [];
       const { settled, ...measured } = counts;
       measured.unknown += this.callIds[playerId] - settled;
       const totalNs =
@@ -103,6 +108,11 @@ export class Match extends EventEmitter {
     }));
   }
   record(type, payload) {
+    this.privateOutput?.record(type, {
+      ...payload,
+      ...(payload.officialTiming && { officialTiming: this.privateOfficialTiming }),
+      ...(type === 'prepared' && { artifacts: this.contexts.map(({playerId, artifact}) => ({playerId, artifact})) }),
+    });
     if (this.options.mode === 'public-duel') {
       // The requester's downloadable journal contains game events and their own diagnostics.
       if (type === 'prepared') {
@@ -587,6 +597,7 @@ export class Match extends EventEmitter {
       throw failure;
     }
     this.output.seal();
+    this.privateOutput?.seal();
     this.phase = 'closed';
     // 'closed' means resources + engine continuations drained, not just game over.
     for (const listener of this.rawListeners('closed')) {

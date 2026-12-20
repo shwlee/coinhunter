@@ -108,7 +108,7 @@ public sealed record SnapshotPayload(long Sequence, JsonElement Game, DebugRecor
 
 public static class ContractValidation
 {
-    public static void FinalResult(FinalExecutionResult value, ExecutionRequest request)
+    public static void FinalResult(FinalExecutionResult value, ExecutionRequest request, bool privateTiming = false)
     {
         if (value.ContractVersion != Protocol.Version || value.MatchId != request.MatchId ||
             value.ResultVersion != 1 || value.Outcome is not ("finished" or "aborted" or "failed") ||
@@ -134,7 +134,7 @@ public static class ContractValidation
         {
             if (observation is null || !participants.TryGetValue(observation.PlayerId, out var player) ||
                 player.RunId != observation.RunId || !seen.Add(observation.PlayerId) ||
-                request.Options.Mode == "public-duel" && observation.PlayerId == 1 ||
+                !privateTiming && request.Options.Mode == "public-duel" && observation.PlayerId == 1 ||
                 observation.Invoked is < 0 or > max || observation.Measured < 0 ||
                 observation.Measured > observation.Invoked || observation.Unknown is < 0 or > max ||
                 observation.Unknown > max - observation.Invoked ||
@@ -146,7 +146,7 @@ public static class ContractValidation
                 throw new InvalidDataException("Invalid official timing total.");
         }
         if (value.Outcome == "finished" &&
-            seen.Count != participants.Count - (request.Options.Mode == "public-duel" ? 1 : 0))
+            seen.Count != participants.Count - (!privateTiming && request.Options.Mode == "public-duel" ? 1 : 0))
             throw new InvalidDataException("Incomplete official timing result.");
     }
 

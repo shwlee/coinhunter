@@ -9,7 +9,7 @@ public sealed record GameRegistration(ExecutionRequest Request, DateTimeOffset C
 public sealed record GameParticipant(ParticipantRequest Participant, string? Role = null, JsonElement? Runner = null,
     JsonElement? Artifact = null);
 public sealed record GameExecutionEnvironment(string? EngineVersion, string? OperatingSystem, string? Architecture,
-    int? LogicalProcessors, long? MemoryBytes, string? HostIdentity);
+    int? LogicalProcessors, long? MemoryBytes, string? HostIdentity, string? NodeVersion = null);
 public sealed record GameProgress(string State, double? StartedEventMs = null, double? FinishedEventMs = null,
     DateTimeOffset? StartedAt = null, DateTimeOffset? EndedAt = null,
     GameExecutionEnvironment? Environment = null, string? RandomSeed = null);
@@ -27,6 +27,9 @@ public sealed record GameStoredResult(FinalExecutionResult Result, string Verifi
 public sealed record GameParticipantResult(int PlayerId, int Score, ParticipantOfficialTiming? Timing);
 public sealed record GameRecordHeader(GameRegistration Registration, GameProgress Progress,
     GameParticipant[] Participants, long Checkpoint, GameStoredResult? Result);
+public sealed record GameRecordSummary(Guid ExecutionId, DateTimeOffset CreatedAt, string State,
+    string MapId, long Checkpoint, string? Verification);
+public sealed record GameResultNotification(Guid NotificationId, Guid ExecutionId, int ResultVersion, DateTimeOffset CreatedAt);
 
 // The execution host owns this contract. Projection batches and result receipts
 // use the same execution identity regardless of the selected storage adapter.
@@ -35,11 +38,14 @@ public interface IGameRecordStore : IAsyncDisposable
     Task VerifyAsync(CancellationToken token = default);
     Task RegisterAsync(GameRegistration registration, CancellationToken token = default);
     Task<GameRecordHeader?> GetAsync(Guid executionId, CancellationToken token = default);
+    Task<GameRecordSummary[]> ListAsync(string? state, int offset = 0, int limit = 100, CancellationToken token = default);
     Task ApplyAsync(Guid executionId, GameRecordBatch batch, CancellationToken token = default);
     Task<GameTurn[]> TurnsAsync(Guid executionId, int playerId, int afterTurn = 0, int limit = 100, CancellationToken token = default);
     Task<GameMoveCall[]> CallsAsync(Guid executionId, int playerId, long afterCall = 0, int limit = 100, CancellationToken token = default);
     Task<GameStoredResult?> ResultAsync(Guid executionId, int version, CancellationToken token = default);
     Task<GameStoredResult> StoreResultAsync(FinalExecutionResult result, bool verify, CancellationToken token = default);
+    Task<GameResultNotification[]> PendingNotificationsAsync(int limit = 100, CancellationToken token = default);
+    Task AcknowledgeNotificationAsync(GameResultNotification notification, CancellationToken token = default);
 }
 
 public static class GameStorage
@@ -63,6 +69,12 @@ public static class GameStorage
 
 internal static class GameRecordValidation
 {
+    public static void ListPage(string? state, int offset, int limit)
+    {
+        if (state is not (null or "accepted" or "prepared" or "running" or "finished" or "aborted" or "failed") ||
+            offset < 0 || limit is < 1 or > 200)
+            throw new ServiceFault(400, "경기 기록 조회 조건을 확인하세요.");
+    }
     public static string Fingerprint(ExecutionRequest request) =>
         Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(request, Protocol.JsonOptions))).ToLowerInvariant();
 
@@ -167,13 +179,15 @@ internal static class GameRecordValidation
         IReadOnlyDictionary<int, (long Invoked, long Measured, long Unknown, long Ns)> totals,
         IReadOnlyDictionary<int, int> scores, bool verify)
     {
-        ContractValidation.FinalResult(result, request);
+        ContractValidation.FinalResult(result, request, privateTiming: verify ||
+            (result.OfficialTiming?.Any(t => t.PlayerId == 1) == true && request.Options.Mode == "public-duel"));
         if (result.Recording.DurableThroughSeq > checkpoint ||
             verify && result.Recording.DurableThroughSeq != checkpoint)
             throw Invalid("Result journal has not been fully ingested.");
         if (!verify) return;
-        if (result.Recording.Status == "complete" &&
-            result.Scores.Any(score => score.Score != scores.GetValueOrDefault(score.PlayerId)))
+        if (result.Recording.Status != "complete" || result.Outcome != "finished")
+            throw Invalid("Only a completed recording of a finished execution can be verified.");
+        if (result.Scores.Any(score => score.Score != scores.GetValueOrDefault(score.PlayerId)))
             throw Invalid("Engine score and completed turns do not agree.");
         if (result.OfficialTiming is null) throw Invalid("Official timing is unavailable for verification.");
         foreach (var timing in result.OfficialTiming)

@@ -2,18 +2,24 @@ import { randomUUID, createHash } from 'node:crypto';
 import { readFile, open, rename } from 'node:fs/promises';
 import { join } from 'node:path';
 import { once } from 'node:events';
+import { availableParallelism, totalmem, hostname } from 'node:os';
+import { createRequire } from 'node:module';
 import { Match } from '../game/match.js';
 import { EngineFrameDecoder, encodeEngineFrame } from './engine-protocol.js';
 import { EventCollector, FileJournalStorage } from './jsonl-collector.js';
 import { CandidateArtifacts } from '../runtime/csharp-artifacts.js';
 import { createCSharpCandidateRegistry } from '../runtime/runner-registry.js';
 
+const enginePackageVersion = createRequire(import.meta.url)('../../../package.json').version;
+
 let match,
   matchId,
   collector,
+  privateCollector,
   closed = false,
   sending = false,
-  latest;
+  latest,
+  latestRecording;
 const commands = [];
 async function send(type, payload, correlationId) {
   const message = {
@@ -25,6 +31,7 @@ async function send(type, payload, correlationId) {
     ...(correlationId ? { correlationId } : {}),
   };
   if (type === 'snapshot') latest = message;
+  else if (type === 'recording-status') latestRecording = message;
   else {
     if (commands.length >= 32) throw new Error('control-overflow');
     commands.push(message);
@@ -32,14 +39,26 @@ async function send(type, payload, correlationId) {
   if (sending) return;
   sending = true;
   try {
-    while (commands.length || latest) {
-      const next = commands.shift() || latest;
+    while (commands.length || latest || latestRecording) {
+      const next = commands.shift() || latestRecording || latest;
       if (next === latest) latest = null;
+      if (next === latestRecording) latestRecording = null;
       if (!process.stdout.write(encodeEngineFrame(next))) await once(process.stdout, 'drain');
     }
   } finally {
     sending = false;
   }
+}
+async function writeReceipt(directory, payload) {
+  const path = join(directory, matchId + '.result.json');
+  const file = await open(path + '.tmp', 'wx');
+  try {
+    await file.writeFile(JSON.stringify({ contractVersion: 1, matchId, payload }));
+    await file.sync();
+  } finally {
+    await file.close();
+  }
+  await rename(path + '.tmp', path);
 }
 async function finish(reason = 'manager-disconnected') {
   if (closed) {
@@ -77,17 +96,22 @@ async function finish(reason = 'manager-disconnected') {
     snapshot: match?.latest || null,
     recording,
   };
-  if (matchId && collector) {
-    const path = join(process.env.COINHUNTER_ENGINE_LOGS, matchId + '.result.json');
+  if (privateCollector) {
+    const privateRecording = await privateCollector.finish();
+    privateRecording.key = matchId;
     try {
-      const file = await open(path + '.tmp', 'wx');
-      try {
-        await file.writeFile(JSON.stringify({ contractVersion: 1, matchId, payload }));
-        await file.sync();
-      } finally {
-        await file.close();
-      }
-      await rename(path + '.tmp', path);
+      await writeReceipt(process.env.COINHUNTER_ENGINE_PRIVATE_LOGS, {
+        ...payload,
+        officialTiming: match?.privateOfficialTiming ?? [],
+        recording: privateRecording,
+      });
+    } catch {
+      // The manager can recover the durable prefix, but cannot certify a missing receipt.
+    }
+  }
+  if (matchId && collector) {
+    try {
+      await writeReceipt(process.env.COINHUNTER_ENGINE_LOGS, payload);
     } catch {
       payload.recording = { ...recording, receiptStatus: 'failed' };
     }
@@ -156,6 +180,34 @@ async function handle(message) {
       },
     );
     await collector.initialize();
+    if (process.env.COINHUNTER_ENGINE_PRIVATE_LOGS) {
+      privateCollector = new EventCollector(
+        new FileJournalStorage(process.env.COINHUNTER_ENGINE_PRIVATE_LOGS, matchId),
+        {
+          onFailure: () => { void finish('recording-failure'); },
+          onDurable: (durableThroughSeq) => {
+            void send('recording-status', { stream: 'private', durableThroughSeq })
+              .catch(() => finish('transport-failure'));
+          },
+        },
+      );
+      await privateCollector.initialize();
+      privateCollector.record('execution-created', {
+        matchId,
+        requestId: request.requestId,
+        participants: request.participants,
+        map: request.map,
+        environment: {
+          engineVersion: process.env.COINHUNTER_ENGINE_VERSION || enginePackageVersion,
+          nodeVersion: process.version,
+          operatingSystem: process.platform,
+          architecture: process.arch,
+          logicalProcessors: availableParallelism(),
+          memoryBytes: totalmem(),
+          hostIdentity: hostname(),
+        },
+      });
+    }
     collector.record('execution-created', {
       matchId,
       requestId: request.requestId,
@@ -182,6 +234,7 @@ async function handle(message) {
         playerStartSlots: request.participants.map((player) => player.startSlot),
         playerCharacters: request.participants.map((player) => player.characterId),
         record: (type, payload) => collector.record(type, payload),
+        privateRecord: privateCollector && ((type, payload) => privateCollector.record(type, payload)),
       },
       dependencies,
     );

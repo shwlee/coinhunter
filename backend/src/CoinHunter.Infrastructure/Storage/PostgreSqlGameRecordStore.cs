@@ -145,6 +145,19 @@ public sealed class PostgreSqlGameRecordStore : IGameRecordStore
                 await Result(connection, transaction, executionId, null, token));
         }, token);
 
+    public Task<GameRecordSummary[]> ListAsync(string? state, int offset = 0, int limit = 100, CancellationToken token = default)
+    {
+        GameRecordValidation.ListPage(state, offset, limit);
+        return Transaction(false, (connection, transaction) => Read<GameRecordSummary>(connection, transaction, token, $"""
+            SELECT jsonb_build_object('executionId',e.execution_id,'createdAt',e.created_at,'state',e.state,
+                'mapId',e.request->'map'->>'id','checkpoint',c.last_seq,'verification',r.verification)::text
+            FROM {Schema}.executions e JOIN {Schema}.journal_checkpoints c USING(execution_id)
+            LEFT JOIN LATERAL (SELECT verification FROM {Schema}.execution_results
+                WHERE execution_id=e.execution_id ORDER BY result_version DESC LIMIT 1) r ON true
+            WHERE ($1='' OR e.state=$1) ORDER BY e.created_at DESC,e.execution_id DESC OFFSET $2 LIMIT $3
+            """, state ?? "", offset, limit), token);
+    }
+
     public Task ApplyAsync(Guid executionId, GameRecordBatch batch, CancellationToken token = default) =>
         Transaction(true, async (connection, transaction) =>
         {
@@ -313,4 +326,25 @@ public sealed class PostgreSqlGameRecordStore : IGameRecordStore
         }, token);
 
     public ValueTask DisposeAsync() => database.DisposeAsync();
+
+    public Task<GameResultNotification[]> PendingNotificationsAsync(int limit = 100, CancellationToken token = default)
+    {
+        GameRecordValidation.ListPage(null, 0, limit);
+        return Transaction(false, (connection, transaction) => Read<GameResultNotification>(connection, transaction, token, $"""
+            SELECT jsonb_build_object('notificationId',notification_id,'executionId',execution_id,
+                'resultVersion',result_version,'createdAt',created_at)::text
+            FROM {Schema}.result_outbox WHERE delivered_at IS NULL ORDER BY created_at,notification_id LIMIT $1
+            """, limit), token);
+    }
+
+    public Task AcknowledgeNotificationAsync(GameResultNotification notification, CancellationToken token = default) =>
+        Transaction(true, async (connection, transaction) =>
+        {
+            if (await Execute(connection, transaction, token, $"""
+                UPDATE {Schema}.result_outbox SET delivered_at=coalesce(delivered_at,now())
+                WHERE execution_id=$1 AND result_version=$2 AND notification_id=$3
+                """, notification.ExecutionId, notification.ResultVersion, notification.NotificationId) != 1)
+                throw new ServiceFault(404, "결과 통지를 찾을 수 없습니다.");
+            return true;
+        }, token);
 }
