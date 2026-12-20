@@ -68,7 +68,7 @@ npm start
 | `CoinHunter.Infrastructure` | 저장 인터페이스/파일 구현, 맵 검사, 설정/인증/상태 확인                     |
 | `CoinHunter.Backend.Checks` | 외부 테스트 패키지 없는 C# 계약/저장/인증/복구 검사                         |
 
-`CoinHunter.sln`을 Visual Studio에서 열어 각 서비스의 `Program.cs`와 `Controllers`, `Services`부터 확인할 수 있다. 각 서비스는 별도 진입점이다. `StorageSettings`, `IAccountStore`, `ISourceStore`, `IMapStore` 뒤에서 현재 파일 구현을 선택한다. DB 제품은 이번에 선택·설치하지 않았다.
+`CoinHunter.sln`을 Visual Studio에서 열어 각 서비스의 `Program.cs`와 `Controllers`, `Services`부터 확인할 수 있다. 각 서비스는 별도 진입점이다. `IAccountStore`, `ISourceStore`, `IMapStore`는 운영 데이터 저장을, `IGameRecordStore`는 실행 기록 저장을 담당한다. 운영 DB와 게임 DB는 각각 독립된 PostgreSQL 연결 또는 개발용 파일 어댑터를 선택한다.
 
 | 기본 경로                                       | 보관 내용·작성자                                                   |
 | ----------------------------------------------- | ------------------------------------------------------------------ |
@@ -78,6 +78,7 @@ npm start
 | `data/exchange/*.js`                    | 운영 → 실행 영역의 불변 코드 참조; sourceKey/길이/SHA-256 검증     |
 | `data/execution/games/`                 | 실행 요청·게임별 코드 사본·최종 결과/확인 상태                     |
 | `data/execution/journals/`              | 원본 JSONL·partial·완결 결과 receipt                               |
+| `data/execution/game-record-store/`     | 파일 개발 어댑터의 경기 기록과 적재 확인 순번                     |
 
 모두 Git에서 제외했다. 기본 샘플 맵과 프롬프트 규약은 빌드 시 기존 JS/문서에서 `contracts/generated/game-content.json`으로 생성한다. 수작업으로 수정하지 않는다. JSON/int[] 전송·대칭 랜덤 생성의 기존 브라우저 기능을 그대로 사용한다.
 
@@ -101,6 +102,35 @@ npm start
 개별 IDE 실행은 각 프로젝트의 무시된 `appsettings.Local.json`이나 환경변수로 설정한다. 다른 호스트에 FE를 배치할 때는 `COINHUNTER_OPERATIONS_URL`을 내부 운영 주소로 정하고 `Backend__AllowRemoteOperations=true`와 `Backend__TrustedProxies__0`에 FE의 실제 송신 IP를 설정한다. 공개 진입점은 HTTPS를 사용하고 실행 관리 주소는 BE의 루프백을 사용한다.
 
 인증 키/Google 토큰/코드 본문/OAuth query를 일반 요청 로그에 남기지 않는다. 세션은 운영 API의 메모리에서 12시간 보관하며 운영 API를 재시작하면 재로그인이 필요하다. Google state·브라우저 쿠키·PKCE·nonce·RSA 서명·issuer/audience/시간을 검증하고 email로 기존 계정에 자동 연결하지 않는다.
+
+### 독립 게임 DB
+
+게임 DB는 Execution.Host에서 사용하는 별도 PostgreSQL 데이터베이스다. 운영 DB와 스키마 적용 이력을 공유하지 않는다. 실행 요청의 맵 배열·설정 스냅샷, 참가자·소스 참조, 턴·개별 호출시간, 결과 버전별 점수·합계, 저널 적재 순번을 보관한다. 사용자 알고리즘 원본과 리플레이용 전체 이벤트는 파일에 보관한다.
+
+개발에서는 `backend/appsettings.dev.json`의 `ConnectionStrings:Games`에 게임 전용 연결 문자열을 지정한다. 이 파일은 Git에서 제외한다. 배포에서는 실행 호스트의 `ConnectionStrings__Games` 환경변수에 운영 비밀 저장소에서 주입한 값을 사용한다. `Backend__GameStore=file`은 기본 개발 설정이며, `Backend__GameStore=postgresql`을 지정하면 실행 호스트 시작 시 연결과 스키마를 검증한다.
+
+로컬 PostgreSQL 인스턴스에 별도 데이터베이스와 소유자를 준비한 뒤 다음 명령을 저장소 루트에서 실행한다. 스키마 변경이나 가져오기 동안 Execution.Host를 종료해둔다.
+
+```powershell
+npm --prefix backend run maintenance -- games-status
+npm --prefix backend run maintenance -- migrate-games
+$env:Backend__GameStore = "postgresql"
+npm --prefix backend run maintenance -- import-games
+```
+
+`games-status`는 게임 DB 스키마 버전, `migrate-games`는 누락된 마이그레이션, `import-games`는 기존 실행 요청 및 JSONL·결과 파일을 선택된 저장소에 적재한다. 가져오기는 원본 파일을 수정하지 않으며 동일한 기록을 다시 가져오면 중복 적재 없이 확인한다. 예전 경기의 공식 계측값·호스트 환경·절대 시작 및 종료 시각이 없으면 NULL로 보존하고, 당시 저널의 상대 이벤트 시간을 별도로 유지한다. 가져온 결과는 imported 상태로 저장한다. 이후 실시간 수집 단계에서 검증된 결과를 별도 판정용 통지로 확정한다.
+
+2-A의 SQL 조회 예시는 다음과 같다.
+
+```sql
+SELECT execution_id, mode, state, created_at FROM coinhunter_games.executions ORDER BY created_at DESC;
+SELECT player_id, turn, call_id, outcome, invoked, elapsed_ns
+FROM coinhunter_games.move_calls WHERE execution_id = '<execution UUID>' ORDER BY player_id, call_id;
+SELECT player_id, score, measured, unknown, total_ns
+FROM coinhunter_games.participant_results WHERE execution_id = '<execution UUID>' AND result_version = 1;
+```
+
+신규 경기의 지속적인 비동기 DB 적재와 내부 조회 API는 이벤트전 2-B에서 연결한다. 자세한 작업 범위는 [이벤트전 구현 계획](../docs/event-tournament-implementation-plan.md)에 정리했다.
 
 ## 점검과 유지보수
 

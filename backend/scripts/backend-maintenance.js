@@ -4,10 +4,12 @@ import { fileURLToPath } from 'node:url';
 import { assertBackendBuilt, serviceAssembly, serviceEnvironment } from './backend-tools.js';
 const root = fileURLToPath(new URL('../', import.meta.url));
 try {
-  await assertBackendBuilt({ services: ['CoinHunter.Operations.Api'] });
+  const gameCommand = ['games-status', 'migrate-games', 'import-games'].includes(process.argv[2]);
+  const service = gameCommand ? 'CoinHunter.Execution.Host' : 'CoinHunter.Operations.Api';
+  await assertBackendBuilt({ services: [service] });
   const child = spawn(
     'dotnet',
-    [serviceAssembly('CoinHunter.Operations.Api'), 'maintenance', ...process.argv.slice(2)],
+    [serviceAssembly(service), 'maintenance', ...process.argv.slice(2)],
     {
       cwd: root,
       windowsHide: true,
@@ -16,7 +18,9 @@ try {
         Backend__Root: process.env.Backend__Root || root,
         DOTNET_ENVIRONMENT:
           process.env.DOTNET_ENVIRONMENT || process.env.ASPNETCORE_ENVIRONMENT || 'Development',
-        ConnectionStrings__Operations: process.env.ConnectionStrings__Operations,
+        ...(gameCommand
+          ? { ConnectionStrings__Games: process.env.ConnectionStrings__Games }
+          : { ConnectionStrings__Operations: process.env.ConnectionStrings__Operations }),
       }),
     },
   );
@@ -26,7 +30,7 @@ try {
   });
 } catch (error) {
   console.error(
-    'Maintenance failed. Verify arguments and stop Operations before changing its files.',
+    'Maintenance failed. Verify arguments and stop the corresponding service before changing its files.',
   );
   console.error(error.message);
   process.exitCode = 1;

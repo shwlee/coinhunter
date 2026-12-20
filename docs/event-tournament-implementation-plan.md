@@ -1,6 +1,6 @@
 # 코인헌터 이벤트전 구현 계획
 
-2026-12-20 · v1.1 · 1단계 구현·검증 완료, 2단계 계획 확장 · [HTML로 보기](event-tournament-implementation-plan.html) · [이벤트전 기획 확정본](event-tournament-plan.md)
+2026-12-20 · v1.2 · 1단계와 2-A 구현·검증 완료 · [HTML로 보기](event-tournament-implementation-plan.html) · [이벤트전 기획 확정본](event-tournament-plan.md)
 
 첫 배포는 사내 로그인 사용자와 JavaScript·C# 출전본을 대상으로 한다. 첫 작업은 공식 호출시간 계측이다. 사용자 코드의 실행 속도가 판정에 쓰이는 지점부터 검증한 뒤, 독립 게임 DB에 호출·경기 데이터를 저장하고 운영 DB와 대진 편성을 연결한다.
 
@@ -20,7 +20,7 @@
 | 6 | 대회 페이지·중계·리플레이 연결 | 3단계부터 화면 개발, 4·5단계 결과와 통합 |
 | 7 | 대회 운영 리허설과 배포 검증 | 1~6단계 |
 
-첫 검토 단위는 ① 두 실행기의 호출 경계 및 공통 계약, ② 엔진 집계와 기존 게임 호환 검증이다. 1단계 계측 구현과 혼합 경기 검증을 완료했다. 2단계는 게임 DB 기반(2-A), 게임 기록 적재와 복구(2-B), 대회 운영 데이터와 판정 연결(2-C) 순서로 진행한다. 각 단계는 아래 완료 기준으로 개별 검토하며 마지막에는 실제 두 언어와 PostgreSQL을 함께 사용한다.
+첫 검토 단위는 ① 두 실행기의 호출 경계 및 공통 계약, ② 엔진 집계와 기존 게임 호환 검증이다. 1단계 계측 구현과 혼합 경기 검증, 2-A 게임 DB 기반 및 기존 경기 가져오기를 완료했다. 다음은 신규 경기의 비동기 적재와 복구(2-B), 대회 운영 데이터와 판정 연결(2-C)이다. 각 단계는 아래 완료 기준으로 개별 검토하며 마지막에는 실제 두 언어와 PostgreSQL을 함께 사용한다.
 
 ## 1단계 · 공식 호출시간을 두 언어에서 같은 경계로 측정
 
@@ -84,24 +84,26 @@ flowchart LR
 | execution_participants | (execution_id, player_id) PK, run_id, language, source·artifact 참조, 런타임 버전, 봇 여부, 시작 위치 | 실행기 교체 시에도 같은 참가자·run으로 집계한다. 코드 본문은 파일로 관리한다. |
 | game_turns | (execution_id, player_id, turn) PK, call_id nullable, 행동 유형, 위치, 획득 점수, 완료 상태/시각, 관련 저널 순번 | 랜덤점프·일반 이동·망치·제자리 같은 실제 턴과 수행 여부를 조회한다. |
 | move_calls | (execution_id, run_id, call_id) PK, player_id, turn, instance_id, outcome, invoked nullable, elapsed_ns nullable BIGINT, clock_frequency_hz, 저널 순번 | 호출별 관측값을 보관한다. 미확인·미측정·실제 0을 구분하고 중복·늦은 결과의 동일 호출을 한 건으로 기록한다. |
-| execution_results | execution_id PK, result_version, outcome, reason, 기록 완료 여부, 최종 저널 순번, 확정 시각 | 정상 종료·중단·실패를 보존하고, DB 적재가 완료된 실행 결과에 버전과 기록 완결성을 부여한다. |
-| participant_results | (execution_id, player_id) PK, score, invoked, measured, unknown, measured_ns, total_ns nullable BIGINT | 판정 및 기록 조회에 사용한다. 총시간은 개별 호출의 DB 집계와 엔진 결과가 일치하며 측정이 완전할 때만 채운다. |
-| journal_checkpoints / result_outbox | checkpoint: execution_id PK, 마지막 적재 순번 / outbox: (execution_id, result_version) PK, 통지 ID·상태 | 재시작 후 누락 이벤트부터 적재한다. 완료 통지 재시도와 운영 DB의 멱등 반영을 지원한다. |
+| execution_results | (execution_id, result_version) PK, outcome, reason, verification, 기록 완료 여부, 최종 저널 순번, 확정 시각 | 정상 종료·중단·실패를 보존하고, DB 적재가 완료된 실행 결과에 버전과 기록 완결성을 부여한다. |
+| participant_results | (execution_id, result_version, player_id) PK, score, invoked, measured, unknown, measured_ns, total_ns nullable BIGINT | 판정 및 기록 조회에 사용한다. 총시간은 개별 호출의 DB 집계와 엔진 결과가 일치하며 측정이 완전할 때만 채운다. |
+| journal_checkpoints / result_outbox | checkpoint: execution_id PK, 마지막 적재 순번 / journal_entries: (execution_id, seq) PK, 이벤트 종류·SHA-256 / outbox: (execution_id, result_version) PK, 통지 ID·상태 | 재시작 후 누락 이벤트부터 적재한다. 완료 통지 재시도와 운영 DB의 멱등 반영을 지원한다. |
 
 ### 세부 작업 순서
 
-#### 2-A. 게임 DB 기반과 저장 모듈
+#### 2-A. 게임 DB 기반과 저장 모듈 · 완료
 
 - Execution.Host의 게임 기록 인터페이스(예: IGameRecordStore)를 구현한다. 파일 기반 개발 어댑터와 PostgreSQL 어댑터가 같은 기록·조회·완결 계약을 제공한다. 운영 DB의 스키마 버전 및 마이그레이션은 게임 DB와 독립 관리한다.
 - 설정은 Backend:GameStore(file/postgresql) 및 ConnectionStrings:Games를 사용한다. 개발용 appsettings.dev.json에는 별도 Games 필드를 두고, 운영은 별도 Key Vault 비밀/관리 ID 기반 연결을 적용할 수 있게 한다. 연결 문자열은 Execution.Host에만 전달한다. 사용자 알고리즘 프로세스와 FE에는 전달하지 않는다.
 - 로컬에서 빈 게임 DB를 생성하고 초기 마이그레이션·상태 확인 명령을 제공한다. PostgreSQL 모드의 초기 연결·스키마 검증이 실패하면 오류를 표시하고 파일 모드로 자동 전환하지 않는다. 기존 파일 데이터의 가져오기는 명시적인 유지관리 명령으로 제공한다.
 
+게임 DB 스키마 v2와 기존 기록의 오프라인 적재를 구현했다. 실행 환경·난수 시드·산출물 참조 및 dispatch 기록이 없는 실패를 수용하는 스키마를 제공한다. 기존 공개 저널에서 비공개 참가자의 호출 식별자나 계측값을 추정하지 않는다. 로컬 파일과 PostgreSQL의 계약·중복 방지·결과 버전 조회를 검증했다.
+
 #### 2-B. 경기 기록 적재·조회·장애 복구
 
 - 공식 계측과 턴 결과는 모든 플레이 유형의 참가자에 대해 백엔드 전용 기록 스트림에서 수집한다. 현재 public-duel의 공개 저널에는 상대 진단·계측 정보가 제한되어 있으므로 DB 적재용 원본 스트림과 사용자용 조회/다운로드 투영을 분리하고 비공개 로그와 소스 참조의 접근 권한을 검증한다.
-- 엔진은 현재와 같이 이벤트를 비동기 저널 수집기에 전달한다. 실행 호스트의 독립 적재 작업은 영속화된 순번까지만 읽어 게임 DB에 배치 적재한다. 턴 시작이나 이동 완료 경로에서 DB 왕복을 기다리지 않는다. 실행 예정/진행/종료 상태와 개별 호출을 ID로 조회할 수 있는 내부 API를 제공한다.
+- 엔진은 현재와 같이 이벤트를 비동기 저널 수집기에 전달한다. 엔진은 저널 fsync 성공 직후 증가한 영속 순번을 실행 호스트의 버전 있는 recording-status 메시지로 전달한다. 실행 호스트의 독립 적재 작업은 확인된 영속 순번까지만 읽어 게임 DB에 배치 적재한다. 재시작 시 읽을 수 있는 완전한 저널 기록을 검증·동기화한 뒤 복구 순번을 확정한다. 턴 시작이나 이동 완료 경로에서 DB 왕복을 기다리지 않는다. 실행 예정/진행/종료 상태와 개별 호출을 ID로 조회할 수 있는 내부 API를 제공한다.
 - 한 DB 트랜잭션에서 동일 이벤트의 기록과 마지막 적재 순번을 전진시킨다. 호출 키나 저널 순번이 중복되면 기존 기록과 동일한 경우만 재시도로 인정하고, 내용 충돌은 기록 오류로 표시한다. 늦은 결과는 실제 실행 ID·run·call에 묶어 기록하며 다른 시도를 변경할 수 없다.
-- 엔진 최종 receipt와 마지막 저널 순번까지 적재한 뒤 호출별 합계와 엔진 집계를 대조한다. 점수·참가자별 집계·결과 버전·통지 레코드를 게임 DB 트랜잭션으로 확정한다. DB 장애 동안 내구성이 확인된 저널을 적재 대기 자료로 사용한다. 저장 한계 또는 수집 오류는 명시적인 기록 실패로 처리한다. 완료된 게임 DB 레코드는 판정용 조회가 가능하며 기록 미확인 실행은 따로 표시한다.
+- 엔진 최종 receipt와 마지막 저널 순번까지 적재한 뒤 호출별 합계와 엔진 집계를 대조한다. 점수·참가자별 집계·결과 버전·통지 레코드를 게임 DB 트랜잭션으로 확정한다. 결과와 참가자 집계는 실행 ID와 결과 버전을 키로 불변 저장하고 같은 결과 버전의 내용을 덮어쓸 수 없다. 가져온 결과의 검증 상태를 전환할 때에도 결과 본문은 보존하며 outbox는 정확한 결과 버전을 참조한다. DB 장애 동안 내구성이 확인된 저널을 적재 대기 자료로 사용한다. 저장 한계 또는 수집 오류는 명시적인 기록 실패로 처리한다. 완료된 게임 DB 레코드는 판정용 조회가 가능하며 기록 미확인 실행은 따로 표시한다.
 - 재기동 시 게임 DB의 적재 순번과 영속 저널·종료 receipt부터 대조해 이어서 처리한다. DB 확정 후 통지 실패는 같은 결과 버전으로 재전송한다. 기존 기록에 공식 계측값이 없으면 미측정으로 유지한다. JSONL을 읽거나 적재하는 작업의 용량·지연과 재처리 시간은 리허설에서 확인한다.
 
 #### 2-C. 대회 운영 DB와 공식 결과 반영

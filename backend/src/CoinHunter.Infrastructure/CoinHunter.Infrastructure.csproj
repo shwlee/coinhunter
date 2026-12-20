@@ -4,5 +4,6 @@
     <ProjectReference Include="../CoinHunter.Contracts/CoinHunter.Contracts.csproj" />
     <PackageReference Include="Npgsql" Version="10.0.4" />
     <EmbeddedResource Include="Storage/PostgreSql/*.sql" LogicalName="CoinHunter.Operations.PostgreSql.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Storage/GamePostgreSql/*.sql" LogicalName="CoinHunter.Games.PostgreSql.%(Filename)%(Extension)" />
   </ItemGroup>
 </Project>

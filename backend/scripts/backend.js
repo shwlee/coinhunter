@@ -81,6 +81,7 @@ export async function startBackend() {
                 ConnectionStrings__Operations: process.env.ConnectionStrings__Operations,
               }
             : {
+                ConnectionStrings__Games: process.env.ConnectionStrings__Games,
                 Backend__CSharpValidation__HostAssembly:
                   process.env.Backend__CSharpValidation__HostAssembly ||
                   serviceAssembly('CoinHunter.CSharp.Host'),

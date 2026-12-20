@@ -59,7 +59,12 @@ export function serviceEnvironment(overrides = {}, base = dotnetEnvironment) {
         (allowed.has(key.toLowerCase()) ||
           key.startsWith('Backend__') ||
           (Object.hasOwn(overrides, key) &&
-            (['AUTH_MODE', 'MOCK_COMPANY_DOMAIN', 'ConnectionStrings__Operations'].includes(key) ||
+            ([
+              'AUTH_MODE',
+              'MOCK_COMPANY_DOMAIN',
+              'ConnectionStrings__Operations',
+              'ConnectionStrings__Games',
+            ].includes(key) ||
               key.startsWith('GOOGLE_')))),
     ),
   );
