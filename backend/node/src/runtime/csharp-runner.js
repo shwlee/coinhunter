@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { isDeepStrictEqual } from 'node:util';
 import { RunnerLifecycle } from './contracts/lifecycle.js';
-import { RunnerFault, TIMING_BOUNDARIES } from './contracts/validation.js';
+import { assertOfficialCall, RunnerFault, TIMING_BOUNDARIES } from './contracts/validation.js';
 
 // This private candidate adapter never starts a compiler or sends a turn over HTTP.
 // A separate pipe per player avoids a shared request/response queue across players.
@@ -342,6 +342,7 @@ export class CSharpRunner {
         droppedLogs: value.droppedLogs,
         timings: {
           executionMs: value.executionMs,
+          ...(value.officialCall && { officialCall: value.officialCall }),
           executionBoundary: TIMING_BOUNDARIES.dotNetCall,
           roundTripMs: performance.now() - before,
           inputPreparationMs: value.inputPreparationMs + value.requestEncodingMs,
@@ -354,6 +355,19 @@ export class CSharpRunner {
     } catch (error) {
       const fault =
         error instanceof RunnerFault ? error : new RunnerFault('protocol-error', 'move');
+      const receipt = fault.hostFailure;
+      if (
+        receipt?.officialCall &&
+        receipt.hostId === this.info.hostId &&
+        receipt.instanceId === this.info.instanceId &&
+        receipt.logicalCallId === request.callId
+      ) {
+        try {
+          fault.officialCall = assertOfficialCall(receipt.officialCall);
+        } catch {
+          /* An invalid observation cannot supply an official time. */
+        }
+      }
       // Only on a failed transport: ask the lifecycle owner for its trusted
       // terminal reason. No extra IPC or waiting is added to successful turns.
       if (

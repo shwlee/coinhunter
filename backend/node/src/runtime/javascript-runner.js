@@ -113,6 +113,7 @@ export class JavaScriptRunner {
         droppedLogs: result.droppedLogs,
         timings: {
           executionMs: result.elapsedMs,
+          ...(result.officialCall && { officialCall: result.officialCall }),
           executionBoundary: TIMING_BOUNDARIES.quickJsCall,
           roundTripMs: result.roundTripMs,
           inputPreparationMs: result.inputPreparationMs ?? null,

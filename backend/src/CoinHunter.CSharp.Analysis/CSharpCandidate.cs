@@ -10,6 +10,7 @@ public sealed record CandidateCall(Guid InstanceId, long CallId, int ProcessId, 
     double BudgetMs, double ElapsedMs, bool DeadlineReached, bool ExecutionSettled, int? Line, int? Column, string? ErrorType, string? LimitCode = null, string? DiagnosticCode = null)
 {
     public double InputPreparationMs { get; init; }
+    public OfficialCallTiming? OfficialCall { get; init; }
     public string[] Logs { get; init; } = [];
     public int DroppedLogs { get; init; }
     public CSharpCallMemoryObservation? ExperimentalMemory { get; init; }
@@ -41,6 +42,7 @@ public sealed class CSharpCandidate : IDisposable
     public string RuntimeGuardVersion=>CSharpProfiles.Guard(Analysis.Profile);
     internal CSharpCallResourcePolicy? ResourcePolicy { get; set; }
     internal Action<long, BudgetScope>? CallStarted { get; set; }
+    internal TimeProvider CallClock { get; set; } = TimeProvider.System;
     // Opt-in candidate memory window only; default game/preflight leave it unset.
     internal long? ExperimentalAllocationBudgetBytes { get; set; }
     internal long? ExperimentalProcessAllocationBudgetBytes { get; set; }
@@ -159,11 +161,21 @@ public sealed class CSharpCandidate : IDisposable
         var before=System.Diagnostics.Stopwatch.GetTimestamp();
         var mapCopy = (int[])map.Clone(); var itemCopy = (int[])items.Clone();
         var inputMs=System.Diagnostics.Stopwatch.GetElapsedTime(before).TotalMilliseconds;
+        var clock = CallClock;
+        long? started = null, ended = null;
         var result = Call(() =>
         {
             if (!initialized) throw new InvalidOperationException("Not initialized.");
-            return moveNext!(mapCopy, position, itemCopy);
-        }, budget ?? TimeSpan.FromMilliseconds(500)) with { InputPreparationMs=inputMs };
+            int direction;
+            started = clock.GetTimestamp();
+            try { direction = moveNext!(mapCopy, position, itemCopy); }
+            finally { ended = clock.GetTimestamp(); }
+            return direction;
+        }, budget ?? TimeSpan.FromMilliseconds(500));
+        long? elapsedNs = started.HasValue && ended.HasValue
+            ? (long)((Int128)(ended.Value - started.Value) * 1_000_000_000 / clock.TimestampFrequency)
+            : null;
+        result = result with { InputPreparationMs = inputMs, OfficialCall = new(started.HasValue, elapsedNs, clock.TimestampFrequency) };
         return result.Status == "ok" && result.Value is not (int and >= -1 and <= 3)
             ? result with { Status = "invalid-result", Value = null,ErrorMessage="MoveNext는 -1, 0, 1, 2, 3 중 하나를 반환해야 합니다." } : result;
     }

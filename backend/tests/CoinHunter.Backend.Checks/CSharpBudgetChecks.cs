@@ -34,6 +34,12 @@ internal static class CSharpBudgetChecks
         finally { using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10)); await group.TerminateAndDrain(deadline.Token); }
     }
     internal sealed record ProbeReport(int Checks, int Pid, double MaxOvershootMs, long RetainedDeltaBytes, List<CandidateCall> Timeouts);
+    private sealed class CallClock : TimeProvider
+    {
+        public long Ticks;
+        public override long TimestampFrequency => 10_000_000;
+        public override long GetTimestamp() => Ticks += 3;
+    }
     public static void Child(string root)
     {
         var checks = 0; var timeouts = new List<CandidateCall>();
@@ -50,6 +56,19 @@ internal static class CSharpBudgetChecks
             Assert(result.Status == "timeout" && result.Value is null && result.DeadlineReached && result.ExecutionSettled && result.ElapsedMs >= budget && result.ElapsedMs < budget + 2000, "Not actually settled at deadline: " + JsonSerializer.Serialize(result));
             timeouts.Add(result);
         }
+        using (var candidate = Ready(Source("if(position==1)return map[999];return -1;")))
+        {
+            var clock = new CallClock();
+            candidate.CallClock = clock;
+            candidate.CallStarted = (_, _) => clock.Ticks += 100000;
+            foreach (var position in new[] { 0, 1 })
+            {
+                var call = candidate.MoveNext([0], position, [-1,-1,-1,-1]);
+                Assert(call.Status == (position == 0 ? "ok" : "exception") &&
+                    call.OfficialCall is { Invoked: true, ElapsedNs: 300, ClockFrequencyHz: 10000000 },
+                    "Official clock must exclude scope setup and guard settlement, even on exception.");
+            }
+        }
         foreach (var loop in new[] {
             "while(true){}", "for(;;);", "do {continue;} while(true);", "for(int i=0;i<100;i--){if(i%2==0)continue;state++;}",
             "while(true){foreach(int x in map){continue;}}", "for(;;){for(;;){continue;}}", "while(true) Tick();",
@@ -58,6 +77,7 @@ internal static class CSharpBudgetChecks
         {
             using var candidate = Ready(Source("turn++;if(position==1){state=2;" + loop + "}return turn==2&&state==2?3:0;", "void Tick()=>state++;bool Check()=>true;"));
             var expired = candidate.MoveNext([0, 0, 0], 1, [-1, -1, -1, -1]); Timeout(expired, 500);
+            Assert(expired.OfficialCall is { Invoked: true, ElapsedNs: > 0 }, "Timed out user call lost its official observation.");
             var next = candidate.MoveNext([0, 0, 0], 0, [-1, -1, -1, -1]);
             Assert(next.Status == "ok" && next.InstanceId == expired.InstanceId && next.ProcessId == expired.ProcessId && next.CallId == expired.CallId + 1 && (int?)next.Value == (loop.Contains("state++") || loop.Contains("Tick") ? 0 : 3), "State/PID/instance not retained.");
             Assert(candidate.GuardSites.Any(s => s.Kind == "MethodDeclaration") && candidate.GuardSites.Count >= 5 && expired.Line is > 0, "Missing guard/source mapping.");

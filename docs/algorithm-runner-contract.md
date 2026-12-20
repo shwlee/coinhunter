@@ -107,6 +107,22 @@ debug는 호출별 30줄·줄당 1024 UTF-16 code unit 이내와 droppedLogs(생
 
 알 수 없는 값은 null이고 0은 실제 측정된 0이다. 같은 단조 시계에서 잰 duration을 사용한다. 서로 다른 프로세스의 timestamp를 그대로 빼지 않는다. caller total−executionMs는 복수 경계 밖 비용의 관찰값이며 정확한 IPC 구간이 아니다. 20ms tick/GC/스케줄링은 게임의 실제 총 경과 시간에 남으며 소급 보정하지 않는다.
 
+### 이벤트전 공식 계측 (2026-12-20)
+
+`timings.officialCall`은 기존 예산 계측과 별도로 선택적으로 추가된 필드다. JS는 QuickJS의 비공개 호출 전후 표식에서 Node 단조 시계를 읽고, VM 인터럽트로 종료 표식이 생략된 경우 호스트가 반환을 관측하는 시각을 사용한다. C#은 입력 복사와 예산 설정이 끝난 뒤 사용자 MoveNext 대리자 호출 직전·종료 직후의 단조 시계 차이를 기록한다. 호출 내의 가드·GC·디버그 출력 비용은 포함된다.
+
+| 필드 | 의미 |
+| --- | --- |
+| invoked | 사용자 함수 호출 시작이 확인됐는지 여부 |
+| elapsedNs | 경과시간의 정수 나노초 표현. 계측할 수 없으면 null |
+| clockFrequencyHz | 시계 카운터의 초당 단위 수. 물리적 측정 정확도와 구별한다. |
+
+필드 자체가 없으면 호출 여부를 확인할 수 없는 기존·유실 관측이다. invoked=false와 elapsedNs=null은 확인된 무호출이다. invoked=true와 elapsedNs=null은 시작을 확인했지만 시간값이 없는 호출이다.
+
+게임 엔진은 gameId·playerId·runId·callId에 해당하는 한 번의 결과 또는 실패를 집계한다. JSONL의 정상 결과·늦은 결과는 timings에, 실패·실행 불가 이벤트는 payload에 계측 필드를 남긴다. 랜덤점프처럼 실행기를 호출하지 않는 턴은 집계에 포함하지 않는다. 정상 경기 종료 시 점수와 턴은 즉시 확정하고 이미 요청된 호출은 기존 실행 제한과 감시 정책 아래에서 응답을 회수한다.
+
+최종 실행 결과의 `officialTiming` 배열은 참가자별 playerId·runId·invoked(확인된 호출 수)·measured(측정된 호출 수)·unknown(호출 여부 미확인 수)·measuredNs(측정값 부분 합계)·totalNs(공식 합계)를 담는다. unknown이 0이고 invoked와 measured가 같을 때만 totalNs에 합계를 제공한다. 이전 결과에는 이 배열이 없을 수 있다. 공개 대결의 상대 계측은 기존 결과·저널의 공개 범위를 따른다. 이벤트전 2단계에서는 별도 게임 DB에 개별 호출과 턴·최종 집계를 적재하고, 원본 저널과 DB 적재 완료 순번을 대조하도록 확장한다. 운영 DB에는 채택한 공식 경기 결과 및 버전과 판정 근거를 보관한다. 자세한 저장 모델과 복구 계약은 [이벤트전 구현 계획](event-tournament-implementation-plan.html#step-2)에 정의한다.
+
 ## 6. 수명 검증과 종료
 
 ```text

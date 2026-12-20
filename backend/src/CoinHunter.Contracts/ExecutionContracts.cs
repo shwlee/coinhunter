@@ -70,6 +70,8 @@ public sealed record RecordingReference
 }
 
 public sealed record ParticipantScore(int PlayerId, int Score);
+public sealed record ParticipantOfficialTiming(int PlayerId, Guid RunId, long Invoked, long Measured,
+    long Unknown, long MeasuredNs, long? TotalNs);
 public sealed record FinalExecutionResult
 {
     public required int ContractVersion { get; init; }
@@ -78,6 +80,7 @@ public sealed record FinalExecutionResult
     public required string Outcome { get; init; }
     public required string Reason { get; init; }
     public required ParticipantScore[] Scores { get; init; }
+    public ParticipantOfficialTiming[]? OfficialTiming { get; init; }
     public required RecordingReference Recording { get; init; }
     public JsonElement? Snapshot { get; init; }
 }

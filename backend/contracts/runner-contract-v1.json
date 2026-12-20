@@ -37,6 +37,13 @@
       "engineApplyDelayMs"
     ],
     "unmeasured": null,
+    "officialCall": {
+      "optional": true,
+      "fields": ["invoked", "elapsedNs", "clockFrequencyHz"],
+      "boundary": "trusted caller immediately around user MoveNext; integer nanoseconds; clock frequency denotes tick units, not accuracy",
+      "missing": "Absent means unknown; invoked=false is a confirmed non-call; invoked=true with null elapsedNs is an unmeasured call.",
+      "aggregation": "Count once per dispatched call identity after settlement, including late settlement. A jump has no dispatch. Missing timing never substitutes the turn budget. totalNs is null if any observation is incomplete."
+    },
     "lateFatalException": "exception remains a failure when actual elapsed time exceeds 500ms; only ok/invalid-result require elapsed<=500ms",
     "existingJavascriptBoundary": "quickjs-call-v2"
   },

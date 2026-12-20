@@ -277,6 +277,25 @@ test('unknown timing is null, finite per-call budget and bounded debug data are 
   const f = fixtures();
   const valid = f.result(1);
   assertCallTimings(valid.timings);
+  const officialCall = { invoked: true, elapsedNs: 0, clockFrequencyHz: 1e9 };
+  assertCallTimings({ ...valid.timings, officialCall });
+  for (const patch of [
+    { elapsedNs: -1 },
+    { elapsedNs: 0.5 },
+    { elapsedNs: Number.MAX_SAFE_INTEGER + 1 },
+    { invoked: false },
+    { invoked: 'true' },
+    { clockFrequencyHz: 0 },
+  ]) {
+    assert.throws(
+      () =>
+        assertCallTimings({
+          ...valid.timings,
+          officialCall: { ...officialCall, ...patch },
+        }),
+      RunnerContractError,
+    );
+  }
   for (const value of [NaN, Infinity, -1, undefined])
     assert.throws(
       () => assertCallTimings({ ...valid.timings, roundTripMs: value }),

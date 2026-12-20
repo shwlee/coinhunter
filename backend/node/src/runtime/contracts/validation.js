@@ -283,6 +283,17 @@ export function assertMoveRequest(value, context, initialization, lastCallId = 0
   return value;
 }
 
+export function assertOfficialCall(value) {
+  record(value, ['invoked', 'elapsedNs', 'clockFrequencyHz'], 'officialCall');
+  if (typeof value.invoked !== 'boolean') fail('officialCall.invoked');
+  integer(value.clockFrequencyHz, 'officialCall.clockFrequencyHz', 1);
+  if (value.elapsedNs !== null) {
+    if (!value.invoked) fail('officialCall.invoked');
+    integer(value.elapsedNs, 'officialCall.elapsedNs');
+  }
+  return value;
+}
+
 /** @param {*} value @returns {import('./types.js').CallTimings} */
 export function assertCallTimings(value) {
   record(
@@ -294,10 +305,12 @@ export function assertCallTimings(value) {
       'inputPreparationMs',
       'responseProcessingMs',
       'engineApplyDelayMs',
+      ...(Object.hasOwn(value ?? {}, 'officialCall') ? ['officialCall'] : []),
     ],
     'timings',
   );
   duration(value.executionMs, 'executionMs');
+  if (Object.hasOwn(value, 'officialCall')) assertOfficialCall(value.officialCall);
   if (typeof value.executionBoundary !== 'string' || !token.test(value.executionBoundary))
     fail('executionBoundary');
   for (const field of [

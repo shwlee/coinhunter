@@ -3,7 +3,7 @@ import { performance } from 'node:perf_hooks';
 import { isDeepStrictEqual } from 'node:util';
 import { PipeChannel } from './csharp-runner.js';
 import { RunnerLifecycle } from './contracts/lifecycle.js';
-import { RunnerFault, TIMING_BOUNDARIES } from './contracts/validation.js';
+import { assertOfficialCall, RunnerFault, TIMING_BOUNDARIES } from './contracts/validation.js';
 
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
 const token = /^[a-f0-9]{64}$/;
@@ -116,6 +116,7 @@ export class CSharpResetRunner extends EventEmitter {
       droppedLogs: value.droppedLogs,
       timings: {
         executionMs: value.executionMs,
+        ...(value.officialCall && { officialCall: value.officialCall }),
         executionBoundary: TIMING_BOUNDARIES.dotNetCall,
         roundTripMs: performance.now() - before,
         inputPreparationMs: (value.inputPreparationMs ?? 0) + (value.requestEncodingMs ?? 0),
@@ -150,6 +151,7 @@ export class CSharpResetRunner extends EventEmitter {
           value.executionMs < 0))
     )
       fail();
+    if (value.officialCall != null) assertOfficialCall(value.officialCall);
     return value;
   }
   async move(request) {
@@ -219,6 +221,7 @@ export class CSharpResetRunner extends EventEmitter {
             hostId: previous.hostId,
             executionSettled: true,
             executionMs: decision.executionMs,
+            officialCall: decision.officialCall,
             logs,
             droppedLogs: runtime?.droppedLogs ?? 0,
           },
@@ -271,6 +274,7 @@ export class CSharpResetRunner extends EventEmitter {
         reason: decision.reason,
         classification: 'infrastructure',
         callStarted: decision.callStarted,
+        officialCall: decision.officialCall,
       };
       throw unavailable;
     }

@@ -111,7 +111,7 @@ internal sealed class CSharpResetPlayer:ICSharpGamePlayer
         disabled=blocked is not null;
         failure=new JsonObject{["version"]=1,["ticket"]=Guid.NewGuid().ToString(),["epoch"]=epoch,["gameId"]=game.MatchId.ToString(),["playerId"]=player.PlayerId,["runId"]=player.RunId.ToString(),["artifactId"]=artifactId.ToString(),
             ["hostId"]=current.Identity!.Generation.ToString(),["instanceId"]=current.Identity.InstanceId.ToString(),["callId"]=call,["classification"]=user?"user":"infrastructure",["status"]=user?judged!.Status:null,
-            ["reason"]=user?judged!.LimitCode??judged.Runtime?.ErrorType??"user-exception":close.Reason,["executionMs"]=judged?.ElapsedMs,["callStarted"]=progress.LastLogicalCallId==call&&(progress.CallStarted||judged is not null),
+            ["reason"]=user?judged!.LimitCode??judged.Runtime?.ErrorType??"user-exception":close.Reason,["executionMs"]=judged?.ElapsedMs,["officialCall"]=JsonSerializer.SerializeToNode(judged?.OfficialCall,Protocol.JsonOptions),["callStarted"]=progress.LastLogicalCallId==call&&(progress.CallStarted||judged is not null),
             ["executionSettled"]=close.CleanupConfirmed,["cleanupConfirmed"]=close.CleanupConfirmed,["canReset"]=!disabled,["disabledReason"]=blocked,["resets"]=resets,["consecutiveFailures"]=consecutiveFailures,
             ["runtime"]=JsonSerializer.SerializeToNode(judged?.Runtime,Protocol.JsonOptions)};
         return failure.DeepClone().AsObject();

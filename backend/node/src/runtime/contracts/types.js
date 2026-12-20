@@ -23,7 +23,8 @@
  * callId:number, map:number[], myPosition:number, items:number[]}} MoveRequest
  * @typedef {{executionMs:number, executionBoundary:string, roundTripMs:number|null,
  * inputPreparationMs:number|null, responseProcessingMs:number|null,
- * engineApplyDelayMs:number|null}} CallTimings
+ * engineApplyDelayMs:number|null, officialCall?:{invoked:boolean, elapsedNs:number|null,
+ * clockFrequencyHz:number}}} CallTimings
  * @typedef {{contractVersion:1, gameId:string, playerId:number, runId:string,
  * instanceId:string, callId:number, status:'ok'|'timeout'|'exception'|'invalid-result',
  * direction:number, completion:'returned'|'interrupted', logs:string[],

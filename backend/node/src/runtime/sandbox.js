@@ -23,12 +23,21 @@ export class AlgorithmSandbox {
     }
   }
 
-  constructor(module, { diagnostics = false } = {}) {
+  constructor(module, { diagnostics = false, nowNs = process.hrtime.bigint } = {}) {
     this.diagnostics = diagnostics;
     this.runtime = module.newRuntime();
     this.runtime.setMemoryLimit(ALGORITHM_MEMORY_LIMIT_BYTES);
     this.runtime.setMaxStackSize(512 * 1024);
     this.context = this.runtime.newContext();
+    this.nowNs = nowNs;
+    // Captured by the trusted bootstrap and removed before loading the player.
+    const mark = this.context.newFunction('__markMove', () => {
+      const stamp = this.nowNs();
+      if (this.moveStart === null) this.moveStart = stamp;
+      else this.moveEnd = stamp;
+    });
+    this.context.setProp(this.context.global, '__markMove', mark);
+    mark.dispose();
     const json = this.context.getProp(this.context.global, 'JSON');
     this.decodeInput = this.context.getProp(json, 'parse');
     json.dispose();
@@ -185,6 +194,8 @@ export class AlgorithmSandbox {
       delete globalThis.__load;
       const emit = globalThis.__emit;
       delete globalThis.__emit;
+      const markMove = globalThis.__markMove;
+      delete globalThis.__markMove;
       const apply = Reflect.apply;
       const stringifyPrimitive = String;
       const slice = String.prototype.slice;
@@ -223,7 +234,10 @@ export class AlgorithmSandbox {
           if (typeof name !== 'string') throw new Error('Name must be a string');
           return apply(slice, name, [0, 40]);
         }
-        const direction = apply(moveNext, player, args);
+        let direction;
+        markMove();
+        try { direction = apply(moveNext, player, args); }
+        finally { markMove(); }
         return typeof direction === 'number' && (direction === -1 || direction === 0 || direction === 1 || direction === 2 || direction === 3)
           ? direction : -99;
       };
@@ -236,6 +250,7 @@ export class AlgorithmSandbox {
   invoke(operation, payload) {
     if (!this.dispatch) throw new Error('알고리즘이 준비되지 않았습니다.');
     const preparing = performance.now();
+    this.moveStart = this.moveEnd = null;
     const command = this.context.newString(operation);
     const input = this.context.newString(JSON.stringify(payload));
     let prepared;
@@ -250,12 +265,23 @@ export class AlgorithmSandbox {
           status: 'exception',
           value: -1,
           elapsedMs: 0,
+          officialCall: this.officialCall(),
           inputPreparationMs,
           exceptionMessage: '알고리즘 입력 준비에 실패했습니다.',
         };
-      const result = this.run(() =>
-        this.context.callFunction(this.dispatch, this.context.undefined, command, prepared.handle),
-      );
+      const result = this.run(() => {
+        const reply = this.context.callFunction(
+          this.dispatch,
+          this.context.undefined,
+          command,
+          prepared.handle,
+        );
+        // QuickJS may skip guest finally on a VM interrupt. This is the first
+        // host observation of termination, before diagnostics or result decoding.
+        if (this.moveStart !== null && this.moveEnd === null) this.moveEnd = this.nowNs();
+        return reply;
+      });
+      if (operation === 'moveNext') result.officialCall = this.officialCall();
       if (result.status !== 'ok') return { ...result, inputPreparationMs };
       const handle = result.handle;
       try {
@@ -276,6 +302,14 @@ export class AlgorithmSandbox {
       input.dispose();
       prepared?.handle?.dispose();
     }
+  }
+
+  officialCall() {
+    return {
+      invoked: this.moveStart !== null,
+      elapsedNs: this.moveEnd === null ? null : Number(this.moveEnd - this.moveStart),
+      clockFrequencyHz: 1_000_000_000,
+    };
   }
 
   dispose() {

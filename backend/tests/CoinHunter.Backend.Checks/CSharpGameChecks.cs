@@ -128,6 +128,16 @@ internal static class CSharpGameChecks
                 Assert(match.Result?.Text("outcome")=="finished"&&match.Result["recording"]!.Text("status")=="complete","Equivalent-strategy role swap did not finish/record cleanly.");
                 var log=await Journal(match);var calls=log.Where(e=>e.Text("type")=="algorithm-result").Select(e=>e["payload"]!).ToArray();
                 Assert(calls.Length>0&&calls.All(c=>c["result"]!.Text("status")=="ok")&&!log.Any(e=>e.Text("type")=="runtime-failure"),"Position-swapped BFS had an execution failure.");
+                foreach (var totals in match.Result!["officialTiming"]!.AsArray())
+                {
+                    var id = totals!.Int("playerId");
+                    var measurements = log.Where(e => (e.Text("type") is "algorithm-result" or "late-result") && e["payload"]!.Int("player") == id)
+                        .Select(e => e["payload"]!["result"]!["timings"]!["officialCall"]!).ToArray();
+                    Assert(measurements.Length > 0 && measurements.All(m => m.Bool("invoked") && m["elapsedNs"]!.GetValue<long>() >= 0), "Missing mixed-language official observation.");
+                    Assert(totals.Int("invoked") == measurements.Length && totals.Int("measured") == measurements.Length &&
+                        totals.Int("unknown") == 0 && totals!["totalNs"]!.GetValue<long>() == measurements.Sum(m => m["elapsedNs"]!.GetValue<long>()),
+                        "Mixed-language journal does not agree with the engine official total.");
+                }
                 observations.Add(new{kind="equivalent-strategy-start-slot-swap",roles,result=match.Result!.DeepClone(),calls=calls.Select(c=>new{player=c.Int("player"),callId=c["result"]!.Int("callId"),timings=c["result"]!["timings"]!.DeepClone()}).ToArray()});
             }
             var last = await execution.Accept(Request("csharp"), default, candidate: true); await execution.Start(last);

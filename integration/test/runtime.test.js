@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PlayerProcess } from '../../backend/node/src/runtime/player-process.js';
+import { AlgorithmSandbox } from '../../backend/node/src/runtime/sandbox.js';
 
 const wrap = (body) => `module.exports = class {
   initialize(n,c,r) { this.n=n; this.calls=0; }
@@ -25,6 +26,49 @@ async function player(t, body) {
   return process;
 }
 
+test('official clock brackets the guest call only, including exception and invalid return', async () => {
+  let timestamp = 0n;
+  const sandbox = await AlgorithmSandbox.create(
+    wrap(
+      "if (position === 1) throw new Error('failure'); if (position === 2) return 42; return -1;",
+    ),
+    0,
+    6,
+    6,
+    {
+      nowNs: () => {
+        timestamp += 12n;
+        return timestamp;
+      },
+    },
+  );
+  try {
+    assert.equal(timestamp, 0n); // initialization and name are not timed
+    const run = sandbox.run.bind(sandbox);
+    sandbox.run = (operation) => {
+      timestamp += 1000n;
+      const result = run(operation);
+      timestamp += 2000n;
+      return result;
+    };
+    for (const [position, status] of [
+      [0, 'ok'],
+      [1, 'exception'],
+      [2, 'invalid-result'],
+    ]) {
+      const result = sandbox.invoke('moveNext', [[0, 0, 0], position, []]);
+      assert.equal(result.status, status);
+      assert.deepEqual(result.officialCall, {
+        invoked: true,
+        elapsedNs: 12,
+        clockFrequencyHz: 1e9,
+      });
+    }
+  } finally {
+    sandbox.dispose();
+  }
+});
+
 test(
   '500ms interruption preserves PID and instance across normal / infinite / normal calls',
   { timeout: 10000 },
@@ -41,6 +85,12 @@ test(
     assert.equal(interrupted.status, 'timeout');
     assert.equal(interrupted.value, -1);
     assert.ok(interrupted.elapsedMs >= 500);
+    for (const call of [first, interrupted, next]) {
+      assert.equal(call.officialCall.invoked, true);
+      assert.ok(
+        Number.isSafeInteger(call.officialCall.elapsedNs) && call.officialCall.elapsedNs > 0,
+      );
+    }
     assert.equal(next.value, 3);
     assert.equal(next.status, 'ok');
     assert.equal(first.pid, interrupted.pid);

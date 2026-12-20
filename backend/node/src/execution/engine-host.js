@@ -64,6 +64,7 @@ async function finish(reason = 'manager-disconnected') {
     resultVersion: 1,
     outcome,
     reason: finalReason,
+    officialTiming: match?.officialTiming ?? [],
     scores: (match?.state?.players || []).map((player) => ({
       playerId: player.id,
       score: player.score,

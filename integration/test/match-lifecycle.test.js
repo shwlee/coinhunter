@@ -401,11 +401,23 @@ test('stop during computation waits for late normal result, with no action/stat 
   await flush();
   assert.equal(closed, false);
   assert.equal(f.match.phase, 'stopping');
-  f.runners[0].complete(2);
+  f.runners[0].complete(2, 'ok', 1, {
+    timings: {
+      executionMs: 1,
+      executionBoundary: 'controlled-test-v1',
+      roundTripMs: 10,
+      inputPreparationMs: 5,
+      responseProcessingMs: 3,
+      engineApplyDelayMs: null,
+      officialCall: { invoked: true, elapsedNs: 123, clockFrequencyHz: 1e9 },
+    },
+  });
   await closing;
   assert.equal(f.match.phase, 'closed');
   assert.equal(f.match.state.players[0].position, 0);
   assert.equal(f.match.state.players[0].stats.algorithmCalls, 0);
+  assert.equal(f.match.officialTiming[0].totalNs, 123);
+  assert.equal(f.match.officialTiming[0].invoked, 1);
   assert.equal(f.match.state.players[0].action, null);
   assert.equal(f.events.filter((e) => e.type === 'late-result').length, 1);
   assert.equal(f.events.filter((e) => e.type === 'algorithm-result').length, 0);
@@ -415,6 +427,36 @@ test('stop during computation waits for late normal result, with no action/stat 
   f.clock.tick(1000);
   assert.equal(await f.match.requestTurn(0), false);
   assert.equal(f.events.length, count);
+});
+
+test('official timing distinguishes zero, missing measurements and confirmed non-calls', async () => {
+  const f = fixture();
+  await f.match.start();
+  const complete = (officialCall) =>
+    f.runners[0].complete(-1, 'ok', 1, {
+      timings: {
+        executionMs: 1,
+        executionBoundary: 'controlled-test-v1',
+        roundTripMs: 10,
+        inputPreparationMs: 5,
+        responseProcessingMs: null,
+        engineApplyDelayMs: null,
+        ...(officialCall && { officialCall }),
+      },
+    });
+  for (const [timing, expected] of [
+    [{ invoked: true, elapsedNs: 0, clockFrequencyHz: 1e9 }, [1, 1, 0, 0]],
+    [{ invoked: false, elapsedNs: null, clockFrequencyHz: 1e9 }, [1, 1, 0, 0]],
+    [{ invoked: true, elapsedNs: null, clockFrequencyHz: 1e9 }, [2, 1, 0, null]],
+    [null, [2, 1, 1, null]],
+  ]) {
+    complete(timing);
+    await flush();
+    const { invoked, measured, unknown, totalNs } = f.match.officialTiming[0];
+    assert.deepEqual([invoked, measured, unknown, totalNs], expected);
+    f.clock.tick(f.match.state.players[0].action.endsAt);
+  }
+  await f.match.stop();
 });
 
 test('late errors drain before closed and do not replace the first terminal reason', async () => {
@@ -460,6 +502,10 @@ test('natural last-coin finish closes all players before any next judgement', as
   f.runners[0].complete(2);
   await flush();
   f.clock.tick(300);
+  await flush();
+  assert.equal(f.match.state.reason, 'coins-collected');
+  assert.equal(f.runners[1].closeCount, 0);
+  f.runners[1].complete(-1);
   await f.match.closed;
   assert.equal(f.match.state.reason, 'coins-collected');
   assert.equal(f.match.state.players[0].score, 10);
@@ -776,6 +822,8 @@ test('three random-jump actions skip runner calls, deterministic random and fail
       assert.equal(action.type, fail ? 'jump-failed' : 'jump');
       assert.equal(action.endsAt - action.startedAt, 300);
       assert.equal(f.runners[0].requests.length, 0);
+      assert.equal(f.match.officialTiming[0].totalNs, 0);
+      assert.equal(f.match.officialTiming[0].invoked, 0);
       f.clock.tick(action.endsAt);
       await flush();
     }

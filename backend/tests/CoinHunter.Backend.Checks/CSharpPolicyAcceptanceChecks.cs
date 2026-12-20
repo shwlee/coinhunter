@@ -18,6 +18,7 @@ internal static class CSharpPolicyAcceptanceChecks
         var directory=Path.Combine(root,"artifacts","csharp-policy-acceptance-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(directory);
         var tests=Path.GetDirectoryName(typeof(CSharpPolicyAcceptanceChecks).Assembly.Location)!;var bin=Directory.GetParent(Directory.GetParent(tests)!.FullName)!.FullName;
         var host=Path.Combine(bin,"CoinHunter.CSharp.Host/debug/CoinHunter.CSharp.Host.dll");
+        if (!File.Exists(host)) host = Path.Combine(root, "src/CoinHunter.CSharp.Host/bin/Debug/net10.0/CoinHunter.CSharp.Host.dll");
         var config=new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string,string?>{
             ["Backend:Root"]=root,["Backend:DataRoot"]=Path.Combine(directory,"operations"),["Backend:ExchangeRoot"]=Path.Combine(directory,"exchange"),["Backend:ExecutionRoot"]=Path.Combine(directory,"execution"),
             ["Backend:CSharpValidation:Enabled"]="true",["Backend:CSharpValidation:HostAssembly"]=host,["Backend:Languages:CSharpBetaEnabled"]="true",["Backend:Languages:CSharpPolicyEnabled"]="true"
@@ -71,6 +72,14 @@ internal static class CSharpPolicyAcceptanceChecks
             using(var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(25)))while(game.Snapshot?["game"]?["players"]?[0]?.Text("executionState")!="disabled")await Task.Delay(10,deadline.Token);
             Check(game.State=="running"&&game.Snapshot!["game"]!["players"]![1]!.Int("turn")>1,"warning-admitted failure disables only its player while JS continues");await execution.Stop(game,"user-stopped");
             Check(execution.View(game).Bool("resultFinalized")&&execution.View(game)["result"]?["recording"]?.Text("status")=="complete","public result appears only after cleanup and recording finalize");
+            var journal = await File.ReadAllLinesAsync(Path.Combine(settings.ExecutionRoot, "journals", request.MatchId + ".jsonl"));
+            var exceptions = journal.Select(line => JsonNode.Parse(line)!).Where(e => e.Text("type") == "algorithm-result" && e["payload"]!.Int("player") == 0 && e["payload"]!["result"]!.Text("status") == "exception")
+                .Select(e => e["payload"]!["result"]!["timings"]!["officialCall"]!).ToArray();
+            var totals = game.Result!["officialTiming"]![0]!;
+            Check(exceptions.Length > 0 && exceptions.All(c => c.Bool("invoked") && c["elapsedNs"]!.GetValue<long>() >= 0) &&
+                totals.Int("invoked") == exceptions.Length && totals.Int("measured") == exceptions.Length &&
+                totals["totalNs"]!.GetValue<long>() == exceptions.Sum(c => c["elapsedNs"]!.GetValue<long>()),
+                "resettable C# user exceptions keep their official measurements and sum across instances");
             var provisional=new ExecutionRecord{Request=request,Fingerprint="test",State="failed",Result=new JsonObject{["recording"]=new JsonObject{["durableThroughSeq"]=0}}};
             Check(execution.View(provisional)["result"] is null&&!execution.View(provisional).Bool("resultFinalized")&&execution.View(provisional,false)["result"] is not null,"R1 public view hides provisional result without hiding persistent recovery data");
             Check(hosts.ManagedCount==0&&JsonSerializer.SerializeToElement(resources.Status).GetProperty("reservedProcesses").GetInt32()==0,"all policy hosts and reservations released");

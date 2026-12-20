@@ -24,6 +24,7 @@ export class Match extends EventEmitter {
     this.runners = [];
     this.contexts = [];
     this.callIds = sources.map(() => 0);
+    this.callTotals = sources.map(() => ({ invoked: 0, measured: 0, unknown: 0, measuredNs: 0 }));
     this.turns = new Map();
     this.actionReady = new Map();
     this.phase = 'created';
@@ -42,6 +43,27 @@ export class Match extends EventEmitter {
   }
   get logs() {
     return this.output.logs;
+  }
+  countOfficialCall(id, timing) {
+    const totals = this.callTotals[id];
+    if (!timing) totals.unknown++;
+    else if (timing.invoked) {
+      totals.invoked++;
+      if (timing.elapsedNs !== null) {
+        totals.measured++;
+        totals.measuredNs += timing.elapsedNs;
+      }
+    }
+  }
+
+  get officialTiming() {
+    return this.callTotals.flatMap((counts, playerId) => {
+      if (!this.contexts[playerId]) return [];
+      if (playerId === 1 && this.options.mode === 'public-duel') return [];
+      const totalNs =
+        counts.unknown === 0 && counts.invoked === counts.measured ? counts.measuredNs : null;
+      return [{ playerId, runId: this.contexts[playerId].runId, ...counts, totalNs }];
+    });
   }
   get latest() {
     return this.output.latest;
@@ -352,6 +374,8 @@ export class Match extends EventEmitter {
       result = await response;
       assertMoveResult(result, dispatchInfo, callId);
     } catch (error) {
+      const officialCall = error?.officialCall ?? error?.playerRecovery?.officialCall ?? null;
+      this.countOfficialCall(id, officialCall);
       if (
         !this.stopping &&
         error instanceof RunnerFault &&
@@ -360,7 +384,15 @@ export class Match extends EventEmitter {
       ) {
         player.thinking = false;
         player.lastStatus = error.playerRecovery.state;
-        this.record('algorithm-unavailable', { player: id, turn, callId, ...error.playerRecovery });
+        this.record('algorithm-unavailable', {
+          player: id,
+          turn,
+          callId,
+          runId: context.runId,
+          instanceId: dispatchInfo.instanceId,
+          ...error.playerRecovery,
+          officialCall,
+        });
         this.publish();
         return;
       }
@@ -369,6 +401,9 @@ export class Match extends EventEmitter {
         turn,
         callId,
         code: error instanceof RunnerFault ? error.code : 'protocol-error',
+        runId: context.runId,
+        instanceId: dispatchInfo.instanceId,
+        officialCall,
         ...(['exception', 'operation-limit', 'cancelled'].includes(error?.userStatus)
           ? { status: error.userStatus }
           : {}),
@@ -388,6 +423,7 @@ export class Match extends EventEmitter {
         );
       return;
     }
+    this.countOfficialCall(id, result.timings.officialCall);
     if (this.stopping || !this.state.isRunning()) {
       this.record('late-result', { player: id, turn, result });
       return;
@@ -465,6 +501,12 @@ export class Match extends EventEmitter {
   async shutdown() {
     let failure;
     try {
+      if (this.stopReason === 'coins-collected' && !this.output.failure) {
+        // Scoring and scheduling have already stopped. Let dispatched calls
+        // settle under their existing watchdogs so a normal game ending does
+        // not destroy otherwise available official timing observations.
+        await Promise.allSettled([...this.turns.values()]);
+      }
       // Start closing now, including an initializing/computing runner. Later creation is
       // prohibited by stopping; preparation will also settle its own failure/cleanup.
       const closing = this.closeRunners();
