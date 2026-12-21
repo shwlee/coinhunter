@@ -277,13 +277,19 @@ public sealed class ExecutionManager : IHostedService, IDisposable
             ContractValidation.Execution(request, candidate || beta);
             // Built-in JS dummies remain engine fixtures even when user JS support is disabled.
             if (!candidate)
-                foreach (var player in request.Participants!.Take(request.Options.Mode == "practice" ? 1 : 2))
+                foreach (var player in request.Tournament is not null
+                    ? request.Participants!.Where(p => p.Tournament!.SubmissionId.HasValue)
+                    : request.Participants!.Take(request.Options.Mode == "practice" ? 1 : 2))
                     if (player.Language == "javascript") languages.Require(player.Language, request.Scope.Kind == "user");
             if (candidate && (csharp?.GameCandidateEnabled != true || !request.Participants!.Any(p => p.Language == "csharp"))) throw new ServiceFault(503, "C# 게임 후보 실행은 비활성입니다.");
             if (beta && (csharp?.PublicBetaEnabled != true || request.Scope.Kind != "user")) throw new ServiceFault(503, "C# 베타 지원이 활성화되지 않았습니다.");
-            if (beta && request.Participants!.Count(p => p.Language == "csharp") > 2) throw new ServiceFault(400, "C# 베타는 게임당 최대 두 실행기를 지원합니다.");
-            var reset=(beta?csharp?.PublicResetPolicy:candidate?csharp?.ResetPolicy:null)?.ForGame(request.Participants!.Count(p=>p.Language=="csharp"),request.Participants!.Count(p=>p.Language=="javascript"));
-            var limits = reset?.Game??(beta ? resourceSettings.CSharpBetaGame : resourceSettings.Game);
+            if (beta && request.Tournament is null && request.Participants!.Count(p => p.Language == "csharp") > 2)
+                throw new ServiceFault(400, "C# 베타는 일반 게임당 최대 두 실행기를 지원합니다.");
+            var resetPolicy = beta ? csharp?.PublicResetPolicy : candidate ? csharp?.ResetPolicy : null;
+            if (request.Tournament is not null && resetPolicy is not null)
+                resetPolicy = resetPolicy with { Game = resourceSettings.TournamentGame };
+            var reset = resetPolicy?.ForGame(request.Participants!.Count(p => p.Language == "csharp"), request.Participants!.Count(p => p.Language == "javascript"));
+            var limits = reset?.Game ?? (request.Tournament is not null ? resourceSettings.TournamentGame : beta ? resourceSettings.CSharpBetaGame : resourceSettings.Game);
             candidate |= beta;
             var map = JsonSerializer.SerializeToNode(request.Map, Protocol.JsonOptions)!.AsObject(); map["schemaVersion"] = 1; map["name"] = "Execution snapshot"; map["description"] = "";
             MapRules.Validate(map, content, true);
@@ -585,6 +591,10 @@ public sealed class ExecutionManager : IHostedService, IDisposable
                 if (ingestion is not null)
                     await AtomicFile.Json(Path.Combine(DirectoryFor(request.MatchId), GameRecordIngestion.Marker), new JsonObject { ["version"] = 1 });
                 await AtomicFile.Json(Path.Combine(DirectoryFor(request.MatchId), "request.json"), JsonSerializer.SerializeToNode(request, Protocol.JsonOptions)!);
+                // A tournament fence for a lost manager entry must preserve a
+                // completed private result that survived the original host.
+                if (request.Tournament is not null)
+                    await TryRecoverPrivate(record, MissingRecording(request.MatchId), token);
                 records[request.MatchId] = record;
                 ingestion?.Track(request, record.CreatedAt);
                 ingestion?.Terminal(request.MatchId, record.Result);

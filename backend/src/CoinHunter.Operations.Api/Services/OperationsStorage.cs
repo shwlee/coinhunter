@@ -30,4 +30,8 @@ public static class OperationsStorage
     public static FileSourceStore Sources(IConfiguration configuration, StorageSettings settings) =>
         new(Path.Combine(settings.DataRoot, "accounts", UsesPostgreSql(configuration) ? "postgresql-sources" : "sources"),
             preserveLanguageExtension: true);
+
+    public static ITournamentStore Tournaments(StorageSettings settings, IAccountStore store) =>
+        store is PostgreSqlAccountStore database ? new PostgreSqlTournamentStore(database) :
+            new FileTournamentStore(Path.Combine(settings.DataRoot, "tournaments"));
 }

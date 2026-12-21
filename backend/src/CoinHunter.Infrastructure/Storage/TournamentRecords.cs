@@ -1,0 +1,165 @@
+using System.Text.Json;
+using CoinHunter.Contracts;
+
+namespace CoinHunter.Infrastructure.Storage;
+
+public sealed record TournamentEntry(Guid Id, Guid UserId, string Nickname);
+public sealed record TournamentSubmission(Guid Id, Guid EntryId, string AlgorithmId, int Revision, string Name,
+    string Language, SourceReference Source, DateTimeOffset SubmittedAt, long SubmissionOrder);
+public sealed record TournamentBot(Guid Id, string Name, string Language, SourceReference Source);
+public sealed record TournamentRound(Guid Id, string Kind, int Order);
+public sealed record TournamentGroup(Guid Id, Guid RoundId, int Order, int AdvanceCount);
+public sealed record TournamentSlot(Guid Id, Guid GroupId, int StartSlot, string CharacterId,
+    Guid? EntryId = null, Guid? BotId = null, Guid? FromGroupId = null, int? FromRank = null);
+public sealed record TournamentMap(Guid Id, Guid RoundId, string Kind, int Leg, MapSnapshot Map,
+    bool BlackMatter, bool DestroyWalls, uint Seed);
+public sealed record TournamentFixture(Guid Id, Guid GroupId, Guid MapId, string Kind, int Leg, Guid[] SlotIds);
+public sealed record TournamentPlan(Guid Id, Guid AdministratorId, string Name, DateTimeOffset SubmissionDeadline,
+    DateTimeOffset StartsAt, TournamentEntry[] Entries, TournamentSubmission[] Submissions, TournamentBot[] Bots,
+    TournamentRound[] Rounds, TournamentGroup[] Groups, TournamentSlot[] Slots, TournamentMap[] Maps, TournamentFixture[] Fixtures);
+
+// The immutable result contains participant identities, points and exact
+// integer timing observations; the full event stream stays in the game DB.
+public sealed record TournamentPlayerResult(int PlayerId, Guid SlotId, Guid? EntryId, Guid? BotId, int Score,
+    ParticipantOfficialTiming? Timing);
+public sealed record TournamentOfficialResult(Guid ExecutionId, int ResultVersion, Guid? NotificationId,
+    bool TimingVerified, TournamentPlayerResult[] Players, DateTimeOffset AdoptedAt);
+public sealed record TournamentRank(Guid EntryId, int Rank, long Score);
+public sealed record TournamentResultReference(Guid ExecutionId, int Version);
+public sealed record TournamentDecision(Guid GroupId, string Basis, TournamentRank[] Rankings,
+    TournamentResultReference[] Results, DateTimeOffset DecidedAt);
+public sealed record TournamentNotice(Guid Id, Guid ExecutionId, int ResultVersion, string Disposition);
+public sealed record TournamentAttempt(Guid ExecutionId, Guid RequestId, Guid FixtureId, int Number, string Purpose,
+    ParticipantRequest[] Participants, string State, DateTimeOffset ReservedAt,
+    string? Reason = null, DateTimeOffset? RetryAfter = null, TournamentOfficialResult? Result = null,
+    bool CleanupConfirmed = false, TournamentOfficialResult[]? EarlierResults = null, int RecoveryRetries = 0);
+public sealed record TournamentExecutionIndex(Guid TournamentId, Guid FixtureId, Guid ExecutionId, string State,
+    DateTimeOffset? RetryAfter);
+public sealed class TournamentState(TournamentPlan plan)
+{
+    public TournamentPlan Plan { get; set; } = plan;
+    public long Revision { get; set; } = 1;
+    public List<TournamentAttempt> Attempts { get; init; } = [];
+    public List<TournamentDecision> Decisions { get; init; } = [];
+    public List<TournamentNotice> Notices { get; init; } = [];
+    public Dictionary<Guid, Guid> AssignedEntries { get; init; } = [];
+
+    public ExecutionRequest Execution(TournamentAttempt attempt)
+    {
+        var fixture = Plan.Fixtures.Single(f => f.Id == attempt.FixtureId);
+        var map = Plan.Maps.Single(m => m.Id == fixture.MapId);
+        return new()
+        {
+            ContractVersion = Protocol.Version, RequestId = attempt.RequestId, MatchId = attempt.ExecutionId,
+            Scope = new() { Kind = "user", SubjectId = Plan.AdministratorId },
+            Map = map.Map, Participants = attempt.Participants,
+            Options = new() { Mode = "tournament", BlackMatter = map.BlackMatter, DestroyWalls = map.DestroyWalls },
+            Tournament = new(Plan.Id, fixture.Id, attempt.Number, attempt.Purpose, map.Seed)
+        };
+    }
+
+    public Guid? EntryFor(TournamentSlot slot) => slot.EntryId ?? (AssignedEntries.TryGetValue(slot.Id, out var entry) ? entry : null);
+}
+
+public interface ITournamentStore
+{
+    Task CreateAsync(TournamentPlan plan, CancellationToken token = default);
+    Task<TournamentState?> GetAsync(Guid tournamentId, CancellationToken token = default);
+    Task<TournamentExecutionIndex?> FindExecutionAsync(Guid executionId, CancellationToken token = default);
+    Task<bool> HasExecutionsAsync(CancellationToken token = default);
+    Task<TournamentExecutionIndex[]> PendingAsync(int limit = 32, CancellationToken token = default);
+    // Mutations are synchronous and confined to a single tournament transaction.
+    // All execution I/O and source copying occur outside that transaction.
+    Task<T> ChangeAsync<T>(Guid tournamentId, Func<TournamentState, T> change, CancellationToken token = default);
+}
+
+internal static class TournamentRecords
+{
+    internal static bool Pending(TournamentAttempt attempt) => attempt.State is "reserved" or "prepared" or "running" or "awaiting-records" or "cancelling";
+    internal static TournamentExecutionIndex Index(Guid tournament, TournamentAttempt attempt) =>
+        new(tournament, attempt.FixtureId, attempt.ExecutionId, attempt.State, attempt.RetryAfter);
+    internal static string Json<T>(T value) => JsonSerializer.Serialize(value, Protocol.JsonOptions);
+    internal static T Read<T>(string json) => JsonSerializer.Deserialize<T>(json, Protocol.JsonOptions)
+        ?? throw new InvalidDataException("Invalid stored tournament record.");
+    internal static void Require([System.Diagnostics.CodeAnalysis.DoesNotReturnIf(false)] bool condition, string message)
+    {
+        if (!condition) throw new ServiceFault(409, message, "tournament_conflict");
+    }
+    internal static void Unique(IEnumerable<Guid> values)
+    {
+        var set = new HashSet<Guid>();
+        foreach (var value in values) Require(value != Guid.Empty && set.Add(value), "대회 데이터 식별자가 중복되거나 없습니다.");
+    }
+    internal static void Source(SourceReference source)
+    {
+        Require(source.SourceKey != Guid.Empty && source.ByteLength >= 0 && source.Sha256.Length == 64 &&
+            source.Sha256.All(char.IsAsciiHexDigit), "고정 출전 코드 참조가 올바르지 않습니다.");
+    }
+
+    internal static void Validate(TournamentPlan plan)
+    {
+        Require(plan.Id != Guid.Empty && plan.AdministratorId != Guid.Empty && !string.IsNullOrWhiteSpace(plan.Name) &&
+            plan.Name.Length <= 128 && plan.SubmissionDeadline <= plan.StartsAt, "대회 기본 설정을 확인하세요.");
+        foreach (var ids in new[] { plan.Entries.Select(e => e.Id), plan.Submissions.Select(s => s.Id), plan.Bots.Select(b => b.Id),
+            plan.Rounds.Select(r => r.Id), plan.Groups.Select(g => g.Id), plan.Slots.Select(s => s.Id),
+            plan.Maps.Select(m => m.Id), plan.Fixtures.Select(f => f.Id) }) Unique(ids);
+        Unique(plan.Entries.Select(e => e.UserId));
+        Unique(plan.Submissions.Select(s => s.EntryId));
+        Require(plan.Submissions.Select(s => s.SubmissionOrder).Distinct().Count() == plan.Submissions.Length &&
+            plan.Submissions.All(s => s.SubmissionOrder > 0 && s.Revision > 0 && s.SubmittedAt <= plan.SubmissionDeadline &&
+                s.Language is "javascript" or "csharp" && plan.Entries.Any(e => e.Id == s.EntryId)), "확정 출전본을 확인하세요.");
+        foreach (var submission in plan.Submissions) Source(submission.Source);
+        foreach (var bot in plan.Bots) { Require(bot.Language is "javascript" or "csharp", "봇 언어를 확인하세요."); Source(bot.Source); }
+        Require(plan.Rounds.Select(r => r.Order).Distinct().Count() == plan.Rounds.Length &&
+            plan.Rounds.All(r => r.Order >= 0 && r.Kind is "qualifier" or "round16" or "quarterfinal" or "semifinal" or "final"),
+            "라운드 구성을 확인하세요.");
+        foreach (var group in plan.Groups)
+        {
+            Require(plan.Rounds.Any(r => r.Id == group.RoundId) && group.AdvanceCount is >= 0 and <= 4, "조 구성을 확인하세요.");
+            Require(plan.Groups.Count(g => g.RoundId == group.RoundId && g.Order == group.Order) == 1, "조 순서가 중복되었습니다.");
+        }
+        foreach (var slot in plan.Slots)
+        {
+            Require(plan.Groups.Any(g => g.Id == slot.GroupId) && slot.StartSlot is >= 0 and <= 3 &&
+                !string.IsNullOrWhiteSpace(slot.CharacterId),
+                "출전 자리를 확인하세요.");
+            int bindings = (slot.EntryId.HasValue ? 1 : 0) + (slot.BotId.HasValue ? 1 : 0) + (slot.FromGroupId.HasValue ? 1 : 0);
+            Require(bindings == 1 && slot.FromGroupId.HasValue == slot.FromRank.HasValue &&
+                (slot.EntryId is null || plan.Entries.Any(e => e.Id == slot.EntryId)) &&
+                (slot.BotId is null || plan.Bots.Any(b => b.Id == slot.BotId)), "출전 자리의 참가자 또는 진출 연결을 확인하세요.");
+            if (slot.FromGroupId is { } from)
+            {
+                var upstream = plan.Groups.SingleOrDefault(g => g.Id == from);
+                var downstream = plan.Groups.Single(g => g.Id == slot.GroupId);
+                Require(upstream is not null && slot.FromRank >= 1 && slot.FromRank <= upstream.AdvanceCount &&
+                    plan.Rounds.Single(r => r.Id == upstream.RoundId).Order < plan.Rounds.Single(r => r.Id == downstream.RoundId).Order &&
+                    plan.Slots.Count(s => s.FromGroupId == from && s.FromRank == slot.FromRank) == 1, "진출 자리 연결이 올바르지 않습니다.");
+            }
+        }
+        Require(plan.Maps.Where(m => m.Kind != "tiebreak").Select(m => (m.RoundId, m.Kind, m.Leg)).Distinct().Count() ==
+            plan.Maps.Count(m => m.Kind != "tiebreak") &&
+            plan.Maps.Select(m => (m.Map.Id, m.Map.Revision)).Distinct().Count() == plan.Maps.Length,
+            "대회 차전 맵이 중복되었습니다.");
+        foreach (var map in plan.Maps)
+            Require(plan.Rounds.Any(r => r.Id == map.RoundId) && map.Leg > 0 &&
+                map.Kind is "regular" or "qualifier" or "tiebreak" && map.Map.Revision > 0 &&
+                map.Map.Columns is >= 4 and <= 40 && map.Map.Rows is >= 4 and <= 30 &&
+                map.Map.Tiles.Length == map.Map.Columns * map.Map.Rows, "대회 맵 배정을 확인하세요.");
+        foreach (var fixture in plan.Fixtures)
+        {
+            var group = plan.Groups.SingleOrDefault(g => g.Id == fixture.GroupId);
+            var map = plan.Maps.SingleOrDefault(m => m.Id == fixture.MapId);
+            Require(group is not null && map is not null && map.RoundId == group.RoundId &&
+                map.Kind == fixture.Kind && map.Leg == fixture.Leg &&
+                fixture.SlotIds.Length is 2 or 4 && fixture.SlotIds.Distinct().Count() == fixture.SlotIds.Length &&
+                fixture.SlotIds.All(id => plan.Slots.Any(s => s.Id == id && s.GroupId == group.Id)),
+                "공식 차전과 맵·출전 자리 연결을 확인하세요.");
+            Require(fixture.SlotIds.Select(id => plan.Slots.Single(s => s.Id == id).StartSlot).Distinct().Count() == fixture.SlotIds.Length,
+                "한 차전의 시작 위치가 중복되었습니다.");
+            Require(plan.Fixtures.Count(f => f.GroupId == fixture.GroupId && f.Kind == fixture.Kind && f.Leg == fixture.Leg) == 1,
+                "조별 차전이 중복되었습니다.");
+            if (fixture.Kind == "tiebreak")
+                Require(plan.Fixtures.Count(f => f.MapId == fixture.MapId) == 1, "결정전 전용 맵은 한 차전에만 배정할 수 있습니다.");
+        }
+    }
+}

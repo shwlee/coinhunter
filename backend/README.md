@@ -139,9 +139,11 @@ Execution.Host의 서비스 인증이 필요한 내부 조회 API는 다음과 �
 | `/internal/v1/game-records/{id}/calls?playerId=0&afterCall=0` | 개별 MoveNext 호출 기록. callId로 단일 호출 조회 가능 |
 | `/internal/v1/game-records/{id}/turns?playerId=0&afterTurn=0` | 턴별 행동·점수 기록 |
 | `/internal/v1/game-records/{id}/results?version=1` | 지정 버전의 결과와 검증·적재 상태. version 생략 시 최신 결과 |
-| `/internal/v1/game-records/notifications` | 수신 확인이 없는 결과 통지 |
+| `/internal/v1/game-records/notifications?tournamentOnly=true` | 수신 확인이 없는 결과 통지. tournamentOnly 생략 시 전체 경기 |
 
-운영 서비스는 결과를 반영한 뒤 `POST /internal/v1/game-records/notifications/ack`에 조회한 통지 객체를 보내 수신을 확인한다. 동일한 확인을 재전송해도 결과 및 통지 ID는 보존된다. 대회 판정과 운영 DB에 반영하는 소비자는 2-C에서 연결한다.
+운영 서비스의 `TournamentCoordinator`는 대회 경기 통지를 조회하고, 정확한 결과 버전·실행 요청을 대조하여 운영 DB에 채택한 후 `POST /internal/v1/game-records/notifications/ack`에 조회한 통지 객체를 보내 수신을 확인한다. 동일한 확인을 재전송해도 결과 및 통지 ID는 보존된다. 시간이 누락되더라도 영속 종료 이벤트와 턴 기록으로 점수가 검증된 경기에는 `ScoreVerified`를 기록한다.
+
+대회 운영 스키마 v7은 `tournaments`, `tournament_execution_refs`, `tournament_notice_receipts`를 추가한다. `npm --prefix backend run maintenance -- migrate-postgres`로 적용하며 독립 게임 DB는 v3을 유지한다. 고정 출전 파일은 운영 데이터 경로 아래 `tournament-sources`에서 관리하므로 운영 DB와 원문 보관 경로를 함께 백업한다. 대회별 메모리·CPU·프로세스 그룹은 `Backend:Tournaments:GameMemoryMiB`(4096), `GameCpuRate`(10000), `GameProcesses`(Windows 5/Linux 640) 설정을 적용한다. `Backend:Tournaments:AutomaticRecoveryRetries`의 기본값은 1이다.
 
 2-A의 SQL 조회 예시는 다음과 같다.
 

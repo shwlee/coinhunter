@@ -47,6 +47,9 @@ internal sealed class GameJournalProjection(ExecutionRequest request, bool priva
                     payload.Text("requestId") != request.RequestId.ToString()) throw Invalid();
                 if (privateStream && (!Same(payload["participants"], request.Participants) ||
                     !Same(payload["map"], request.Map))) throw Invalid();
+                if (privateStream && request.Tournament is { } tournament &&
+                    (!Same(payload["tournament"], tournament) || payload.Text("randomSeed") != tournament.Seed.ToString(System.Globalization.CultureInfo.InvariantCulture)))
+                    throw Invalid();
                 if (payload["environment"] is not null || payload["randomSeed"] is not null)
                     SetProgress(progress with { Environment = payload["environment"]?.Deserialize<GameExecutionEnvironment>(Protocol.JsonOptions),
                         RandomSeed = payload["randomSeed"]?.GetValue<string>() });

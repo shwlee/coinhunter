@@ -185,7 +185,7 @@ public sealed class FileGameRecordStore : IGameRecordStore
             var scores = document.Turns.Where(t => t.ScoreAfter.HasValue).GroupBy(t => t.PlayerId)
                 .ToDictionary(g => g.Key, g => g.MaxBy(t => t.Turn)!.ScoreAfter!.Value);
             GameRecordValidation.VerifyResult(document.Registration.Request, result,
-                document.Entries.LastOrDefault()?.Sequence ?? 0, totals, scores, verify);
+                document.Entries.LastOrDefault()?.Sequence ?? 0, totals, scores, verify, ingestion?.ScoreVerified == true);
             ingestion = GameRecordValidation.ResultIngestion(verify, ingestion);
             if (ingestion is not null) GameRecordValidation.Ingestion(ingestion);
             var existing = document.Results.SingleOrDefault(r => r.Result.ResultVersion == result.ResultVersion);
@@ -219,7 +219,7 @@ public sealed class FileGameRecordStore : IGameRecordStore
             return true;
         }, token);
 
-    public Task<GameResultNotification[]> PendingNotificationsAsync(int limit = 100, CancellationToken token = default)
+    public Task<GameResultNotification[]> PendingNotificationsAsync(int limit = 100, CancellationToken token = default, bool tournamentOnly = false)
     {
         GameRecordValidation.ListPage(null, 0, limit);
         return Locked(async () =>
@@ -230,7 +230,7 @@ public sealed class FileGameRecordStore : IGameRecordStore
                 token.ThrowIfCancellationRequested();
                 if (!Guid.TryParseExact(Path.GetFileNameWithoutExtension(path), "N", out var id)) continue;
                 var document = await Load(id);
-                if (document?.Ingestion?.Status != "complete") continue;
+                if (document?.Ingestion?.Status != "complete" || tournamentOnly && document.Registration.Request.Tournament is null) continue;
                 foreach (var result in document.Results)
                     if (result.Verification == "verified" && result.NotificationId is { } notice && !document.DeliveredNotifications.Contains(notice))
                         notifications.Add(new(notice, id, result.Result.ResultVersion, result.FinalizedAt));

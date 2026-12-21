@@ -47,7 +47,9 @@ export class GameState {
     this.players = names.map((name, id) => ({
       id,
       name:
-        id === 0
+        options.mode === 'tournament'
+          ? options.playerRoles?.[id] === 'bot' ? `봇 ${id + 1}` : name
+          : id === 0
           ? duel
             ? `현재 · ${name}`
             : name
@@ -57,7 +59,9 @@ export class GameState {
               ? name
               : `봇 ${id - Number(duel)}`,
       role:
-        id === 0
+        options.mode === 'tournament'
+          ? options.playerRoles[id]
+          : id === 0
           ? 'current'
           : duel && id === 1
             ? options.mode === 'public-duel'

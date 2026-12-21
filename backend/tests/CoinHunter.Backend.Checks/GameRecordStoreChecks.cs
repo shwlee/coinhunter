@@ -245,7 +245,7 @@ internal static class GameRecordStoreChecks
             CheckAvailable();
             return inner.SetIngestionAsync(id, ingestion, token);
         }
-        public Task<GameResultNotification[]> PendingNotificationsAsync(int limit = 100, CancellationToken token = default) => inner.PendingNotificationsAsync(limit, token);
+        public Task<GameResultNotification[]> PendingNotificationsAsync(int limit = 100, CancellationToken token = default, bool tournamentOnly = false) => inner.PendingNotificationsAsync(limit, token, tournamentOnly);
         public Task AcknowledgeNotificationAsync(GameResultNotification notification, CancellationToken token = default) => inner.AcknowledgeNotificationAsync(notification, token);
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }

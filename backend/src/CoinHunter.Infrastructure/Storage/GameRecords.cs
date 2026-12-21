@@ -24,7 +24,7 @@ public sealed record GameRecordBatch(GameJournalEntry[] Entries, GameParticipant
     GameMoveCall[] Calls, GameProgress? Progress = null);
 public sealed record GameIngestionSeal(long Sequence, string ReceiptDigest, long JournalBytes, DateTimeOffset JournalWriteTime);
 public sealed record GameIngestionState(string Status, string? ErrorCode, string? Message, DateTimeOffset UpdatedAt,
-    GameIngestionSeal? Seal = null);
+    GameIngestionSeal? Seal = null, bool ScoreVerified = false);
 public sealed record GameStoredResult(FinalExecutionResult Result, string Verification, DateTimeOffset FinalizedAt,
     Guid? NotificationId, GameIngestionState? Ingestion = null);
 public sealed record GameParticipantResult(int PlayerId, int Score, ParticipantOfficialTiming? Timing);
@@ -48,7 +48,7 @@ public interface IGameRecordStore : IAsyncDisposable
     Task<GameStoredResult?> ResultAsync(Guid executionId, int version, CancellationToken token = default);
     Task<GameStoredResult> StoreResultAsync(FinalExecutionResult result, bool verify, CancellationToken token = default, GameIngestionState? ingestion = null);
     Task SetIngestionAsync(Guid executionId, GameIngestionState ingestion, CancellationToken token = default);
-    Task<GameResultNotification[]> PendingNotificationsAsync(int limit = 100, CancellationToken token = default);
+    Task<GameResultNotification[]> PendingNotificationsAsync(int limit = 100, CancellationToken token = default, bool tournamentOnly = false);
     Task AcknowledgeNotificationAsync(GameResultNotification notification, CancellationToken token = default);
 }
 
@@ -89,7 +89,7 @@ internal static class GameRecordValidation
     }
 
     public static GameIngestionState? ResultIngestion(bool verify, GameIngestionState? ingestion) =>
-        ingestion ?? (verify ? new("complete", null, null, DateTimeOffset.UtcNow) : null);
+        verify ? (ingestion ?? new("complete", null, null, DateTimeOffset.UtcNow)) with { ScoreVerified = true } : ingestion;
 
     public static void Ingestion(GameIngestionState state)
     {
@@ -224,19 +224,22 @@ internal static class GameRecordValidation
 
     public static void VerifyResult(ExecutionRequest request, FinalExecutionResult result, long checkpoint,
         IReadOnlyDictionary<int, (long Invoked, long Measured, long Unknown, long Ns)> totals,
-        IReadOnlyDictionary<int, int> scores, bool verify)
+        IReadOnlyDictionary<int, int> scores, bool verify, bool verifyScore = false)
     {
         if (result.ResultVersion < 1) throw Invalid("Invalid result version.");
         ContractValidation.FinalResult(result with { ResultVersion = 1 }, request, privateTiming: verify ||
             (result.OfficialTiming?.Any(t => t.PlayerId == 1) == true && request.Options.Mode == "public-duel"));
         if (result.Recording.DurableThroughSeq > checkpoint ||
-            verify && result.Recording.DurableThroughSeq != checkpoint)
+            (verify || verifyScore) && result.Recording.DurableThroughSeq != checkpoint)
             throw Invalid("Result journal has not been fully ingested.");
+        if (verifyScore || verify)
+        {
+            if (result.Outcome != "finished" || result.Scores.Any(score => score.Score != scores.GetValueOrDefault(score.PlayerId)))
+                throw Invalid("Engine score and completed turns do not agree.");
+        }
         if (!verify) return;
         if (result.Recording.Status != "complete" || result.Outcome != "finished")
             throw Invalid("Only a completed recording of a finished execution can be verified.");
-        if (result.Scores.Any(score => score.Score != scores.GetValueOrDefault(score.PlayerId)))
-            throw Invalid("Engine score and completed turns do not agree.");
         if (result.OfficialTiming is null) throw Invalid("Official timing is unavailable for verification.");
         foreach (var timing in result.OfficialTiming)
         {

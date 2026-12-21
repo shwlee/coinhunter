@@ -293,6 +293,9 @@ public sealed class PostgreSqlGameRecordStore : IGameRecordStore
                 await using (var reader = await command.ExecuteReaderAsync(token))
                     while (await reader.ReadAsync(token))
                         totals.Add(reader.GetInt32(0), (reader.GetInt64(1), reader.GetInt64(2), reader.GetInt64(3), reader.GetInt64(4)));
+            }
+            if (verify || ingestion?.ScoreVerified == true)
+            {
                 await using var finalScores = Command(connection, transaction, $"""
                     SELECT DISTINCT ON (player_id) player_id,score_after FROM {Schema}.game_turns
                     WHERE execution_id=$1 AND score_after IS NOT NULL ORDER BY player_id,turn DESC
@@ -301,7 +304,7 @@ public sealed class PostgreSqlGameRecordStore : IGameRecordStore
                 while (await scoreRows.ReadAsync(token)) scores.Add(scoreRows.GetInt32(0), scoreRows.GetInt32(1));
             }
             GameRecordValidation.VerifyResult(registration.Registration.Request, result,
-                await Checkpoint(connection, transaction, id, token), totals, scores, verify);
+                await Checkpoint(connection, transaction, id, token), totals, scores, verify, ingestion?.ScoreVerified == true);
             ingestion = GameRecordValidation.ResultIngestion(verify, ingestion);
             if (ingestion is not null) GameRecordValidation.Ingestion(ingestion);
             var existing = await Result(connection, transaction, id, result.ResultVersion, token);
@@ -359,7 +362,7 @@ public sealed class PostgreSqlGameRecordStore : IGameRecordStore
 
     public ValueTask DisposeAsync() => database.DisposeAsync();
 
-    public Task<GameResultNotification[]> PendingNotificationsAsync(int limit = 100, CancellationToken token = default)
+    public Task<GameResultNotification[]> PendingNotificationsAsync(int limit = 100, CancellationToken token = default, bool tournamentOnly = false)
     {
         GameRecordValidation.ListPage(null, 0, limit);
         return Transaction(false, (connection, transaction) => Read<GameResultNotification>(connection, transaction, token, $"""
@@ -368,8 +371,9 @@ public sealed class PostgreSqlGameRecordStore : IGameRecordStore
             FROM {Schema}.result_outbox o JOIN {Schema}.executions e USING(execution_id)
                 JOIN {Schema}.execution_results r USING(execution_id,result_version)
             WHERE o.delivered_at IS NULL AND e.ingestion->>'status'='complete' AND r.verification='verified'
+                AND (NOT $2 OR jsonb_typeof(e.request->'tournament')='object')
             ORDER BY o.created_at,o.notification_id LIMIT $1
-            """, limit), token);
+            """, limit, tournamentOnly), token);
     }
 
     public Task AcknowledgeNotificationAsync(GameResultNotification notification, CancellationToken token = default) =>

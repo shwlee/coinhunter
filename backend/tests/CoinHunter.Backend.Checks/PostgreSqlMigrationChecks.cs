@@ -89,13 +89,27 @@ internal static class PostgreSqlMigrationChecks
         Require(await Scalar<bool>(database, "SELECT to_regclass('coinhunter_operations.history_owner_played_at') IS NOT NULL"),
             "Upgrade did not add the history index.");
 
-        if (target == 6)
+        if (target >= 7)
+        {
+            await Execute(database, "ALTER INDEX coinhunter_operations.tournament_pending_executions RENAME TO tournament_pending_test");
+            await ExpectFault(() => PostgreSqlAccountStore.GetSchemaStatus(connectionString), "operations_database_schema");
+            await Execute(database, """
+                DROP TABLE coinhunter_operations.tournament_notice_receipts, coinhunter_operations.tournament_execution_refs, coinhunter_operations.tournaments;
+                DELETE FROM coinhunter_operations.schema_version WHERE version = 7;
+                """);
+            Require((await PostgreSqlAccountStore.GetSchemaStatus(connectionString)) is { CurrentVersion: 6, IsCurrent: false },
+                "A pre-tournament schema was not reported as pending.");
+            Require((await PostgreSqlAccountStore.Migrate(connectionString)).IsCurrent && await Scalar<string>(database, records) == before,
+                "Upgrading v6 to the tournament schema changed existing operation records.");
+        }
+        if (target >= 6)
         {
             await Execute(database, "ALTER INDEX coinhunter_operations.algorithms_active_publication_id RENAME TO algorithms_publication_test");
             await ExpectFault(() => PostgreSqlAccountStore.GetSchemaStatus(connectionString), "operations_database_schema");
             await Execute(database, """
                 DROP INDEX coinhunter_operations.algorithms_publication_test;
-                DELETE FROM coinhunter_operations.schema_version WHERE version = 6;
+                DROP TABLE IF EXISTS coinhunter_operations.tournament_notice_receipts, coinhunter_operations.tournament_execution_refs, coinhunter_operations.tournaments;
+                DELETE FROM coinhunter_operations.schema_version WHERE version >= 6;
                 """);
             Require((await PostgreSqlAccountStore.GetSchemaStatus(connectionString)) is { CurrentVersion: 5, IsCurrent: false },
                 "A schema without the publication index was not reported as pending.");
@@ -104,6 +118,7 @@ internal static class PostgreSqlMigrationChecks
             await Execute(database, """
                 DROP INDEX coinhunter_operations.algorithms_active_publication_id;
                 DROP INDEX coinhunter_operations.algorithms_active_owner_ordinal;
+                DROP TABLE IF EXISTS coinhunter_operations.tournament_notice_receipts, coinhunter_operations.tournament_execution_refs, coinhunter_operations.tournaments;
                 DELETE FROM coinhunter_operations.schema_version WHERE version >= 5;
                 """);
             Require((await PostgreSqlAccountStore.GetSchemaStatus(connectionString)) is { CurrentVersion: 4, IsCurrent: false },
@@ -114,6 +129,7 @@ internal static class PostgreSqlMigrationChecks
                 DROP TABLE coinhunter_operations.map_display_order, coinhunter_operations.maps, coinhunter_operations.map_revisions;
                 DROP INDEX coinhunter_operations.algorithms_active_publication_id;
                 DROP INDEX coinhunter_operations.algorithms_active_owner_ordinal;
+                DROP TABLE IF EXISTS coinhunter_operations.tournament_notice_receipts, coinhunter_operations.tournament_execution_refs, coinhunter_operations.tournaments;
                 DELETE FROM coinhunter_operations.schema_version WHERE version >= 4;
                 """);
             Require((await PostgreSqlAccountStore.GetSchemaStatus(connectionString)) is { CurrentVersion: 3, IsCurrent: false },

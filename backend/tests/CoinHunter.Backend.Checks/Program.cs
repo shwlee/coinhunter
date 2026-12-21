@@ -11,6 +11,8 @@ if (args.Length < 1) throw new ArgumentException("Backend root is required.");
 var root = Path.GetFullPath(args[0]);
 if (args.Length == 3 && args[1] == "game-store" && args[2] is "file" or "postgresql")
 { await GameRecordStoreChecks.Run(root, args[2]); return; }
+if (args.Length == 3 && args[1] == "tournament" && args[2] is "file" or "postgresql")
+{ await TournamentChecks.Run(root, args[2]); return; }
 if (args.Length == 2 && args[1] == "official-timing") { await OfficialTimingChecks.Run(root); return; }
 if (args.Length == 3 && args[1] == "operations-storage" && args[2] is "file" or "postgresql")
 {

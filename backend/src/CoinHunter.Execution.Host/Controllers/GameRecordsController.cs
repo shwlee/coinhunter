@@ -59,8 +59,8 @@ public sealed class GameRecordsController(IGameRecordStore store, GameRecordInge
     }
 
     [HttpGet("notifications")]
-    public async Task<IActionResult> Notifications([FromQuery] int limit = 100) =>
-        Ok((await store.PendingNotificationsAsync(limit, HttpContext.RequestAborted))
+    public async Task<IActionResult> Notifications([FromQuery] int limit = 100, [FromQuery] bool tournamentOnly = false) =>
+        Ok((await store.PendingNotificationsAsync(limit, HttpContext.RequestAborted, tournamentOnly))
             .Where(notification => ingestion.CanNotify(notification.ExecutionId)).ToArray());
 
     [HttpPost("notifications/ack")]

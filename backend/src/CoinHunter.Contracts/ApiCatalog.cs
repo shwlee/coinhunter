@@ -70,7 +70,7 @@ public static class ApiCatalog
         new("POST", "/internal/v1/results/{id}/ack", "service", 6, "ResultAcknowledgement", "ack; idempotent"),
         new("GET", "/internal/v1/matches/{id}/recording", "service", 7, "closed match", "application/x-ndjson stream"),
         new("GET", "/internal/v1/game-records", "service", 7, "state,offset,limit", "private execution summaries and ingestion status"),
-        new("GET", "/internal/v1/game-records/notifications", "service", 7, "limit", "undelivered verified result notifications"),
+        new("GET", "/internal/v1/game-records/notifications", "service", 7, "limit,tournamentOnly", "undelivered verified result notifications"),
         new("GET", "/internal/v1/game-records/{id}", "service", 7, "execution id", "private recording header and ingestion status"),
         new("GET", "/internal/v1/game-records/{id}/calls", "service", 7, "playerId,afterCall,limit or callId", "private MoveNext call observations"),
         new("GET", "/internal/v1/game-records/{id}/turns", "service", 7, "playerId,afterTurn,limit", "private turn observations"),

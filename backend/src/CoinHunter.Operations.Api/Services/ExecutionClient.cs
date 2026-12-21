@@ -21,6 +21,13 @@ public sealed class ExecutionClient(IHttpClientFactory clients, BackendSettings 
         await stream.CopyToAsync(output.Body, token);
     }
     public async Task<JsonObject> Call(HttpMethod method, string path, object? body = null, CancellationToken token = default, bool waitForSnapshot = false,bool candidateValidation=false)
+        => (await CallNode(method, path, body, token, waitForSnapshot, candidateValidation)).AsObject();
+
+    public async Task<T> Read<T>(string path, CancellationToken token = default) =>
+        (await CallNode(HttpMethod.Get, path, token: token)).Deserialize<T>(Protocol.JsonOptions)
+        ?? throw new InvalidDataException("Missing execution response.");
+
+    private async Task<JsonNode> CallNode(HttpMethod method, string path, object? body = null, CancellationToken token = default, bool waitForSnapshot = false, bool candidateValidation = false)
     {
         using var request = new HttpRequestMessage(method, new Uri(settings.ExecutionUrl, path));
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", settings.InternalServiceKey);
@@ -32,7 +39,7 @@ public sealed class ExecutionClient(IHttpClientFactory clients, BackendSettings 
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token); deadline.CancelAfter(TimeSpan.FromSeconds(40));
             using var output = new MemoryStream(); var buffer = new byte[65536];
             while (true) { var read = await stream.ReadAsync(buffer, deadline.Token); if (read == 0) break; if (output.Length + read > Protocol.MaxFrameBytes) throw new IOException("Internal response too large."); output.Write(buffer, 0, read); }
-            var value = JsonNode.Parse(output.ToArray())!.AsObject();
+            var value = JsonNode.Parse(output.ToArray()) ?? throw new InvalidDataException("Missing execution response.");
             if (!response.IsSuccessStatusCode) throw new ServiceFault((int)response.StatusCode, value.Text("error", "실행 서비스 요청을 처리하지 못했습니다."), value.Text("code", "request_failed"));
             return value;
         }

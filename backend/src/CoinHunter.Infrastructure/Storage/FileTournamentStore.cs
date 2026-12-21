@@ -1,0 +1,95 @@
+using System.Text.Json.Nodes;
+
+namespace CoinHunter.Infrastructure.Storage;
+
+public sealed class FileTournamentStore : ITournamentStore, IDisposable
+{
+    private readonly string root;
+    private readonly FileStream lease;
+    private readonly SemaphoreSlim gate = new(1);
+
+    public FileTournamentStore(string directory)
+    {
+        root = Path.GetFullPath(directory);
+        Directory.CreateDirectory(root);
+        lease = new FileStream(Path.Combine(root, ".writer.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+    }
+    private string PathFor(Guid id) => Path.Combine(root, id.ToString("N") + ".json");
+    private async Task<TournamentState?> Load(Guid id, CancellationToken token) => File.Exists(PathFor(id))
+        ? TournamentRecords.Read<TournamentState>(await File.ReadAllTextAsync(PathFor(id), token)) : null;
+    private Task Save(TournamentState state) => AtomicFile.Json(PathFor(state.Plan.Id), JsonNode.Parse(TournamentRecords.Json(state))!);
+    private async Task<T> Locked<T>(Func<Task<T>> action, CancellationToken token)
+    {
+        await gate.WaitAsync(token);
+        try { return await action(); }
+        finally { gate.Release(); }
+    }
+    private IEnumerable<Guid> Ids() => Directory.EnumerateFiles(root, "*.json")
+        .Select(path => Guid.TryParseExact(Path.GetFileNameWithoutExtension(path), "N", out var id) ? id : Guid.Empty)
+        .Where(id => id != Guid.Empty);
+
+    public Task CreateAsync(TournamentPlan plan, CancellationToken token = default) => Locked(async () =>
+    {
+        TournamentRecords.Validate(plan);
+        var existing = await Load(plan.Id, token);
+        if (existing is not null)
+        {
+            TournamentRecords.Require(TournamentRecords.Json(existing.Plan) == TournamentRecords.Json(plan), "대회 ID가 이미 사용되었습니다.");
+            return true;
+        }
+        await Save(new(plan));
+        return true;
+    }, token);
+
+    public Task<TournamentState?> GetAsync(Guid tournamentId, CancellationToken token = default) =>
+        Locked(() => Load(tournamentId, token), token);
+
+    public Task<TournamentExecutionIndex?> FindExecutionAsync(Guid executionId, CancellationToken token = default) =>
+        Locked(async () =>
+        {
+            foreach (var id in Ids())
+                if ((await Load(id, token))?.Attempts.SingleOrDefault(a => a.ExecutionId == executionId) is { } attempt)
+                    return TournamentRecords.Index(id, attempt);
+            return null;
+        }, token);
+
+    public Task<TournamentExecutionIndex[]> PendingAsync(int limit = 32, CancellationToken token = default) =>
+        Locked(async () =>
+        {
+            var pending = new List<(TournamentExecutionIndex Index, DateTimeOffset Reserved)>();
+            foreach (var id in Ids())
+                if (await Load(id, token) is { } state)
+                    pending.AddRange(state.Attempts.Where(a => TournamentRecords.Pending(a) && (a.RetryAfter is null || a.RetryAfter <= DateTimeOffset.UtcNow))
+                        .Select(a => (TournamentRecords.Index(id, a), a.ReservedAt)));
+            return pending.OrderBy(p => p.Index.RetryAfter).ThenBy(p => p.Reserved).ThenBy(p => p.Index.ExecutionId)
+                .Take(Math.Clamp(limit, 1, 200)).Select(p => p.Index).ToArray();
+        }, token);
+
+    public Task<bool> HasExecutionsAsync(CancellationToken token = default) => Locked(async () =>
+    {
+        foreach (var id in Ids())
+            if ((await Load(id, token))?.Attempts.Count > 0) return true;
+        return false;
+    }, token);
+
+    public Task<T> ChangeAsync<T>(Guid tournamentId, Func<TournamentState, T> change, CancellationToken token = default) =>
+        Locked(async () =>
+        {
+            var state = await Load(tournamentId, token) ?? throw new ServiceFault(404, "대회를 찾을 수 없습니다.");
+            var original = TournamentRecords.Json(state);
+            var ids = state.Attempts.Select(a => a.ExecutionId).ToHashSet();
+            var result = change(state);
+            if (TournamentRecords.Json(state) == original) return result;
+            var added = state.Attempts.Where(a => !ids.Contains(a.ExecutionId)).Select(a => a.ExecutionId).ToHashSet();
+            TournamentRecords.Unique(state.Attempts.Select(a => a.ExecutionId));
+            if (added.Count > 0)
+                foreach (var other in Ids().Where(id => id != tournamentId))
+                    TournamentRecords.Require((await Load(other, token))?.Attempts.All(a => !added.Contains(a.ExecutionId)) == true,
+                        "실행 ID가 다른 대회에 이미 등록되었습니다.");
+            state.Revision++;
+            await Save(state);
+            return result;
+        }, token);
+
+    public void Dispose() { lease.Dispose(); gate.Dispose(); }
+}

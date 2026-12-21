@@ -94,8 +94,8 @@ public sealed class GameRecordIngestion(StorageSettings settings, IGameRecordSto
         quarantineReports[id] = state;
     }
 
-    private static GameIngestionState State(string status, string? code = null, string? message = null, GameIngestionSeal? seal = null) =>
-        new(status, code, message is { Length: > 500 } ? message[..500] : message, DateTimeOffset.UtcNow, seal);
+    private static GameIngestionState State(string status, string? code = null, string? message = null, GameIngestionSeal? seal = null, bool scoreVerified = false) =>
+        new(status, code, message is { Length: > 500 } ? message[..500] : message, DateTimeOffset.UtcNow, seal, scoreVerified);
 
     private string StatePath(Guid id) => Path.Combine(settings.ExecutionRoot, "games", id.ToString(), StateFile);
 
@@ -341,12 +341,14 @@ public sealed class GameRecordIngestion(StorageSettings settings, IGameRecordSto
 
     private GameIngestionState FinalState(Guid id, Work work, FinalExecutionResult result)
     {
+        bool scoreVerified = result.Outcome == "finished" && result.Recording.DurableThroughSeq == work.Projection.Sequence &&
+            ScoreMatchesFinishedEvent(result, work.Recovery?.Finished);
         if (work.VerificationError is not null || result.Recording.Status != "complete" || work.Receipt is null)
-            return State("recording-unverified", "recording-unverified", work.VerificationError ?? "Incomplete private recording.");
+            return State("recording-unverified", "recording-unverified", work.VerificationError ?? "Incomplete private recording.", scoreVerified: scoreVerified);
         var file = new FileInfo(Journal(id, ".jsonl"));
         if (!file.Exists || file.Length != work.Offset)
             throw new InvalidDataException("Completed private journal changed during ingestion.");
-        return State("complete", seal: new(result.Recording.DurableThroughSeq, work.Receipt.Digest, file.Length, file.LastWriteTimeUtc));
+        return State("complete", seal: new(result.Recording.DurableThroughSeq, work.Receipt.Digest, file.Length, file.LastWriteTimeUtc), scoreVerified: scoreVerified);
     }
 
     private async Task<bool> AlreadyFinalized(Guid id, GameRecordHeader header, FinalExecutionResult terminal, CancellationToken token)
@@ -370,9 +372,17 @@ public sealed class GameRecordIngestion(StorageSettings settings, IGameRecordSto
 
     private static bool MatchesFinishedEvent(FinalExecutionResult receipt, JsonObject? finished)
     {
-        if (finished?["game"]?["players"] is not JsonArray players ||
-            finished["officialTiming"]?.Deserialize<ParticipantOfficialTiming[]>(Protocol.JsonOptions) is not { } timings ||
+        if (!ScoreMatchesFinishedEvent(receipt, finished) ||
+            finished?["officialTiming"]?.Deserialize<ParticipantOfficialTiming[]>(Protocol.JsonOptions) is not { } timings ||
             receipt.OfficialTiming is null || !timings.SequenceEqual(receipt.OfficialTiming))
+            return false;
+        return true;
+    }
+
+    private static bool ScoreMatchesFinishedEvent(FinalExecutionResult receipt, JsonObject? finished)
+    {
+        if (finished?["game"]?["players"] is not JsonArray players ||
+            finished["game"].Text("status") != "finished" || finished.Text("reason") != "coins-collected")
             return false;
         var scores = players.Select(p => new ParticipantScore(p.Int("id", -1), p.Int("score", -1)));
         return scores.SequenceEqual(receipt.Scores);

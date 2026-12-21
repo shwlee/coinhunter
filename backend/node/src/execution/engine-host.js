@@ -12,6 +12,18 @@ import { createCSharpCandidateRegistry } from '../runtime/runner-registry.js';
 
 const enginePackageVersion = createRequire(import.meta.url)('../../../package.json').version;
 
+// The frozen seed reproduces the random sequence; player timing may still
+// change the order in which independent actions consume that sequence.
+function seededRandom(seed) {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) | 0;
+    let value = Math.imul(state ^ (state >>> 15), 1 | state);
+    value ^= value + Math.imul(value ^ (value >>> 7), 61 | value);
+    return ((value ^ (value >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
 let match,
   matchId,
   collector,
@@ -197,6 +209,7 @@ async function handle(message) {
         requestId: request.requestId,
         participants: request.participants,
         map: request.map,
+        ...(request.tournament && { tournament: request.tournament, randomSeed: String(request.tournament.seed) }),
         environment: {
           engineVersion: process.env.COINHUNTER_ENGINE_VERSION || enginePackageVersion,
           nodeVersion: process.version,
@@ -233,10 +246,11 @@ async function handle(message) {
         characterId: request.participants[0].characterId,
         playerStartSlots: request.participants.map((player) => player.startSlot),
         playerCharacters: request.participants.map((player) => player.characterId),
+        ...(request.tournament && { playerRoles: request.participants.map((player) => player.tournament.botId ? 'bot' : 'entrant') }),
         record: (type, payload) => collector.record(type, payload),
         privateRecord: privateCollector && ((type, payload) => privateCollector.record(type, payload)),
       },
-      dependencies,
+      request.tournament ? { ...dependencies, random: seededRandom(request.tournament.seed) } : dependencies,
     );
     match.on('snapshot', (snapshot) => {
       void send('snapshot', snapshot).catch(() => finish('transport-failure'));

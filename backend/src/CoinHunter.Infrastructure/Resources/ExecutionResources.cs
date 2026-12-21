@@ -20,6 +20,7 @@ public sealed class ExecutionResourceSettings
     public ResourceProfile Game { get; }
     public ResourceProfile Validation { get; }
     public ResourceProfile CSharpBetaGame { get; }
+    public ResourceProfile TournamentGame { get; }
     public long TotalMemoryBytes { get; }
     public int TotalProcesses { get; }
     public string? CgroupRoot { get; }
@@ -30,12 +31,13 @@ public sealed class ExecutionResourceSettings
         Game = new("game-group-v1", Bytes("GameMemoryMiB", 1024), configuration.GetValue("Backend:Resources:GameProcesses", OperatingSystem.IsWindows() ? 5 : 256), configuration.GetValue("Backend:Resources:GameCpuRate", 2500));
         Validation = new("validation-group-v1", Bytes("ValidationMemoryMiB", 512), configuration.GetValue("Backend:Resources:ValidationProcesses", OperatingSystem.IsWindows() ? 3 : 128), configuration.GetValue("Backend:Resources:ValidationCpuRate", 1250));
         CSharpBetaGame = new("csharp-windows-beta-game-v1", checked(configuration.GetValue("Backend:Languages:CSharpGameMemoryMiB", 2304) * 1024L * 1024), 5, configuration.GetValue("Backend:Languages:CSharpGameCpuRate", 10000));
+        TournamentGame = new("tournament-game-v1", checked(configuration.GetValue("Backend:Tournaments:GameMemoryMiB", 4096) * 1024L * 1024), configuration.GetValue("Backend:Tournaments:GameProcesses", OperatingSystem.IsWindows() ? 5 : 640), configuration.GetValue("Backend:Tournaments:GameCpuRate", 10000));
         TotalMemoryBytes = Bytes("TotalMemoryMiB", 6144);
         TotalProcesses = configuration.GetValue("Backend:Resources:TotalProcesses", OperatingSystem.IsWindows() ? 32 : 1536);
         CgroupRoot = configuration["Backend:Resources:CgroupRoot"];
         var executionRoot = StorageSettings.StoragePath(configuration, "ExecutionRoot", "execution");
         ScopeKey = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(executionRoot))).ToLowerInvariant()[..16];
-        Game.Validate(); Validation.Validate();
+        Game.Validate(); Validation.Validate(); TournamentGame.Validate();
         if (new AlgorithmLanguages(configuration).CSharpEnabled)
         {
             CSharpBetaGame.Validate();

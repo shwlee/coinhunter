@@ -24,7 +24,12 @@ public sealed record ParticipantRequest
     public required SourceReference Source { get; init; }
     public required int StartSlot { get; init; }
     public required string CharacterId { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public TournamentPlayerReference? Tournament { get; init; }
 }
+
+public sealed record TournamentPlayerReference(Guid SlotId, Guid? SubmissionId, Guid? BotId);
+public sealed record TournamentExecutionReference(Guid TournamentId, Guid FixtureId, int AttemptNumber, string Purpose, uint Seed);
 
 public sealed record MapSnapshot
 {
@@ -55,6 +60,8 @@ public sealed record ExecutionRequest
     public required MapSnapshot Map { get; init; }
     public required ParticipantRequest[] Participants { get; init; }
     public required MatchOptions Options { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public TournamentExecutionReference? Tournament { get; init; }
 }
 
 public sealed record ExecutionAccepted(Guid MatchId, Guid RequestId, string State);
@@ -169,12 +176,25 @@ public static class ContractValidation
             value.Map.Tiles is null || value.Map.Tiles.Length != value.Map.Columns * value.Map.Rows ||
             value.Map.Settings.ValueKind != JsonValueKind.Object ||
             value.Participants.Length is < 1 or > 4 || value.Participants.Any(p => p is null) ||
-            value.Options.Mode is not ("practice" or "duel" or "public-duel"))
+            value.Options.Mode is not ("practice" or "duel" or "public-duel" or "tournament"))
             throw new InvalidDataException("Invalid immutable execution request.");
         if (value.Options.Mode != "practice" && (value.Scope.Kind != "user" || value.Participants.Length < 2))
             throw new InvalidDataException("Duel requires an authenticated owner and at least two participants.");
         if (value.Options.Mode == "public-duel" && string.IsNullOrWhiteSpace(value.Options.OpponentName))
             throw new InvalidDataException("A registered opponent requires a display name.");
+        if ((value.Options.Mode == "tournament") != (value.Tournament is not null))
+            throw new InvalidDataException("Tournament execution identity is required only for tournament mode.");
+        if (value.Tournament is { } tournament &&
+            (tournament.TournamentId == Guid.Empty || tournament.FixtureId == Guid.Empty ||
+             tournament.AttemptNumber < 1 || tournament.Purpose is not ("official" or "test") ||
+             value.Scope.Kind != "user" || value.Participants.Length is not (2 or 4) ||
+             value.Participants.Any(p => p.Tournament is not { } slot || slot.SlotId == Guid.Empty ||
+                 (slot.SubmissionId.HasValue == slot.BotId.HasValue) || slot.SubmissionId == Guid.Empty || slot.BotId == Guid.Empty) ||
+             value.Participants.Select(p => p.Tournament!.SlotId).Distinct().Count() != value.Participants.Length ||
+             value.Participants.All(p => p.Tournament!.BotId.HasValue)))
+            throw new InvalidDataException("Invalid tournament participant or execution identity.");
+        if (value.Tournament is null && value.Participants.Any(p => p.Tournament is not null))
+            throw new InvalidDataException("Unexpected tournament participant identity.");
         if (value.Participants.Select(p => p.PlayerId).Order().Where((id, index) => id != index).Any() ||
             value.Participants.Select(p => p.RunId).Distinct().Count() != value.Participants.Length ||
             value.Participants.Select(p => p.StartSlot).Distinct().Count() != value.Participants.Length)

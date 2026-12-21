@@ -150,7 +150,7 @@ internal static class GameRecordRecoveryChecks
                 check(manager.Get(duel.MatchId).Result?["officialTiming"]?.AsArray().Count == 1 &&
                     (await store.GetAsync(duel.MatchId))?.Result?.Result.OfficialTiming?.Length == 2,
                     "Recovery exposed an opponent's private timing.");
-                check((await store.GetAsync(scoreOnly.MatchId))?.Result is { Verification: "imported", NotificationId: null } score &&
+                check((await store.GetAsync(scoreOnly.MatchId))?.Result is { Verification: "imported", NotificationId: null, Ingestion.ScoreVerified: true } score &&
                     score.Result.Scores.Single().Score == 10, "A durable final score without receipt was discarded or certified.");
                 try { manager.Get(brokenId); throw new Exception("Corrupt execution ID was not quarantined."); }
                 catch (ServiceFault error) when (error.Status == 503) { }

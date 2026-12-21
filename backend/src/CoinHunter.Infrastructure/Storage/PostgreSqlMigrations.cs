@@ -30,6 +30,7 @@ internal static class PostgreSqlMigrations
             await ValidateBaseline(connection, transaction, cancellationToken);
             await ValidateMapSchema(connection, transaction, cancellationToken);
             await ValidateAlgorithmIndex(connection, transaction, cancellationToken);
+            await ValidateTournamentSchema(connection, transaction, cancellationToken);
         }
         return status;
     }
@@ -45,6 +46,7 @@ internal static class PostgreSqlMigrations
         {
             await ValidateMapSchema(connection, transaction);
             await ValidateAlgorithmIndex(connection, transaction);
+            await ValidateTournamentSchema(connection, transaction);
             return status;
         }
 
@@ -75,6 +77,7 @@ internal static class PostgreSqlMigrations
         if (!updated.IsCurrent) throw InvalidHistory("스키마 변경 후 적용 이력이 일치하지 않습니다.");
         await ValidateMapSchema(connection, transaction);
         await ValidateAlgorithmIndex(connection, transaction);
+        await ValidateTournamentSchema(connection, transaction);
         await transaction.CommitAsync();
         return updated;
     }
@@ -294,6 +297,28 @@ internal static class PostgreSqlMigrations
             """, connection, transaction);
         if (!Equals(await command.ExecuteScalarAsync(cancellationToken), true))
             throw InvalidHistory("DB에 활성 알고리즘 또는 대결 등록 인덱스가 없습니다.");
+    }
+
+    private static async Task ValidateTournamentSchema(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        CancellationToken cancellationToken = default)
+    {
+        await using var command = new NpgsqlCommand($"""
+            SELECT NOT EXISTS (
+                SELECT FROM (VALUES ('tournaments','id','uuid'),('tournaments','revision','bigint'),('tournaments','payload','jsonb'),
+                    ('tournament_execution_refs','execution_id','uuid'),('tournament_execution_refs','tournament_id','uuid'),
+                    ('tournament_execution_refs','fixture_id','uuid'),('tournament_execution_refs','attempt_number','integer'),
+                    ('tournament_execution_refs','state','text'),('tournament_notice_receipts','notification_id','uuid'),
+                    ('tournament_notice_receipts','execution_id','uuid'),('tournament_notice_receipts','result_version','integer'))
+                    expected(table_name,column_name,data_type)
+                WHERE NOT EXISTS (SELECT FROM information_schema.columns c WHERE c.table_schema='{Schema}' AND
+                    c.table_name=expected.table_name AND c.column_name=expected.column_name AND c.data_type=expected.data_type)
+            ) AND (SELECT count(*) FROM information_schema.table_constraints
+                WHERE table_schema='{Schema}' AND table_name IN ('tournaments','tournament_execution_refs','tournament_notice_receipts')
+                AND constraint_type='PRIMARY KEY')=3
+            AND to_regclass('{Schema}.tournament_pending_executions') IS NOT NULL
+            """, connection, transaction);
+        if (!Equals(await command.ExecuteScalarAsync(cancellationToken), true))
+            throw InvalidHistory("DB의 대회 운영 스키마가 현재 빌드와 일치하지 않습니다.");
     }
 
     private static async Task RecordBaseline(NpgsqlConnection connection, NpgsqlTransaction transaction, Migration baseline, bool legacy)
