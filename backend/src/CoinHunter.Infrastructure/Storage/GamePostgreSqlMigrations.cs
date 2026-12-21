@@ -124,7 +124,7 @@ public static class GamePostgreSqlMigrations
                 SELECT NOT EXISTS(
                     SELECT FROM (VALUES
                         ('executions','execution_id','uuid'),('executions','request','jsonb'),
-                        ('executions','environment','jsonb'),('executions','random_seed','text'),
+                        ('executions','environment','jsonb'),('executions','random_seed','text'),('executions','ingestion','jsonb'),
                         ('execution_participants','run_id','uuid'),('execution_participants','source_key','uuid'),
                         ('execution_participants','artifact_id','uuid'),
                         ('journal_checkpoints','last_seq','bigint'),('journal_entries','digest','text'),

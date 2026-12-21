@@ -17,6 +17,7 @@ public sealed class FileGameRecordStore : IGameRecordStore
         public GameMoveCall[] Calls { get; set; } = [];
         public List<GameStoredResult> Results { get; init; } = [];
         public HashSet<Guid> DeliveredNotifications { get; init; } = [];
+        public GameIngestionState? Ingestion { get; set; }
     }
 
     private readonly string root;
@@ -84,7 +85,7 @@ public sealed class FileGameRecordStore : IGameRecordStore
         var document = await Load(executionId);
         return document is null ? null : new GameRecordHeader(document.Registration, document.Progress,
             document.Participants, document.Entries.LastOrDefault()?.Sequence ?? 0,
-            document.Results.MaxBy(r => r.Result.ResultVersion));
+            GameRecordValidation.WithIngestion(document.Results.MaxBy(r => r.Result.ResultVersion), document.Ingestion), document.Ingestion);
     }, token);
 
     public Task<GameRecordSummary[]> ListAsync(string? state, int offset = 0, int limit = 100, CancellationToken token = default)
@@ -101,7 +102,8 @@ public sealed class FileGameRecordStore : IGameRecordStore
                 if (document is null || state is not null && document.Progress.State != state) continue;
                 summaries.Add(new(id, document.Registration.CreatedAt, document.Progress.State,
                     document.Registration.Request.Map.Id, document.Entries.LastOrDefault()?.Sequence ?? 0,
-                    document.Results.MaxBy(r => r.Result.ResultVersion)?.Verification));
+                    GameRecordValidation.EffectiveVerification(document.Results.MaxBy(r => r.Result.ResultVersion)?.Verification, document.Ingestion),
+                    document.Ingestion));
             }
             return summaries.OrderByDescending(r => r.CreatedAt).ThenByDescending(r => r.ExecutionId)
                 .Skip(offset).Take(limit).ToArray();
@@ -166,10 +168,14 @@ public sealed class FileGameRecordStore : IGameRecordStore
     public Task<GameStoredResult?> ResultAsync(Guid executionId, int version, CancellationToken token = default)
     {
         if (version <= 0) throw new ArgumentOutOfRangeException(nameof(version));
-        return Locked(async () => (await Load(executionId))?.Results.SingleOrDefault(r => r.Result.ResultVersion == version), token);
+        return Locked(async () =>
+        {
+            var document = await Load(executionId);
+            return GameRecordValidation.WithIngestion(document?.Results.SingleOrDefault(r => r.Result.ResultVersion == version), document?.Ingestion);
+        }, token);
     }
 
-    public Task<GameStoredResult> StoreResultAsync(FinalExecutionResult result, bool verify, CancellationToken token = default) =>
+    public Task<GameStoredResult> StoreResultAsync(FinalExecutionResult result, bool verify, CancellationToken token = default, GameIngestionState? ingestion = null) =>
         Locked(async () =>
         {
             var document = await Require(result.MatchId);
@@ -180,19 +186,37 @@ public sealed class FileGameRecordStore : IGameRecordStore
                 .ToDictionary(g => g.Key, g => g.MaxBy(t => t.Turn)!.ScoreAfter!.Value);
             GameRecordValidation.VerifyResult(document.Registration.Request, result,
                 document.Entries.LastOrDefault()?.Sequence ?? 0, totals, scores, verify);
+            ingestion = GameRecordValidation.ResultIngestion(verify, ingestion);
+            if (ingestion is not null) GameRecordValidation.Ingestion(ingestion);
             var existing = document.Results.SingleOrDefault(r => r.Result.ResultVersion == result.ResultVersion);
+            if (existing is null) GameRecordValidation.NewResultVersion(document.Results.MaxBy(r => r.Result.ResultVersion), result, verify);
             if (existing is not null)
             {
                 if (!GameRecordValidation.Same(existing.Result, result)) throw GameRecordValidation.Invalid("Result version conflict.");
-                if (!verify || existing.Verification == "verified") return existing;
+                if (!verify || existing.Verification == "verified")
+                {
+                    if (ingestion is not null) { document.Ingestion = ingestion; await Save(document); }
+                    return GameRecordValidation.WithIngestion(existing, document.Ingestion)!;
+                }
             }
             var stored = new GameStoredResult(result, verify ? "verified" : "imported",
                 existing?.FinalizedAt ?? DateTimeOffset.UtcNow, verify ? Guid.NewGuid() : null);
             if (existing is not null) document.Results.Remove(existing);
             document.Results.Add(stored);
             document.Progress = document.Progress with { State = result.Outcome };
+            if (ingestion is not null) document.Ingestion = ingestion;
             await Save(document);
-            return stored;
+            return GameRecordValidation.WithIngestion(stored, document.Ingestion)!;
+        }, token);
+
+    public Task SetIngestionAsync(Guid executionId, GameIngestionState ingestion, CancellationToken token = default) =>
+        Locked(async () =>
+        {
+            GameRecordValidation.Ingestion(ingestion);
+            var document = await Require(executionId);
+            document.Ingestion = ingestion;
+            await Save(document);
+            return true;
         }, token);
 
     public Task<GameResultNotification[]> PendingNotificationsAsync(int limit = 100, CancellationToken token = default)
@@ -206,9 +230,9 @@ public sealed class FileGameRecordStore : IGameRecordStore
                 token.ThrowIfCancellationRequested();
                 if (!Guid.TryParseExact(Path.GetFileNameWithoutExtension(path), "N", out var id)) continue;
                 var document = await Load(id);
-                if (document is null) continue;
+                if (document?.Ingestion?.Status != "complete") continue;
                 foreach (var result in document.Results)
-                    if (result.NotificationId is { } notice && !document.DeliveredNotifications.Contains(notice))
+                    if (result.Verification == "verified" && result.NotificationId is { } notice && !document.DeliveredNotifications.Contains(notice))
                         notifications.Add(new(notice, id, result.Result.ResultVersion, result.FinalizedAt));
             }
             return notifications.OrderBy(n => n.CreatedAt).ThenBy(n => n.NotificationId).Take(limit).ToArray();
@@ -219,8 +243,8 @@ public sealed class FileGameRecordStore : IGameRecordStore
         Locked(async () =>
         {
             var document = await Require(notification.ExecutionId);
-            if (!document.Results.Any(r => r.Result.ResultVersion == notification.ResultVersion &&
-                r.NotificationId == notification.NotificationId))
+            if (document.Ingestion?.Status != "complete" || !document.Results.Any(r => r.Result.ResultVersion == notification.ResultVersion &&
+                r.Verification == "verified" && r.NotificationId == notification.NotificationId))
                 throw new ServiceFault(404, "결과 통지를 찾을 수 없습니다.");
             if (document.DeliveredNotifications.Add(notification.NotificationId)) await Save(document);
             return true;

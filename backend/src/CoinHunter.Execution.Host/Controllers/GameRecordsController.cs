@@ -14,12 +14,19 @@ public sealed class GameRecordsController(IGameRecordStore store, GameRecordInge
     public async Task<IActionResult> List([FromQuery] string? state, [FromQuery] int offset = 0, [FromQuery] int limit = 100)
     {
         var records = await store.ListAsync(state, offset, limit, HttpContext.RequestAborted);
-        return Ok(new { records = records.Select(record => new { record, ingestion = ingestion.Status(record.ExecutionId) }) });
+        return Ok(new { records = records.Select(record => new {
+            record = record.Verification == "verified" && !ingestion.CanNotify(record.ExecutionId) ? record with { Verification = "unverified" } : record,
+            ingestion = ingestion.Status(record.ExecutionId, record.Ingestion),
+            ingestionDetail = ingestion.CurrentState(record.ExecutionId, record.Ingestion) }) });
     }
 
     [HttpGet("{id:guid}")]
-    public async Task<IActionResult> Get(Guid id) =>
-        Ok(new { record = await Require(id), ingestion = ingestion.Status(id) });
+    public async Task<IActionResult> Get(Guid id)
+    {
+        var record = await Require(id);
+        return Ok(new { record = record with { Result = ingestion.VisibleResult(id, record.Result) },
+            ingestion = ingestion.Status(id, record.Ingestion), ingestionDetail = ingestion.CurrentState(id, record.Ingestion) });
+    }
 
     [HttpGet("{id:guid}/calls")]
     public async Task<IActionResult> Calls(Guid id, [FromQuery] int playerId, [FromQuery] long afterCall = 0,
@@ -43,20 +50,24 @@ public sealed class GameRecordsController(IGameRecordStore store, GameRecordInge
     }
 
     [HttpGet("{id:guid}/results")]
-    public async Task<IActionResult> Result(Guid id, [FromQuery] int version = 1)
+    public async Task<IActionResult> Result(Guid id, [FromQuery] int? version = null)
     {
         if (version < 1) throw new ServiceFault(400, "결과 버전을 확인하세요.");
-        var result = await store.ResultAsync(id, version, HttpContext.RequestAborted);
-        return result is null ? NotFound() : Ok(result);
+        var result = version.HasValue ? await store.ResultAsync(id, version.Value, HttpContext.RequestAborted) :
+            (await store.GetAsync(id, HttpContext.RequestAborted))?.Result;
+        return result is null ? NotFound() : Ok(ingestion.VisibleResult(id, result));
     }
 
     [HttpGet("notifications")]
     public async Task<IActionResult> Notifications([FromQuery] int limit = 100) =>
-        Ok(await store.PendingNotificationsAsync(limit, HttpContext.RequestAborted));
+        Ok((await store.PendingNotificationsAsync(limit, HttpContext.RequestAborted))
+            .Where(notification => ingestion.CanNotify(notification.ExecutionId)).ToArray());
 
     [HttpPost("notifications/ack")]
     public async Task<IActionResult> Ack([FromBody] GameResultNotification notification)
     {
+        if (!ingestion.CanNotify(notification.ExecutionId))
+            throw new ServiceFault(409, "결과 기록 검증 상태를 확인하세요.");
         await store.AcknowledgeNotificationAsync(notification, HttpContext.RequestAborted);
         return Ok(new { ok = true });
     }

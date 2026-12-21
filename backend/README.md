@@ -126,6 +126,10 @@ npm --prefix backend run maintenance -- import-games
 
 게임 DB 트랜잭션은 `GameRecordIngestion`에서 처리한다. 엔진이 디스크 동기화한 순번을 넘으면 해당 순번까지 배치 적재하고, 종료 receipt·완료된 턴의 점수·참가자별 시간 집계가 일치하면 verified 결과를 확정한다. 미검증 기록은 imported 상태와 내부 적재 상태를 통해 확인할 수 있다. DB 미응답 시 저널에 기록된 내용을 재처리한다.
 
+게임 DB 스키마 v3은 적재 상태, 오류 사유, 마지막 갱신 시각과 완결 기록 식별 정보를 영속화한다. 기존 v2 게임 DB는 실행 호스트를 종료한 후 `npm --prefix backend run maintenance -- migrate-games`로 올린다. 기존 검증 결과는 새 검증 기준으로 한 번 재확인하며, 확인 전 또는 충돌 상태의 통지는 보류한다. 과거 복구 실패로 정상 완료된 경기가 실패 결과로 기록된 경우 원래 버전을 보존하고 검증된 복구 결과에 새 버전을 할당한다.
+
+개별 호출의 중복과 턴 상태 전이는 배치 구성 전에 검증한다. 종료 상태 파일 저장 실패 시에도 DB 적재 서비스에는 종료가 전달되며 상태 파일은 별도로 재시도한다. 재기동 시 사용자용 기록이 손상된 게임은 비공개 receipt 또는 영속 최종 점수 이벤트로 복구하고, 복구할 수 없는 실행 요청은 ID 단위로 격리한다. 완결 상태·DB 순번·종료 receipt와 파일 보관 정보가 일치하는 경기에서는 적재를 다시 수행하지 않는다. DB 장애 중에는 로컬 적재 상태 파일을 사용하고 연결 복구 후 DB 상태를 갱신한다.
+
 Execution.Host의 서비스 인증이 필요한 내부 조회 API는 다음과 같다.
 
 | 경로 (GET) | 용도 |
@@ -134,7 +138,7 @@ Execution.Host의 서비스 인증이 필요한 내부 조회 API는 다음과 �
 | `/internal/v1/game-records/{id}` | 참가자·실행 환경·마지막 적재 순번 |
 | `/internal/v1/game-records/{id}/calls?playerId=0&afterCall=0` | 개별 MoveNext 호출 기록. callId로 단일 호출 조회 가능 |
 | `/internal/v1/game-records/{id}/turns?playerId=0&afterTurn=0` | 턴별 행동·점수 기록 |
-| `/internal/v1/game-records/{id}/results?version=1` | 결과 버전과 검증 상태 |
+| `/internal/v1/game-records/{id}/results?version=1` | 지정 버전의 결과와 검증·적재 상태. version 생략 시 최신 결과 |
 | `/internal/v1/game-records/notifications` | 수신 확인이 없는 결과 통지 |
 
 운영 서비스는 결과를 반영한 뒤 `POST /internal/v1/game-records/notifications/ack`에 조회한 통지 객체를 보내 수신을 확인한다. 동일한 확인을 재전송해도 결과 및 통지 ID는 보존된다. 대회 판정과 운영 DB에 반영하는 소비자는 2-C에서 연결한다.

@@ -22,13 +22,16 @@ public sealed record GameMoveCall(int PlayerId, Guid RunId, long CallId, int Tur
     long? ClockFrequencyHz = null, double? ExecutionMs = null, long? SettlementSequence = null, bool Late = false);
 public sealed record GameRecordBatch(GameJournalEntry[] Entries, GameParticipant[] Participants, GameTurn[] Turns,
     GameMoveCall[] Calls, GameProgress? Progress = null);
+public sealed record GameIngestionSeal(long Sequence, string ReceiptDigest, long JournalBytes, DateTimeOffset JournalWriteTime);
+public sealed record GameIngestionState(string Status, string? ErrorCode, string? Message, DateTimeOffset UpdatedAt,
+    GameIngestionSeal? Seal = null);
 public sealed record GameStoredResult(FinalExecutionResult Result, string Verification, DateTimeOffset FinalizedAt,
-    Guid? NotificationId);
+    Guid? NotificationId, GameIngestionState? Ingestion = null);
 public sealed record GameParticipantResult(int PlayerId, int Score, ParticipantOfficialTiming? Timing);
 public sealed record GameRecordHeader(GameRegistration Registration, GameProgress Progress,
-    GameParticipant[] Participants, long Checkpoint, GameStoredResult? Result);
+    GameParticipant[] Participants, long Checkpoint, GameStoredResult? Result, GameIngestionState? Ingestion = null);
 public sealed record GameRecordSummary(Guid ExecutionId, DateTimeOffset CreatedAt, string State,
-    string MapId, long Checkpoint, string? Verification);
+    string MapId, long Checkpoint, string? Verification, GameIngestionState? Ingestion = null);
 public sealed record GameResultNotification(Guid NotificationId, Guid ExecutionId, int ResultVersion, DateTimeOffset CreatedAt);
 
 // The execution host owns this contract. Projection batches and result receipts
@@ -43,7 +46,8 @@ public interface IGameRecordStore : IAsyncDisposable
     Task<GameTurn[]> TurnsAsync(Guid executionId, int playerId, int afterTurn = 0, int limit = 100, CancellationToken token = default);
     Task<GameMoveCall[]> CallsAsync(Guid executionId, int playerId, long afterCall = 0, int limit = 100, CancellationToken token = default);
     Task<GameStoredResult?> ResultAsync(Guid executionId, int version, CancellationToken token = default);
-    Task<GameStoredResult> StoreResultAsync(FinalExecutionResult result, bool verify, CancellationToken token = default);
+    Task<GameStoredResult> StoreResultAsync(FinalExecutionResult result, bool verify, CancellationToken token = default, GameIngestionState? ingestion = null);
+    Task SetIngestionAsync(Guid executionId, GameIngestionState ingestion, CancellationToken token = default);
     Task<GameResultNotification[]> PendingNotificationsAsync(int limit = 100, CancellationToken token = default);
     Task AcknowledgeNotificationAsync(GameResultNotification notification, CancellationToken token = default);
 }
@@ -69,6 +73,32 @@ public static class GameStorage
 
 internal static class GameRecordValidation
 {
+    public static string? EffectiveVerification(string? verification, GameIngestionState? ingestion) =>
+        verification == "verified" && ingestion?.Status != "complete" ? "unverified" : verification;
+
+    public static GameStoredResult? WithIngestion(GameStoredResult? result, GameIngestionState? ingestion)
+    {
+        if (result is null) return null;
+        string verification = EffectiveVerification(result.Verification, ingestion)!;
+        return result with
+        {
+            Verification = verification,
+            NotificationId = verification == "verified" ? result.NotificationId : null,
+            Ingestion = ingestion
+        };
+    }
+
+    public static GameIngestionState? ResultIngestion(bool verify, GameIngestionState? ingestion) =>
+        ingestion ?? (verify ? new("complete", null, null, DateTimeOffset.UtcNow) : null);
+
+    public static void Ingestion(GameIngestionState state)
+    {
+        if (state.Status is not ("pending" or "retrying" or "recording-error" or "recording-unverified" or "complete") ||
+            state.UpdatedAt == default || state.ErrorCode?.Length > 80 || state.Message?.Length > 500 ||
+            state.Seal is { } seal && (state.Status != "complete" || seal.Sequence < 0 || seal.JournalBytes < 0 ||
+                !CSharpArtifactKeys.Valid(seal.ReceiptDigest) || seal.JournalWriteTime == default))
+            throw Invalid("Invalid game ingestion status.");
+    }
     public static void ListPage(string? state, int offset, int limit)
     {
         if (state is not (null or "accepted" or "prepared" or "running" or "finished" or "aborted" or "failed") ||
@@ -175,11 +205,29 @@ internal static class GameRecordValidation
         result.Scores.Select(score => new GameParticipantResult(score.PlayerId, score.Score,
             result.OfficialTiming?.SingleOrDefault(t => t.PlayerId == score.PlayerId))).ToArray();
 
+    public static void NewResultVersion(GameStoredResult? previous, FinalExecutionResult result, bool verify)
+    {
+        if (previous is null && result.ResultVersion == 1) return;
+        // A repaired historical false failure gets a new immutable result.
+        // Engine receipts and browser results keep their original version 1.
+        if (previous is { Verification: "imported", Result.Outcome: "failed" } &&
+            previous.Result.Reason is "execution-host-restarted" or "runtime-failure" or "recording-recovery-failed" &&
+            (verify || result.Recording.ReceiptStatus == "recovered-score") &&
+            result.Outcome == "finished" && result.ResultVersion == previous.Result.ResultVersion + 1)
+            return;
+        if (previous is { Verification: "imported", Result.Outcome: "finished", Result.Recording.ReceiptStatus: "recovered-score" } &&
+            verify && result.Outcome == "finished" && result.ResultVersion == previous.Result.ResultVersion + 1 &&
+            previous.Result.Scores.OrderBy(s => s.PlayerId).SequenceEqual(result.Scores.OrderBy(s => s.PlayerId)))
+            return;
+        throw Invalid("Invalid new result version.");
+    }
+
     public static void VerifyResult(ExecutionRequest request, FinalExecutionResult result, long checkpoint,
         IReadOnlyDictionary<int, (long Invoked, long Measured, long Unknown, long Ns)> totals,
         IReadOnlyDictionary<int, int> scores, bool verify)
     {
-        ContractValidation.FinalResult(result, request, privateTiming: verify ||
+        if (result.ResultVersion < 1) throw Invalid("Invalid result version.");
+        ContractValidation.FinalResult(result with { ResultVersion = 1 }, request, privateTiming: verify ||
             (result.OfficialTiming?.Any(t => t.PlayerId == 1) == true && request.Options.Mode == "public-duel"));
         if (result.Recording.DurableThroughSeq > checkpoint ||
             verify && result.Recording.DurableThroughSeq != checkpoint)

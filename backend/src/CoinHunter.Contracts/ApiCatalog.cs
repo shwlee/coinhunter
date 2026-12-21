@@ -74,7 +74,7 @@ public static class ApiCatalog
         new("GET", "/internal/v1/game-records/{id}", "service", 7, "execution id", "private recording header and ingestion status"),
         new("GET", "/internal/v1/game-records/{id}/calls", "service", 7, "playerId,afterCall,limit or callId", "private MoveNext call observations"),
         new("GET", "/internal/v1/game-records/{id}/turns", "service", 7, "playerId,afterTurn,limit", "private turn observations"),
-        new("GET", "/internal/v1/game-records/{id}/results", "service", 7, "version", "immutable result, verification and notification id"),
+        new("GET", "/internal/v1/game-records/{id}/results", "service", 7, "optional version (latest by default)", "immutable result, verification, ingestion status and notification id"),
         new("POST", "/internal/v1/game-records/notifications/ack", "service", 7, "GameResultNotification", "idempotent delivery acknowledgement")
     ];
 

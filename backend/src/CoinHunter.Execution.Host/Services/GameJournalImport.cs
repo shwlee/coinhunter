@@ -13,6 +13,7 @@ internal sealed class GameJournalProjection(ExecutionRequest request, bool priva
 {
     private readonly Dictionary<int, GameTurn> currentTurns = [];
     private readonly Dictionary<int, GameMoveCall> currentCalls = [];
+    private readonly Dictionary<int, long> lastCallIds = [];
     private readonly Dictionary<int, int> scores = request.Participants.ToDictionary(p => p.PlayerId, _ => 0);
     private readonly List<GameJournalEntry> entries = [];
     private readonly Dictionary<int, GameParticipant> participants = [];
@@ -20,6 +21,9 @@ internal sealed class GameJournalProjection(ExecutionRequest request, bool priva
     private readonly Dictionary<(Guid Run, long Call), GameMoveCall> calls = [];
     private GameProgress progress = new("accepted");
     private bool progressChanged;
+    private bool prepared;
+    private bool started;
+    private bool finished;
     private long sequence;
     public int Count => entries.Count;
     public long Sequence => sequence;
@@ -48,6 +52,8 @@ internal sealed class GameJournalProjection(ExecutionRequest request, bool priva
                         RandomSeed = payload["randomSeed"]?.GetValue<string>() });
                 break;
             case "prepared":
+                if (privateStream && (prepared || started || finished)) throw Invalid();
+                prepared = true;
                 foreach (var player in request.Participants)
                 {
                     var display = (payload["players"] as JsonArray)?.FirstOrDefault(p => p.Int("id", -1) == player.PlayerId);
@@ -68,15 +74,23 @@ internal sealed class GameJournalProjection(ExecutionRequest request, bool priva
                 SetProgress(progress with { State = "prepared" });
                 break;
             case "started":
+                if (privateStream && (!prepared || started || finished)) throw Invalid();
+                started = true;
                 SetProgress(progress with { State = "running", StartedEventMs = Double(entry, "timeMs"), StartedAt = entry["utc"]?.GetValue<DateTimeOffset>() });
                 break;
             case "finished":
+                if (privateStream && (finished || payload.Text("reason") == "coins-collected" && !started)) throw Invalid();
+                finished = true;
                 SetProgress(progress with { State = payload.Text("reason") == "coins-collected" ? "finished" : "aborted",
                     FinishedEventMs = Double(entry, "timeMs"), EndedAt = entry["utc"]?.GetValue<DateTimeOffset>() });
                 break;
             case "turn-requested":
             {
                 int player = Player(payload), turn = Int(payload, "turn");
+                if (privateStream && (!started || finished ||
+                    (currentTurns.TryGetValue(player, out var previous)
+                        ? turn != previous.Turn + 1 || previous.State is not ("completed" or "unavailable")
+                        : turn != 1))) throw Invalid();
                 SetTurn(new(player, turn, seq, payload.Bool("jump"), Int(payload, "position"), "requested"));
                 currentCalls.Remove(player);
                 break;
@@ -85,6 +99,7 @@ internal sealed class GameJournalProjection(ExecutionRequest request, bool priva
             {
                 var turn = Current(payload);
                 long callId = Long(payload, "callId");
+                CheckNewCall(turn, callId);
                 SetTurn(turn with { CallId = callId, LastSequence = seq });
                 SetCall(new(turn.PlayerId, request.Participants.Single(p => p.PlayerId == turn.PlayerId).RunId,
                     callId, turn.Turn, seq, seq, "dispatched"));
@@ -95,6 +110,7 @@ internal sealed class GameJournalProjection(ExecutionRequest request, bool priva
             {
                 var turn = Current(payload);
                 var result = payload["result"] as JsonObject ?? throw Invalid();
+                if (privateStream && ((type == "late-result") != finished || turn.State != "requested")) throw Invalid();
                 if (!privateStream && result["callId"] is null && request.Options.Mode == "public-duel" && turn.PlayerId == 1)
                     break; // Historic user-visible journal intentionally omitted opponent call identity.
                 var call = CurrentCall(turn, Long(result, "callId"));
@@ -114,6 +130,7 @@ internal sealed class GameJournalProjection(ExecutionRequest request, bool priva
                 GameMoveCall call;
                 if (turn.CallId is null)
                 {
+                    CheckNewCall(turn, callId, allowFinished: type == "late-failure");
                     // The runner threw before algorithm-dispatched was recorded.
                     // Keep the terminal request identity, without inventing a dispatch.
                     turn = turn with { CallId = callId, LastSequence = seq };
@@ -122,6 +139,7 @@ internal sealed class GameJournalProjection(ExecutionRequest request, bool priva
                         callId, turn.Turn, seq, null, type);
                 }
                 else call = CurrentCall(turn, callId);
+                if (privateStream && ((type == "late-failure") != finished || turn.State != "requested")) throw Invalid();
                 if (payload["runId"] is not null && payload.Text("runId") != call.RunId.ToString()) throw Invalid();
                 SetCall(Settle(call, seq, payload.Text("status", type), payload["instanceId"], payload["officialCall"],
                     payload["officialExecutionMs"], type == "late-failure"));
@@ -132,6 +150,11 @@ internal sealed class GameJournalProjection(ExecutionRequest request, bool priva
             {
                 var turn = Current(payload);
                 var action = payload["action"] as JsonObject ?? throw Invalid();
+                if (privateStream && (finished || turn.State != "requested" ||
+                    !turn.Jump && (!currentCalls.TryGetValue(turn.PlayerId, out var call) || call.SettlementSequence is null)))
+                    throw Invalid();
+                if (privateStream && (Int(action, "from") != turn.Position ||
+                    turn.Jump != (action.Text("type") is "jump" or "jump-failed"))) throw Invalid();
                 SetTurn(turn with { State = "moving", LastSequence = seq, ActionType = action.Text("type"),
                     Destination = Int(action, "to"), StartedMs = Double(action, "startedAt") });
                 break;
@@ -140,6 +163,9 @@ internal sealed class GameJournalProjection(ExecutionRequest request, bool priva
             {
                 var turn = Current(payload);
                 var action = payload["action"] as JsonObject ?? throw Invalid();
+                if (privateStream && (finished || turn.State != "moving" ||
+                    action.Text("type") != turn.ActionType || Int(action, "from") != turn.Position ||
+                    Int(action, "to") != turn.Destination || Double(action, "startedAt") != turn.StartedMs)) throw Invalid();
                 var player = (payload["game"]?["players"] as JsonArray)?.SingleOrDefault(p => p.Int("id", -1) == turn.PlayerId)
                     as JsonObject ?? throw Invalid();
                 int score = Int(player, "score");
@@ -162,6 +188,14 @@ internal sealed class GameJournalProjection(ExecutionRequest request, bool priva
         turn.Turn == Int(payload, "turn") ? turn : throw Invalid();
     private GameMoveCall CurrentCall(GameTurn turn, long callId) => currentCalls.TryGetValue(turn.PlayerId, out var call) &&
         call.CallId == callId && call.Turn == turn.Turn && call.SettlementSequence is null ? call : throw Invalid();
+    private void CheckNewCall(GameTurn turn, long callId, bool allowFinished = false)
+    {
+        if (!privateStream) return;
+        if (finished && !allowFinished || turn.State != "requested" || turn.Jump || turn.CallId is not null ||
+            currentCalls.ContainsKey(turn.PlayerId) || callId != lastCallIds.GetValueOrDefault(turn.PlayerId) + 1)
+            throw Invalid();
+        lastCallIds[turn.PlayerId] = callId;
+    }
     private void SetTurn(GameTurn turn) { currentTurns[turn.PlayerId] = turn; turns[(turn.PlayerId, turn.Turn)] = turn; }
     private void SetCall(GameMoveCall call) { currentCalls[call.PlayerId] = call; calls[(call.RunId, call.CallId)] = call; }
     private void SetProgress(GameProgress value) { progress = value; progressChanged = true; }

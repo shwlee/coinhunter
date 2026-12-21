@@ -63,12 +63,12 @@ public sealed class PostgreSqlGameRecordStore : IGameRecordStore
         return result.ToArray();
     }
 
-    private static async Task<(GameRegistration Registration, GameProgress Progress)?> Registration(
+    private static async Task<(GameRegistration Registration, GameProgress Progress, GameIngestionState? Ingestion)?> Registration(
         NpgsqlConnection connection, NpgsqlTransaction transaction, Guid id, bool locked, CancellationToken token)
     {
         await using var command = Command(connection, transaction, $"""
             SELECT request::text, created_at, state, started_event_ms, finished_event_ms, started_at, ended_at,
-                environment::text, random_seed
+                environment::text, random_seed, ingestion::text
             FROM {Schema}.executions WHERE execution_id=$1
             {(locked ? "FOR UPDATE" : "")}
             """, id);
@@ -79,7 +79,8 @@ public sealed class PostgreSqlGameRecordStore : IGameRecordStore
             new(reader.GetString(2), reader.IsDBNull(3) ? null : reader.GetDouble(3), reader.IsDBNull(4) ? null : reader.GetDouble(4),
                 reader.IsDBNull(5) ? null : reader.GetFieldValue<DateTimeOffset>(5), reader.IsDBNull(6) ? null : reader.GetFieldValue<DateTimeOffset>(6),
                 reader.IsDBNull(7) ? null : JsonSerializer.Deserialize<GameExecutionEnvironment>(reader.GetString(7), Protocol.JsonOptions),
-                reader.IsDBNull(8) ? null : reader.GetString(8)));
+                reader.IsDBNull(8) ? null : reader.GetString(8)),
+            reader.IsDBNull(9) ? null : JsonSerializer.Deserialize<GameIngestionState>(reader.GetString(9), Protocol.JsonOptions));
     }
 
     private static async Task<long> Checkpoint(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid id, CancellationToken token)
@@ -142,7 +143,8 @@ public sealed class PostgreSqlGameRecordStore : IGameRecordStore
                 $"SELECT payload::text FROM {Schema}.execution_participants WHERE execution_id=$1 ORDER BY player_id", executionId);
             return new(registration.Value.Registration, registration.Value.Progress, participants,
                 await Checkpoint(connection, transaction, executionId, token),
-                await Result(connection, transaction, executionId, null, token));
+                GameRecordValidation.WithIngestion(await Result(connection, transaction, executionId, null, token), registration.Value.Ingestion),
+                registration.Value.Ingestion);
         }, token);
 
     public Task<GameRecordSummary[]> ListAsync(string? state, int offset = 0, int limit = 100, CancellationToken token = default)
@@ -150,7 +152,9 @@ public sealed class PostgreSqlGameRecordStore : IGameRecordStore
         GameRecordValidation.ListPage(state, offset, limit);
         return Transaction(false, (connection, transaction) => Read<GameRecordSummary>(connection, transaction, token, $"""
             SELECT jsonb_build_object('executionId',e.execution_id,'createdAt',e.created_at,'state',e.state,
-                'mapId',e.request->'map'->>'id','checkpoint',c.last_seq,'verification',r.verification)::text
+                'mapId',e.request->'map'->>'id','checkpoint',c.last_seq,'ingestion',e.ingestion,
+                'verification',CASE WHEN r.verification='verified' AND e.ingestion->>'status' IS DISTINCT FROM 'complete'
+                    THEN 'unverified' ELSE r.verification END)::text
             FROM {Schema}.executions e JOIN {Schema}.journal_checkpoints c USING(execution_id)
             LEFT JOIN LATERAL (SELECT verification FROM {Schema}.execution_results
                 WHERE execution_id=e.execution_id ORDER BY result_version DESC LIMIT 1) r ON true
@@ -263,10 +267,15 @@ public sealed class PostgreSqlGameRecordStore : IGameRecordStore
     public Task<GameStoredResult?> ResultAsync(Guid executionId, int version, CancellationToken token = default)
     {
         if (version <= 0) throw new ArgumentOutOfRangeException(nameof(version));
-        return Transaction(false, (connection, transaction) => Result(connection, transaction, executionId, version, token), token);
+        return Transaction(false, async (connection, transaction) =>
+        {
+            var registration = await Registration(connection, transaction, executionId, false, token);
+            return registration is null ? null : GameRecordValidation.WithIngestion(
+                await Result(connection, transaction, executionId, version, token), registration.Value.Ingestion);
+        }, token);
     }
 
-    public Task<GameStoredResult> StoreResultAsync(FinalExecutionResult result, bool verify, CancellationToken token = default) =>
+    public Task<GameStoredResult> StoreResultAsync(FinalExecutionResult result, bool verify, CancellationToken token = default, GameIngestionState? ingestion = null) =>
         Transaction(true, async (connection, transaction) =>
         {
             var id = result.MatchId;
@@ -293,11 +302,20 @@ public sealed class PostgreSqlGameRecordStore : IGameRecordStore
             }
             GameRecordValidation.VerifyResult(registration.Registration.Request, result,
                 await Checkpoint(connection, transaction, id, token), totals, scores, verify);
+            ingestion = GameRecordValidation.ResultIngestion(verify, ingestion);
+            if (ingestion is not null) GameRecordValidation.Ingestion(ingestion);
             var existing = await Result(connection, transaction, id, result.ResultVersion, token);
+            if (existing is null)
+                GameRecordValidation.NewResultVersion(await Result(connection, transaction, id, null, token), result, verify);
             if (existing is not null)
             {
                 if (!GameRecordValidation.Same(existing.Result, result)) throw GameRecordValidation.Invalid("Result version conflict.");
-                if (!verify || existing.Verification == "verified") return existing;
+                if (!verify || existing.Verification == "verified")
+                {
+                    if (ingestion is not null)
+                        await UpdateIngestion(connection, transaction, id, ingestion, token);
+                    return GameRecordValidation.WithIngestion(existing, ingestion ?? registration.Ingestion)!;
+                }
             }
             var stored = new GameStoredResult(result, verify ? "verified" : "imported",
                 existing?.FinalizedAt ?? DateTimeOffset.UtcNow, verify ? Guid.NewGuid() : null);
@@ -322,7 +340,21 @@ public sealed class PostgreSqlGameRecordStore : IGameRecordStore
                     VALUES($1,$2,$3,$4)
                     """, id, result.ResultVersion, notice, DateTimeOffset.UtcNow.UtcDateTime);
             await Execute(connection, transaction, token, $"UPDATE {Schema}.executions SET state=$2 WHERE execution_id=$1", id, result.Outcome);
-            return stored;
+            if (ingestion is not null) await UpdateIngestion(connection, transaction, id, ingestion, token);
+            return GameRecordValidation.WithIngestion(stored, ingestion ?? registration.Ingestion)!;
+        }, token);
+
+    private static Task<int> UpdateIngestion(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid id,
+        GameIngestionState ingestion, CancellationToken token) =>
+        Execute(connection, transaction, token, $"UPDATE {Schema}.executions SET ingestion=$2::jsonb WHERE execution_id=$1", id, Json(ingestion));
+
+    public Task SetIngestionAsync(Guid executionId, GameIngestionState ingestion, CancellationToken token = default) =>
+        Transaction(true, async (connection, transaction) =>
+        {
+            GameRecordValidation.Ingestion(ingestion);
+            if (await UpdateIngestion(connection, transaction, executionId, ingestion, token) != 1)
+                throw new ServiceFault(404, "게임 DB에서 실행 기록을 찾을 수 없습니다.");
+            return true;
         }, token);
 
     public ValueTask DisposeAsync() => database.DisposeAsync();
@@ -331,15 +363,21 @@ public sealed class PostgreSqlGameRecordStore : IGameRecordStore
     {
         GameRecordValidation.ListPage(null, 0, limit);
         return Transaction(false, (connection, transaction) => Read<GameResultNotification>(connection, transaction, token, $"""
-            SELECT jsonb_build_object('notificationId',notification_id,'executionId',execution_id,
-                'resultVersion',result_version,'createdAt',created_at)::text
-            FROM {Schema}.result_outbox WHERE delivered_at IS NULL ORDER BY created_at,notification_id LIMIT $1
+            SELECT jsonb_build_object('notificationId',o.notification_id,'executionId',o.execution_id,
+                'resultVersion',o.result_version,'createdAt',o.created_at)::text
+            FROM {Schema}.result_outbox o JOIN {Schema}.executions e USING(execution_id)
+                JOIN {Schema}.execution_results r USING(execution_id,result_version)
+            WHERE o.delivered_at IS NULL AND e.ingestion->>'status'='complete' AND r.verification='verified'
+            ORDER BY o.created_at,o.notification_id LIMIT $1
             """, limit), token);
     }
 
     public Task AcknowledgeNotificationAsync(GameResultNotification notification, CancellationToken token = default) =>
         Transaction(true, async (connection, transaction) =>
         {
+            var registration = await Registration(connection, transaction, notification.ExecutionId, true, token);
+            if (registration?.Ingestion?.Status != "complete")
+                throw new ServiceFault(409, "결과 기록 검증 상태를 확인하세요.");
             if (await Execute(connection, transaction, token, $"""
                 UPDATE {Schema}.result_outbox SET delivered_at=coalesce(delivered_at,now())
                 WHERE execution_id=$1 AND result_version=$2 AND notification_id=$3

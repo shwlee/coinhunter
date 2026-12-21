@@ -136,7 +136,7 @@ internal static class GameRecordStoreChecks
             await File.WriteAllLinesAsync(journal, [
                 Line(1, "execution-created", new { matchId = liveRequest.MatchId, requestId = liveRequest.RequestId,
                     participants = liveRequest.Participants, map = liveRequest.Map }),
-                Line(2, "started", new { })
+                Line(2, "runner-lifecycle", new { player = 0 })
             ]);
             async Task WaitFor(Func<Task<bool>> ready)
             {
@@ -171,6 +171,8 @@ internal static class GameRecordStoreChecks
                     !(await File.ReadAllTextAsync(journal)).Contains("truncated"), "Restart did not recover the durable prefix.");
                 await ingestion.StopAsync(default);
             }
+
+            await GameRecordRecoveryChecks.Run(root, directory, store, request, Check);
 
             if (Environment.GetEnvironmentVariable("COINHUNTER_GAME_IMPORT_ROOT") is { Length: > 0 } importRoot)
             {
@@ -210,6 +212,7 @@ internal static class GameRecordStoreChecks
     {
         private bool failed;
         public volatile bool Paused;
+        public System.Collections.Concurrent.ConcurrentDictionary<Guid, int> ApplyAttempts { get; } = new();
         private void CheckAvailable()
         {
             if (Paused) throw new ServiceFault(503, "Simulated game database unavailable.");
@@ -225,16 +228,22 @@ internal static class GameRecordStoreChecks
         public async Task ApplyAsync(Guid id, GameRecordBatch batch, CancellationToken token = default)
         {
             CheckAvailable();
+            ApplyAttempts.AddOrUpdate(id, 1, (_, count) => count + 1);
             await inner.ApplyAsync(id, batch, token);
             if (loseFirstCommitReply && !failed) { failed = true; throw new ServiceFault(503, "Simulated connection lost after commit."); }
         }
         public Task<GameTurn[]> TurnsAsync(Guid id, int playerId, int afterTurn = 0, int limit = 100, CancellationToken token = default) => inner.TurnsAsync(id, playerId, afterTurn, limit, token);
         public Task<GameMoveCall[]> CallsAsync(Guid id, int playerId, long afterCall = 0, int limit = 100, CancellationToken token = default) => inner.CallsAsync(id, playerId, afterCall, limit, token);
         public Task<GameStoredResult?> ResultAsync(Guid id, int version, CancellationToken token = default) => inner.ResultAsync(id, version, token);
-        public Task<GameStoredResult> StoreResultAsync(FinalExecutionResult result, bool verify, CancellationToken token = default)
+        public Task<GameStoredResult> StoreResultAsync(FinalExecutionResult result, bool verify, CancellationToken token = default, GameIngestionState? ingestion = null)
         {
             CheckAvailable();
-            return inner.StoreResultAsync(result, verify, token);
+            return inner.StoreResultAsync(result, verify, token, ingestion);
+        }
+        public Task SetIngestionAsync(Guid id, GameIngestionState ingestion, CancellationToken token = default)
+        {
+            CheckAvailable();
+            return inner.SetIngestionAsync(id, ingestion, token);
         }
         public Task<GameResultNotification[]> PendingNotificationsAsync(int limit = 100, CancellationToken token = default) => inner.PendingNotificationsAsync(limit, token);
         public Task AcknowledgeNotificationAsync(GameResultNotification notification, CancellationToken token = default) => inner.AcknowledgeNotificationAsync(notification, token);

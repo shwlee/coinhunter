@@ -83,6 +83,7 @@ public sealed class ExecutionManager : IHostedService, IDisposable
     private readonly CSharpValidationService? csharp;
     private readonly AlgorithmLanguages languages;
     private readonly GameRecordIngestion? ingestion;
+    private readonly ILogger<ExecutionManager>? logger;
     private readonly string? engineVersion;
     public object ResourceStatus => resources.Status;
     private readonly ConcurrentDictionary<Guid, ExecutionRecord> records = new();
@@ -92,14 +93,17 @@ public sealed class ExecutionManager : IHostedService, IDisposable
     private readonly FileStream lease;
     private volatile bool stopping;
     private readonly ConcurrentDictionary<Guid, byte> privateCleanup = new();
+    private readonly ConcurrentDictionary<Guid, byte> pendingPersistence = new();
+    private readonly ConcurrentDictionary<Guid, byte> quarantined = new();
     private readonly CancellationTokenSource maintenanceStop = new();
     private Task maintenance = Task.CompletedTask;
-    public ExecutionManager(StorageSettings settings, GameContent content, ExecutionResources resources, ExecutionResourceSettings resourceSettings, CSharpValidationService? csharp = null, IConfiguration? configuration = null, GameRecordIngestion? ingestion = null)
+    public ExecutionManager(StorageSettings settings, GameContent content, ExecutionResources resources, ExecutionResourceSettings resourceSettings, CSharpValidationService? csharp = null, IConfiguration? configuration = null, GameRecordIngestion? ingestion = null, ILogger<ExecutionManager>? logger = null)
     {
         this.settings = settings; this.content = content;
         this.resources = resources; this.resourceSettings = resourceSettings;
         this.csharp = csharp;
         this.ingestion = ingestion;
+        this.logger = logger;
         engineVersion = configuration?["Backend:EngineVersion"];
         languages = new AlgorithmLanguages(configuration ?? new ConfigurationBuilder().Build());
         Directory.CreateDirectory(settings.ExecutionRoot);
@@ -115,61 +119,141 @@ public sealed class ExecutionManager : IHostedService, IDisposable
         var games = Path.Combine(settings.ExecutionRoot, "games"); if (!Directory.Exists(games)) return;
         foreach (var directory in Directory.EnumerateDirectories(games))
         {
-            var path = Path.Combine(directory, "request.json"); if (!File.Exists(path)) continue;
-            var request = JsonSerializer.Deserialize<ExecutionRequest>(await File.ReadAllTextAsync(path, cancellationToken), Protocol.JsonOptions)!;
-            var state = await AtomicFile.Read(Path.Combine(directory, "status.json"), new JsonObject());
-            var record = new ExecutionRecord { Request = request, Fingerprint = Fingerprint(request), State = state.Text("state", "failed"), Snapshot = state["snapshot"] as JsonObject, Result = state["result"] as JsonObject, Acknowledged = state.Bool("acknowledged") };
-            if (record.Result is not null && !ValidResult(record.Result, request))
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!Guid.TryParse(Path.GetFileName(directory), out var id)) continue;
+            var path = Path.Combine(directory, "request.json");
+            try
             {
-                record.Result = null;
-                record.Acknowledged = false;
+                if (!File.Exists(path))
+                    throw new InvalidDataException("Missing execution request.");
+                var request = JsonSerializer.Deserialize<ExecutionRequest>(await File.ReadAllTextAsync(path, cancellationToken), Protocol.JsonOptions)
+                    ?? throw new InvalidDataException("Invalid execution request.");
+                if (request.MatchId != id) throw new InvalidDataException("Execution request directory mismatch.");
+                ContractValidation.Execution(request, allowCSharpCandidate: true);
+                await RecoverRecord(request, directory, File.GetCreationTimeUtc(path), cancellationToken);
             }
-            if (record.Result is null)
+            catch (Exception error) when (RecoveryError(error))
             {
-                // The engine fsyncs a receipt before delivering IPC. Recover that same result after a host crash.
-                for (var retry = 0; retry < 50; retry++)
-                {
-                    var receiptPath = Path.Combine(settings.ExecutionRoot, "journals", request.MatchId + ".result.json");
-                    if (File.Exists(receiptPath))
-                    {
-                        var receipt = await AtomicFile.Read(receiptPath, new JsonObject());
-                        if (receipt.Int("contractVersion") == 1 && receipt.Text("matchId") == request.MatchId.ToString() &&
-                            receipt["payload"] is JsonObject result && ValidResult(result, request))
-                        {
-                            record.Result = result.CloneObject(); record.Snapshot = record.Result["snapshot"]?.CloneObject(); record.State = "closed";
-                        }
-                        break;
-                    }
-                    if (!File.Exists(Path.Combine(settings.ExecutionRoot, "journals", request.MatchId + ".partial.jsonl"))) break;
-                    await Task.Delay(100, cancellationToken);
-                }
+                quarantined[id] = 0;
+                logger?.LogError("Game {Id} recovery quarantined ({ErrorType}).", id, error.GetType().Name);
+                if (ingestion is not null)
+                    await ingestion.Quarantine(id, "request-recovery-failed", error.GetType().Name);
             }
-            if (record.Result?["recording"]?.Text("status") != "complete")
+        }
+    }
+    private static bool RecoveryError(Exception error) => error is IOException or UnauthorizedAccessException or JsonException
+        or InvalidDataException or InvalidOperationException or ArgumentException or FormatException or OverflowException;
+
+    private async Task<JsonObject> ReadRecoveryDocument(string path, Guid id)
+    {
+        try { return await AtomicFile.Read(path, new JsonObject()); }
+        catch (Exception error) when (RecoveryError(error))
+        {
+            logger?.LogWarning("Game {Id} public recovery document unavailable ({ErrorType}).", id, error.GetType().Name);
+            return new();
+        }
+    }
+
+    private async Task<JournalRecovery.Recovery> RecoverPublicJournal(Guid id)
+    {
+        try { return await JournalRecovery.Scan(settings.ExecutionRoot, id); }
+        catch (Exception error) when (RecoveryError(error))
+        {
+            logger?.LogWarning("Game {Id} public journal recovery failed ({ErrorType}).", id, error.GetType().Name);
+            return new(new JsonObject { ["status"] = "failed", ["key"] = id.ToString(), ["durableThroughSeq"] = 0 }, null);
+        }
+    }
+
+    private async Task RecoverRecord(ExecutionRequest request, string directory, DateTimeOffset createdAt, CancellationToken token)
+    {
+        var state = await ReadRecoveryDocument(Path.Combine(directory, "status.json"), request.MatchId);
+        var record = new ExecutionRecord { Request = request, Fingerprint = Fingerprint(request), State = state.Text("state", "failed"),
+            Snapshot = state["snapshot"] as JsonObject, Result = state["result"] as JsonObject, Acknowledged = state.Bool("acknowledged") };
+        if (record.Result is not null && !ValidResult(record.Result, request)) { record.Result = null; record.Acknowledged = false; }
+        var publicRecording = record.Result?["recording"] as JsonObject;
+        bool needsResult = record.Result is null || IsRecoveryFailure(record.Result);
+        if (needsResult)
+        {
+            var receipt = await ReadRecoveryDocument(Path.Combine(settings.ExecutionRoot, "journals", request.MatchId + ".result.json"), request.MatchId);
+            if (receipt.Int("contractVersion") == 1 && receipt.Text("matchId") == request.MatchId.ToString() &&
+                receipt["payload"] is JsonObject result && ValidResult(result, request))
+                SetRecoveredResult(record, result.CloneObject());
+        }
+        JournalRecovery.Recovery? recovery = null;
+        if (record.Result?["recording"]?.Text("status") != "complete" || needsResult ||
+            !File.Exists(Path.Combine(settings.ExecutionRoot, "journals", request.MatchId + ".jsonl")))
+        {
+            recovery = await RecoverPublicJournal(request.MatchId);
+            if (record.Result is not null)
             {
-                var recovery = await JournalRecovery.Scan(settings.ExecutionRoot, request.MatchId);
-                if (record.Result is null)
-                {
-                    if (!RecoverFinished(record, recovery))
-                    {
-                        record.State = "failed";
-                        record.Result = Failure(record, "execution-host-restarted", recovery.Recording);
-                    }
-                }
-                else
-                {
-                    if (record.Result["recording"]?["receiptStatus"] is { } receiptStatus)
-                        recovery.Recording["receiptStatus"] = receiptStatus.DeepClone();
-                    record.Result["recording"] = recovery.Recording;
-                }
+                if (record.Result["recording"]?["receiptStatus"] is { } receiptStatus)
+                    recovery.Recording["receiptStatus"] = receiptStatus.DeepClone();
+                record.Result["recording"] = recovery.Recording.DeepClone();
             }
-            record.Closed.TrySetResult(); records[request.MatchId] = record;
-            TryPrivateCleanup(record);
-            await Persist(record);
-            if (File.Exists(Path.Combine(directory, GameRecordIngestion.Marker)))
+            publicRecording = recovery.Recording;
+        }
+        if (record.Result is null || IsRecoveryFailure(record.Result))
+        {
+            if (!await TryRecoverPrivate(record, publicRecording ?? MissingRecording(request.MatchId), token) &&
+                (recovery is null || !RecoverFinished(record, recovery)))
             {
-                ingestion?.Track(request, File.GetCreationTimeUtc(path));
-                if (record.Result is { } result) ingestion?.Terminal(request.MatchId, result);
+                record.State = "failed";
+                record.Result ??= Failure(record, "execution-host-restarted", publicRecording ?? MissingRecording(request.MatchId));
             }
+        }
+        if (record.State is not ("closed" or "failed")) record.State = record.Result!.Text("outcome") == "failed" ? "failed" : "closed";
+        records[request.MatchId] = record;
+        if (File.Exists(Path.Combine(directory, GameRecordIngestion.Marker)))
+            ingestion?.Track(request, createdAt, record.Result!);
+        record.Closed.TrySetResult();
+        TryPrivateCleanup(record);
+        if (!JsonNode.DeepEquals(state, View(record, finalizedOnly:false)))
+            await PersistTerminal(record);
+    }
+
+    private static JsonObject MissingRecording(Guid id) => new() { ["status"] = "failed", ["key"] = id.ToString(), ["durableThroughSeq"] = 0 };
+    private static bool IsRecoveryFailure(JsonObject result) =>
+        result.Text("outcome") == "failed" && result.Text("reason") is "execution-host-restarted" or "runtime-failure" or "recording-recovery-failed";
+    private static void SetRecoveredResult(ExecutionRecord record, JsonObject result)
+    {
+        record.Result = result;
+        record.Snapshot = result["snapshot"]?.CloneObject();
+        record.State = "closed";
+        record.Acknowledged = false;
+    }
+
+    private async Task<bool> TryRecoverPrivate(ExecutionRecord record, JsonObject publicRecording, CancellationToken token = default)
+    {
+        // The private receipt is created before the public receipt. It contains
+        // the authoritative score even when the public projection was lost.
+        try
+        {
+            var receipt = await PrivateGameReceipt.Read(settings.ExecutionRoot, record.Request, token);
+            var privateResult = receipt?.Result;
+            if (privateResult is null)
+            {
+                var recovery = await JournalRecovery.Scan(settings.ExecutionRoot, record.Request.MatchId, GameRecordIngestion.JournalDirectory);
+                privateResult = PrivateGameReceipt.RecoverScore(record.Request, recovery);
+                if (privateResult is null) return false;
+            }
+            var recording = publicRecording.Deserialize<RecordingReference>(Protocol.JsonOptions) ?? new() { Status = "failed" };
+            var result = privateResult with
+            {
+                Recording = recording with { ReceiptStatus = receipt is null ? "private-score-recovered" : "private-recovered" },
+                OfficialTiming = privateResult.OfficialTiming?.Where(t => record.Request.Options.Mode != "public-duel" || t.PlayerId != 1).ToArray()
+            };
+            var payload = JsonSerializer.SerializeToNode(result, Protocol.JsonOptions)!.AsObject();
+            if (record.Request.Options.Mode == "public-duel" && payload["snapshot"]?["logs"] is JsonArray logs)
+                for (int i = logs.Count - 1; i >= 0; i--)
+                    if (logs[i].Int("player", -1) == 1) logs.RemoveAt(i);
+            if (!ValidResult(payload, record.Request)) return false;
+            SetRecoveredResult(record, payload);
+            return true;
+        }
+        catch (Exception error) when (RecoveryError(error))
+        {
+            logger?.LogWarning("Game {Id} private receipt recovery failed ({ErrorType}).", record.Request.MatchId, error.GetType().Name);
+            return false;
         }
     }
     private static string Fingerprint(ExecutionRequest request) => Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(request, Protocol.JsonOptions)));
@@ -179,6 +263,8 @@ public sealed class ExecutionManager : IHostedService, IDisposable
         ExecutionRecord record;
         try
         {
+            if (quarantined.ContainsKey(request.MatchId))
+                throw new ServiceFault(409, "복구 확인이 필요한 경기 ID입니다.");
             // Exact retries and terminal cancellation fences are lookups, even after
             // language disablement. Never start another process for an existing ID.
             if (records.TryGetValue(request.MatchId, out var found))
@@ -363,13 +449,14 @@ public sealed class ExecutionManager : IHostedService, IDisposable
                 if (resourcesReleased) { record.CSharpPlayers.Clear(); TryPrivateCleanup(record); }
                 if (record.Result?["recording"]?.Text("status") != "complete")
                 {
-                    var recovery = await JournalRecovery.Scan(settings.ExecutionRoot, record.Request.MatchId);
+                    var recovery = resourcesReleased ? await RecoverPublicJournal(record.Request.MatchId) :
+                        new JournalRecovery.Recovery(MissingRecording(record.Request.MatchId), null);
                     if (receivedFinalResult || !resourcesReleased || record.ResourceUsage?.OomKills > 0 ||
-                        !RecoverFinished(record, recovery))
+                        !await TryRecoverPrivate(record, recovery.Recording) && !RecoverFinished(record, recovery))
                         record.Result!["recording"] = recovery.Recording;
                 }
-                await Persist(record);
                 if (resourcesReleased && record.Result is { } result) ingestion?.Terminal(record.Request.MatchId, result);
+                await PersistTerminal(record);
             }
             finally { if (resourcesReleased) record.Closed.TrySetResult(); record.NotifySnapshotChanged(); }
         }
@@ -467,7 +554,9 @@ public sealed class ExecutionManager : IHostedService, IDisposable
         }
         finally { record.Input.Release(); }
     }
-    public ExecutionRecord Get(Guid id) => records.GetValueOrDefault(id) ?? throw new ServiceFault(404, "실행을 찾을 수 없습니다.");
+    public ExecutionRecord Get(Guid id) => records.GetValueOrDefault(id) ??
+        (quarantined.ContainsKey(id) ? throw new ServiceFault(503, "경기 기록 복구 확인이 필요합니다.") :
+            throw new ServiceFault(404, "실행을 찾을 수 없습니다."));
     public async Task<ExecutionRecord> Cancel(ExecutionRequest request, string reason, CancellationToken token)
     {
         ContractValidation.Execution(request, allowCSharpCandidate: true);
@@ -476,6 +565,8 @@ public sealed class ExecutionManager : IHostedService, IDisposable
         await admission.WaitAsync(token);
         try
         {
+            if (quarantined.ContainsKey(request.MatchId))
+                throw new ServiceFault(409, "복구 확인이 필요한 경기 ID입니다.");
             if (records.TryGetValue(request.MatchId, out var existing))
             {
                 if (existing.Fingerprint != Fingerprint(request)) throw new ServiceFault(409, "경기 ID와 요청 내용이 충돌합니다.");
@@ -494,10 +585,11 @@ public sealed class ExecutionManager : IHostedService, IDisposable
                 if (ingestion is not null)
                     await AtomicFile.Json(Path.Combine(DirectoryFor(request.MatchId), GameRecordIngestion.Marker), new JsonObject { ["version"] = 1 });
                 await AtomicFile.Json(Path.Combine(DirectoryFor(request.MatchId), "request.json"), JsonSerializer.SerializeToNode(request, Protocol.JsonOptions)!);
-                await Persist(record);
                 records[request.MatchId] = record;
                 ingestion?.Track(request, record.CreatedAt);
                 ingestion?.Terminal(request.MatchId, record.Result);
+                if (!await PersistTerminal(record))
+                    throw new ServiceFault(503, "종료 상태 저장을 재시도하고 있습니다.");
                 return record;
             }
         }
@@ -557,6 +649,21 @@ public sealed class ExecutionManager : IHostedService, IDisposable
         try { await AtomicFile.Json(Path.Combine(DirectoryFor(record.Request.MatchId), "status.json"), View(record,finalizedOnly:false)); }
         finally { record.Persistence.Release(); }
     }
+    private async Task<bool> PersistTerminal(ExecutionRecord record)
+    {
+        try
+        {
+            await Persist(record);
+            pendingPersistence.TryRemove(record.Request.MatchId, out _);
+            return true;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            pendingPersistence[record.Request.MatchId] = 0;
+            logger?.LogWarning("Game {Id} public status persistence will retry ({ErrorType}).", record.Request.MatchId, error.GetType().Name);
+            return false;
+        }
+    }
     private void MarkPrivateCleanup(ExecutionRecord record, bool pending)
     {
         lock (record.Gate) record.PrivateCleanupPending = pending;
@@ -582,11 +689,13 @@ public sealed class ExecutionManager : IHostedService, IDisposable
         try
         {
             while (await timer.WaitForNextTickAsync(token))
-                foreach (var id in privateCleanup.Keys)
+                foreach (var id in privateCleanup.Keys.Concat(pendingPersistence.Keys).Distinct())
                 {
-                    if (!records.TryGetValue(id, out var record) || !record.Closed.Task.IsCompletedSuccessfully) continue;
-                    TryPrivateCleanup(record);
-                    try { await Persist(record); } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { MarkPrivateCleanup(record, true); }
+                    if (!records.TryGetValue(id, out var record)) continue;
+                    if (record.Closed.Task.IsCompletedSuccessfully && privateCleanup.ContainsKey(id))
+                        TryPrivateCleanup(record);
+                    if (record.Closed.Task.IsCompletedSuccessfully || pendingPersistence.ContainsKey(id))
+                        await PersistTerminal(record);
                 }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
