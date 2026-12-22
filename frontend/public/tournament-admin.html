@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>대회 관리 · Coin Hunter</title>
+    <link rel="icon" href="/coin-hunter-icon.svg" />
+    <link rel="stylesheet" href="/entry.css" />
+    <link rel="stylesheet" href="/tournament.css" />
+    <script type="module" src="/tournament-admin.js"></script>
+  </head>
+  <body>
+    <header>
+      <a class="brand" href="/"><img src="/coin-hunter-icon.svg" alt="" />COIN HUNTER</a>
+      <div id="account-bar"></div>
+    </header>
+    <main class="tournament-main">
+      <a class="back-link" id="back-link" href="/admin">← 관리자 페이지</a>
+      <h1 id="page-title">대회 관리</h1>
+      <p id="feedback" role="status"></p>
+      <div class="admin-stack">
+        <section class="event-card" id="list-panel" hidden>
+          <div class="event-actions">
+            <h2>대회 목록</h2>
+            <button id="new-event" type="button">대회 만들기</button>
+          </div>
+          <div id="event-list" class="event-grid"></div>
+        </section>
+        <section class="event-card" id="settings-panel" hidden>
+          <h2>대회 설정</h2>
+          <form id="settings-form">
+            <label>대회명<input id="name" required maxlength="128" /></label
+            ><label>소개<textarea id="description" maxlength="4000"></textarea></label>
+            <div class="event-form-grid">
+              <label>모집 시작<input id="opens" type="datetime-local" required /></label
+              ><label>제출 마감<input id="deadline" type="datetime-local" required /></label
+              ><label>대회 시작<input id="starts" type="datetime-local" required /></label
+              ><label>최대 참가자 수 (선택)<input id="capacity" type="number" min="8" /></label>
+            </div>
+            <div class="event-actions">
+              <button type="submit">저장</button
+              ><button type="button" class="secondary" id="publish" hidden></button
+              ><a id="public-link" class="event-button-link" hidden>대회 페이지 →</a>
+            </div>
+          </form>
+        </section>
+        <section class="event-card" id="banner-panel" hidden>
+          <h2>홈 배너</h2>
+          <form id="banner-form">
+            <label>연결할 대회<select id="banner-event" required></select></label
+            ><label>배너 제목<input id="banner-title" required maxlength="128" /></label
+            ><label
+              >배너 이미지<input
+                id="banner-file"
+                type="file"
+                accept="image/png,image/jpeg,image/webp" /></label
+            ><img
+              class="event-preview"
+              id="banner-preview"
+              src="/assets/tournament-banner.webp"
+              alt="배너 미리보기"
+            />
+            <div class="event-actions">
+              <button type="submit">배너 게시</button
+              ><button id="hide-banner" type="button" class="secondary">홈 배너 내리기</button
+              ><button id="default-banner" type="button" class="secondary">기본 이미지</button>
+            </div>
+          </form>
+        </section>
+        <section class="event-card" id="maps-panel" hidden>
+          <div class="event-actions">
+            <h2>대회 전용 맵</h2>
+            <a class="event-button-link" id="new-map">맵 제작</a>
+          </div>
+          <p class="event-muted">전용 맵은 대회에서만 사용됩니다. 저장 후 차전에 배정하세요.</p>
+          <div id="private-maps" class="event-grid"></div>
+        </section>
+        <section class="event-card" id="schedule-panel" hidden>
+          <h2>차전별 맵과 옵션</h2>
+          <form id="schedule-form">
+            <div class="event-table-wrap">
+              <table class="event-table">
+                <thead>
+                  <tr>
+                    <th>라운드</th>
+                    <th>차전</th>
+                    <th>전용 맵</th>
+                    <th>블랙매터</th>
+                    <th>벽 파괴</th>
+                    <th>난수 시드</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody id="schedule-rows"></tbody>
+              </table>
+            </div>
+            <div class="event-actions">
+              <button type="button" class="secondary" id="add-tiebreak">결정전 맵 추가</button
+              ><button type="submit">맵 배정 저장</button>
+            </div>
+          </form>
+        </section>
+        <section class="event-card" id="participants-panel" hidden>
+          <h2>참가 접수 <span id="participant-count" class="event-chip"></span></h2>
+          <div class="event-table-wrap">
+            <table class="event-table">
+              <thead>
+                <tr>
+                  <th>닉네임</th>
+                  <th>출전 코드</th>
+                  <th>언어</th>
+                  <th>버전</th>
+                  <th>접수 순서</th>
+                  <th>상태</th>
+                </tr>
+              </thead>
+              <tbody id="participants"></tbody>
+            </table>
+          </div>
+          <p id="participant-help" class="event-muted"></p>
+        </section>
+        <section class="event-card" id="test-panel" hidden>
+          <h2>비공개 시험 경기</h2>
+          <form id="test-form">
+            <div class="event-form-grid">
+              <label>전용 맵<select id="test-map" required></select></label
+              ><label>내 알고리즘<select id="test-code" required></select></label
+              ><label
+                >참가 인원<select id="test-count">
+                  <option value="4">4명 (봇 3)</option>
+                  <option value="2">2명 (봇 1)</option>
+                </select></label
+              ><label
+                >시작 위치<select id="test-slot">
+                  <option value="0">1</option>
+                  <option value="1">2</option>
+                  <option value="2">3</option>
+                  <option value="3">4</option>
+                </select></label
+              ><label
+                >캐릭터<select id="test-character">
+                  <option value="pengko">펭코</option>
+                  <option value="nyangtami">냥탐이</option>
+                  <option value="dino">디노</option>
+                  <option value="lumi">루미</option>
+                </select></label
+              ><label
+                >난수 시드<input id="test-seed" type="number" min="0" max="4294967295" required
+              /></label>
+            </div>
+            <div class="event-actions">
+              <label><span>블랙매터</span><input id="test-black" type="checkbox" /></label
+              ><label><span>벽 파괴</span><input id="test-walls" type="checkbox" /></label
+              ><button type="submit">시험 경기 시작</button>
+            </div>
+          </form>
+          <label
+            >시험 경기 기록<select id="test-history">
+              <option value="">선택</option>
+            </select></label
+          >
+          <div class="event-actions">
+            <button id="test-refresh" class="secondary" type="button">기록 새로고침</button
+            ><a id="test-log" class="event-button-link" hidden>로그 다운로드</a
+            ><button id="test-replay" type="button" class="secondary" hidden>기록 재생</button>
+            <button id="test-play-pause" type="button" class="secondary" hidden>재생</button>
+          </div>
+          <p id="test-status" role="status"></p>
+          <div class="test-scores" id="test-scores"></div>
+          <div class="test-board" id="test-board"></div>
+          <input
+            id="test-timeline"
+            type="range"
+            min="0"
+            max="0"
+            value="0"
+            hidden
+            aria-label="시험 경기 기록 타임라인"
+          />
+        </section>
+      </div>
+    </main>
+  </body>
+</html>

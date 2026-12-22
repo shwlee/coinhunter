@@ -12,6 +12,7 @@ public static class Protocol
     public const string OperationsService = "coinhunter-operations";
     public const string ExecutionService = "coinhunter-execution";
     public const string AdmissionRejectedCode = "execution_admission_rejected";
+    public const string ExecutionRecoveryQuarantinedCode = "execution_recovery_quarantined";
 
     public static JsonSerializerOptions JsonOptions { get; } = new(JsonSerializerDefaults.Web)
     {

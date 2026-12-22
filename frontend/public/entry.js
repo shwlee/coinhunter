@@ -5,11 +5,21 @@ const status = (message) => {
 };
 const requested = new URLSearchParams(location.search).get('next');
 // Only application destinations are accepted, never URLs supplied by a caller.
-const next = ['/', '/editor', '/game', '/admin', '/admin/maps', '/admin/maps/editor'].includes(
-  requested,
-)
-  ? requested
-  : '/';
+const eventPath =
+  /^\/(?:events\/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}|admin\/tournaments\/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}(?:\/maps\/editor)?)$/i;
+const next =
+  [
+    '/',
+    '/editor',
+    '/game',
+    '/admin',
+    '/admin/maps',
+    '/admin/maps/editor',
+    '/events',
+    '/admin/tournaments',
+  ].includes(requested) || eventPath.test(requested || '')
+    ? requested
+    : '/';
 try {
   const page = document.body.dataset.page;
   if (page === 'home') {
@@ -29,8 +39,11 @@ try {
       '/admin': '관리자 페이지',
       '/admin/maps/editor': '게임맵 제작',
       '/admin/maps': '맵 관리',
+      '/events': '이벤트 목록',
+      '/admin/tournaments': '대회 관리',
     };
-    $('destination').textContent = `로그인 후 ${destinations[next]}로 이동합니다.`;
+    $('destination').textContent =
+      `로그인 후 ${destinations[next] || (next.startsWith('/admin') ? '대회 관리' : '대회 페이지')}로 이동합니다.`;
     if (signup)
       $('auth-description').textContent =
         '별도 비밀번호 없이 회사 계정으로 가입합니다. 기존 계정이면 바로 로그인됩니다.';

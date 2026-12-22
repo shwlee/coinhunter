@@ -21,6 +21,15 @@ public sealed class TournamentCoordinator(ITournamentStore store, ITournamentExe
         return await frozen.EnsureSnapshot(id, source, () => sources.Open(source.SourceKey, language), language);
     }
 
+    public async Task<SourceReference> FreezeBot(Guid id, CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        var bytes = System.Text.Encoding.UTF8.GetBytes(content.Value.Text("example"));
+        var source = new SourceReference { SourceKey = id, ByteLength = bytes.Length,
+            Sha256 = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)).ToLowerInvariant() };
+        return await frozen.EnsureSnapshot(id, source, () => new MemoryStream(bytes, writable: false), "javascript");
+    }
+
     public async Task Create(TournamentPlan plan, CancellationToken token = default)
     {
         await ValidatePlanInputs(plan, token);
@@ -66,7 +75,7 @@ public sealed class TournamentCoordinator(ITournamentStore store, ITournamentExe
         {
             try { await Reconcile(stoppingToken); }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
-            catch (Exception error) when (error is ServiceFault or IOException or HttpRequestException or OperationCanceledException)
+            catch (Exception error)
             {
                 logger.LogWarning("Tournament reconciliation will retry ({ErrorType}).", error.GetType().Name);
             }
@@ -76,30 +85,46 @@ public sealed class TournamentCoordinator(ITournamentStore store, ITournamentExe
 
     public async Task Reconcile(CancellationToken token)
     {
+        foreach (var id in await store.DueRegistrationsAsync(DateTimeOffset.UtcNow, token))
+            await store.ChangeAsync(id, state => TournamentEventTransitions.Close(state, DateTimeOffset.UtcNow), token);
         if (!await store.HasExecutionsAsync(token)) return;
         foreach (var item in await store.PendingAsync(token: token))
         {
             try { await ReconcileAttempt(item, token); }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
-            catch (Exception error) when (error is ServiceFault or IOException or System.Text.Json.JsonException or InvalidOperationException or OperationCanceledException)
+            catch (Exception error)
             {
                 logger.LogWarning("Tournament execution {Id} will retry ({ErrorType}).", item.ExecutionId, error.GetType().Name);
-                await store.ChangeAsync(item.TournamentId, state =>
+                try
                 {
-                    var attempt = TournamentTransitions.Attempt(state, item.ExecutionId);
-                    TournamentTransitions.Observe(state, item.ExecutionId, attempt.State, DateTimeOffset.UtcNow.AddSeconds(3),
-                        error is ServiceFault fault ? fault.Code : error.GetType().Name);
-                    return true;
-                }, token);
+                    await store.ChangeAsync(item.TournamentId, state =>
+                    {
+                        var attempt = TournamentTransitions.Attempt(state, item.ExecutionId);
+                        TournamentTransitions.Observe(state, item.ExecutionId, attempt.State, DateTimeOffset.UtcNow.AddSeconds(3),
+                            error is ServiceFault fault ? fault.Code : error.GetType().Name);
+                        TournamentTransitions.RetryFinalization(state, item.ExecutionId, DateTimeOffset.UtcNow.AddSeconds(3));
+                        return true;
+                    }, token);
+                }
+                catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+                catch (Exception storageError)
+                {
+                    logger.LogWarning("Tournament execution {Id} retry state could not be persisted ({ErrorType}).", item.ExecutionId, storageError.GetType().Name);
+                }
             }
         }
         // Poll the game outbox separately. A commit whose acknowledgement was
         // lost is still idempotent when the same notice is offered again.
         foreach (var notice in await execution.Notifications(token))
         {
+            if (notice is null)
+            {
+                logger.LogWarning("Tournament result notification was empty.");
+                continue;
+            }
             try { await ConsumeNotice(notice, token); }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
-            catch (Exception error) when (error is ServiceFault or IOException or System.Text.Json.JsonException or InvalidOperationException or OperationCanceledException)
+            catch (Exception error)
             {
                 logger.LogWarning("Tournament result notice {Id} remains pending ({ErrorType}).", notice.NotificationId, error.GetType().Name);
             }
@@ -114,15 +139,10 @@ public sealed class TournamentCoordinator(ITournamentStore store, ITournamentExe
         var exact = record.Result?.Result.ResultVersion == notice.ResultVersion ? record.Result :
             await execution.Result(notice.ExecutionId, notice.ResultVersion, token);
         if (exact is null) throw new ServiceFault(503, "지정된 결과 버전을 기다리고 있습니다.");
-        var request = await store.ChangeAsync(locator.TournamentId, state =>
-        {
-            TournamentTransitions.Adopt(state, notice.ExecutionId, record, notice, DateTimeOffset.UtcNow, exact);
-            return state.Execution(TournamentTransitions.Attempt(state, notice.ExecutionId));
-        }, token);
+        await store.ChangeAsync(locator.TournamentId, state =>
+            TournamentTransitions.Adopt(state, notice.ExecutionId, record, notice, DateTimeOffset.UtcNow, exact), token);
         // No acknowledgement is sent before the single Operations transaction
         // commits. Replaying after either database's lost response is safe.
-        if (record.Ingestion?.ErrorCode != "request-recovery-failed")
-            await execution.AcknowledgeExecution(request, token);
         await execution.Acknowledge(notice, token);
     }
 
@@ -130,12 +150,21 @@ public sealed class TournamentCoordinator(ITournamentStore store, ITournamentExe
     {
         var state = await store.GetAsync(locator.TournamentId, token) ?? throw new ServiceFault(404, "대회를 찾을 수 없습니다.");
         var attempt = TournamentTransitions.Attempt(state, locator.ExecutionId);
-        if (attempt.State is not ("reserved" or "prepared" or "running" or "awaiting-records" or "cancelling")) return;
+        if (attempt.State is not ("reserved" or "prepared" or "running" or "awaiting-records" or "cancelling"))
+        {
+            if (attempt.CleanupConfirmed && !attempt.FinalizationComplete) await FinalizeAttempt(state, attempt, token);
+            return;
+        }
         var request = state.Execution(attempt);
         var record = await execution.Record(attempt.ExecutionId, token);
         if (record is not null)
         {
-            TournamentTransitions.RequireRecordIdentity(state, attempt, record);
+            try { TournamentTransitions.RequireRecordIdentity(state, attempt, record); }
+            catch (ServiceFault fault) when (fault.Code == "tournament_execution_mismatch")
+            {
+                await RequestReview(locator, fault.Code, fenceRequired: false, token);
+                return;
+            }
             if (record.Result is { } stored)
             {
                 if (stored.Result.Outcome == "finished" &&
@@ -145,15 +174,12 @@ public sealed class TournamentCoordinator(ITournamentStore store, ITournamentExe
                         new GameResultNotification(id, attempt.ExecutionId, stored.Result.ResultVersion, stored.FinalizedAt) : null;
                     await store.ChangeAsync(locator.TournamentId, current =>
                         TournamentTransitions.Adopt(current, attempt.ExecutionId, record, notice, DateTimeOffset.UtcNow), token);
-                    if (record.Ingestion?.ErrorCode != "request-recovery-failed")
-                        await execution.AcknowledgeExecution(request, token);
                     if (notice is not null) await execution.Acknowledge(notice, token);
                     return;
                 }
                 if (record.Ingestion?.Status is "complete" or "recording-error" or "recording-unverified")
                 {
                     await Invalidate(locator, stored.Result.Outcome == "finished" ? "score-record-unrecoverable" : stored.Result.Reason, token);
-                    await execution.AcknowledgeExecution(request, token);
                     return;
                 }
             }
@@ -164,22 +190,39 @@ public sealed class TournamentCoordinator(ITournamentStore store, ITournamentExe
             }
         }
 
-        var view = await execution.View(attempt.ExecutionId, token);
+        JsonObject? view;
+        try { view = await execution.View(attempt.ExecutionId, token); }
+        catch (ServiceFault fault) when (fault.Code == Protocol.ExecutionRecoveryQuarantinedCode)
+        {
+            await RequestReview(locator, fault.Code, fenceRequired: false, token);
+            return;
+        }
         if (view is null)
         {
-            if (attempt.State == "reserved")
+            if (attempt.State == "reserved" && record is null)
             {
                 // Requests are durably reserved before any source copy or IPC.
                 // A lost prepare reply retries the same physical execution ID.
-                await PrepareSources(state, attempt, token);
-                view = await execution.Prepare(request, token);
+                try { await PrepareSources(state, attempt, token); }
+                catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException or UnauthorizedAccessException or
+                    ServiceFault { Status: 400 or 404 or 409 })
+                {
+                    await RequestReview(locator, "frozen-source-unavailable", fenceRequired: true, token);
+                    return;
+                }
+                try { view = await execution.Prepare(request, token); }
+                catch (ServiceFault fault) when (fault.Code == Protocol.AdmissionRejectedCode && fault.Status is 400 or 404 or 409)
+                {
+                    await RequestReview(locator, "execution-admission-rejected", fenceRequired: true, token);
+                    return;
+                }
             }
             else
             {
                 // A missing running execution is not proof that it is safe to
                 // replace. Fence its immutable ID in the execution service.
                 await Observe(locator, "cancelling", "execution-not-found", token);
-                await execution.Fence(request, token);
+                await Fence(locator, request, token);
                 return;
             }
         }
@@ -189,6 +232,16 @@ public sealed class TournamentCoordinator(ITournamentStore store, ITournamentExe
                 await Invalidate(locator, "recording-unrecoverable", token);
             else
                 await Observe(locator, "awaiting-records", "awaiting-game-db", token);
+            return;
+        }
+        if (view.Text("state") == "cleanup-unconfirmed")
+        {
+            await RequestReview(locator, "resource-cleanup-unconfirmed", fenceRequired: false, token);
+            return;
+        }
+        if (attempt.State == "cancelling")
+        {
+            await Fence(locator, request, token);
             return;
         }
         if (view.Text("state") == "prepared")
@@ -205,16 +258,59 @@ public sealed class TournamentCoordinator(ITournamentStore store, ITournamentExe
 
     private async Task PrepareSources(TournamentState state, TournamentAttempt attempt, CancellationToken token)
     {
-        foreach (var participant in attempt.Participants)
+        var sources = state.FrozenSources(attempt);
+        for (int i = 0; i < attempt.Participants.Length; i++)
         {
             token.ThrowIfCancellationRequested();
-            var binding = participant.Tournament!;
-            var source = binding.SubmissionId is { } submission ? state.Plan.Submissions.Single(s => s.Id == submission).Source :
-                state.Plan.Bots.Single(b => b.Id == binding.BotId).Source;
+            var participant = attempt.Participants[i];
+            var source = sources[i];
             await exchange.EnsureSnapshot(participant.Source.SourceKey, participant.Source,
                 () => frozen.Open(source.SourceKey, participant.Language), participant.Language);
         }
     }
+
+    private async Task Fence(TournamentExecutionIndex locator, ExecutionRequest request, CancellationToken token)
+    {
+        try { await execution.Fence(request, token); }
+        catch (ServiceFault fault) when (fault.Status is 400 or 409 || fault.Code == Protocol.ExecutionRecoveryQuarantinedCode)
+        {
+            await RequestReview(locator, "execution-fence-rejected", fenceRequired: false, token);
+        }
+    }
+
+    private async Task FinalizeAttempt(TournamentState state, TournamentAttempt attempt, CancellationToken token)
+    {
+        var request = state.Execution(attempt);
+        var record = await execution.Record(attempt.ExecutionId, token);
+        if (record is not null) TournamentTransitions.RequireRecordIdentity(state, attempt, record);
+        if (record?.Ingestion?.ErrorCode != "request-recovery-failed") await execution.AcknowledgeExecution(request, token);
+        foreach (var player in attempt.Participants)
+        {
+            token.ThrowIfCancellationRequested();
+            SourceReference actual;
+            try { actual = await exchange.Describe(player.Source.SourceKey, player.Language); }
+            catch (FileNotFoundException) { continue; }
+            catch (DirectoryNotFoundException) { continue; }
+            if (actual != player.Source)
+            {
+                logger.LogWarning("Tournament exchange file {Key} differs from the reserved source and was retained.", player.Source.SourceKey);
+                continue;
+            }
+            await exchange.Delete(player.Source.SourceKey, player.Language);
+        }
+        await store.ChangeAsync(state.Plan.Id, current =>
+        {
+            TournamentTransitions.Finalized(current, attempt.ExecutionId);
+            return true;
+        }, token);
+    }
+
+    private Task RequestReview(TournamentExecutionIndex locator, string reason, bool fenceRequired, CancellationToken token) =>
+        store.ChangeAsync(locator.TournamentId, state =>
+        {
+            TournamentTransitions.RequestReview(state, locator.ExecutionId, reason, fenceRequired);
+            return true;
+        }, token);
 
     private Task Observe(TournamentExecutionIndex locator, string status, string? reason, CancellationToken token) =>
         store.ChangeAsync(locator.TournamentId, state =>

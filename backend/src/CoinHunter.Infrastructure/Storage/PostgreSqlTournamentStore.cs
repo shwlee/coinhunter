@@ -19,7 +19,7 @@ public sealed class PostgreSqlTournamentStore(PostgreSqlAccountStore database) :
         await using var cmd = Cmd(connection, tx, $"SELECT payload::text FROM {Schema}.tournaments WHERE id=$1", id);
         return await cmd.ExecuteScalarAsync(token) is string payload ? TournamentRecords.Read<TournamentState>(payload) : null;
     }
-    public Task CreateAsync(TournamentPlan plan, CancellationToken token = default) => database.WriteTransaction(async (connection, tx) =>
+    public Task CreateAsync(TournamentPlan plan, CancellationToken token = default, TournamentEventSettings? eventSettings = null) => database.WriteTransaction(async (connection, tx) =>
     {
         TournamentRecords.Validate(plan);
         var existing = await Load(connection, tx, plan.Id, token);
@@ -31,13 +31,63 @@ public sealed class PostgreSqlTournamentStore(PostgreSqlAccountStore database) :
                 System.Text.Json.JsonSerializer.SerializeToElement(plan, CoinHunter.Contracts.Protocol.JsonOptions)), "대회 ID가 이미 사용되었습니다.");
             return true;
         }
+        if (eventSettings is not null) TournamentEventTransitions.ValidateSettings(plan, eventSettings);
         await using var cmd = Cmd(connection, tx, $"INSERT INTO {Schema}.tournaments(id,revision,payload) VALUES($1,1,$2::jsonb)",
-            plan.Id, TournamentRecords.Json(new TournamentState(plan)));
+            plan.Id, TournamentRecords.Json(new TournamentState(plan) { Event = eventSettings }));
         await cmd.ExecuteNonQueryAsync(token);
         return true;
     });
     public Task<TournamentState?> GetAsync(Guid tournamentId, CancellationToken token = default) =>
         database.ReadTransaction((connection, tx) => Load(connection, tx, tournamentId, token));
+
+    public Task<TournamentState[]> ListAsync(CancellationToken token = default) => database.ReadTransaction(async (connection, tx) =>
+    {
+        await using var cmd = Cmd(connection, tx, $"SELECT payload::text FROM {Schema}.tournaments WHERE jsonb_typeof(payload->'event')='object'");
+        await using var reader = await cmd.ExecuteReaderAsync(token);
+        var result = new List<TournamentState>();
+        while (await reader.ReadAsync(token)) result.Add(TournamentRecords.Read<TournamentState>(reader.GetString(0)));
+        return result.ToArray();
+    });
+
+    public Task<Guid[]> DueRegistrationsAsync(DateTimeOffset now, CancellationToken token = default) => database.ReadTransaction(async (connection, tx) =>
+    {
+        await using var cmd = Cmd(connection, tx, $"""
+            SELECT id FROM {Schema}.tournaments WHERE jsonb_typeof(payload->'event')='object'
+                AND payload->'event'->>'closedAt' IS NULL
+                AND (payload->'event'->>'published'='true' OR jsonb_array_length(payload->'plan'->'submissions')>0)
+                AND (payload->'plan'->>'submissionDeadline')::timestamptz <= $1
+            """, now.UtcDateTime);
+        await using var reader = await cmd.ExecuteReaderAsync(token);
+        var result = new List<Guid>();
+        while (await reader.ReadAsync(token)) result.Add(reader.GetGuid(0));
+        return result.ToArray();
+    });
+
+    public Task<TournamentBanner?> GetBannerAsync(CancellationToken token = default) => database.ReadTransaction(async (connection, tx) =>
+    {
+        await using var cmd = Cmd(connection, tx, $"SELECT payload::text FROM {Schema}.tournament_home_banner WHERE singleton");
+        return await cmd.ExecuteScalarAsync(token) is string value ? TournamentRecords.Read<TournamentBanner>(value) : null;
+    });
+
+    public Task SetBannerAsync(TournamentBanner? banner, CancellationToken token = default) => database.WriteTransaction(async (connection, tx) =>
+    {
+        if (banner is not null) TournamentRecords.Require((await Load(connection, tx, banner.TournamentId, token))?.Event?.Published == true,
+            "게시된 대회에 배너를 연결하세요.");
+        if (banner is null)
+        {
+            await using var remove = Cmd(connection, tx, $"DELETE FROM {Schema}.tournament_home_banner WHERE singleton");
+            await remove.ExecuteNonQueryAsync(token);
+        }
+        else
+        {
+            await using var update = Cmd(connection, tx, $"""
+                INSERT INTO {Schema}.tournament_home_banner(singleton,tournament_id,payload) VALUES(true,$1,$2::jsonb)
+                ON CONFLICT(singleton) DO UPDATE SET tournament_id=excluded.tournament_id,payload=excluded.payload
+                """, banner.TournamentId, TournamentRecords.Json(banner));
+            await update.ExecuteNonQueryAsync(token);
+        }
+        return true;
+    });
 
     private static TournamentExecutionIndex ReadIndex(NpgsqlDataReader reader) =>
         new(reader.GetGuid(0), reader.GetGuid(1), reader.GetGuid(2), reader.GetString(3),
@@ -57,7 +107,7 @@ public sealed class PostgreSqlTournamentStore(PostgreSqlAccountStore database) :
         {
             await using var cmd = Cmd(connection, tx, $"""
                 SELECT tournament_id,fixture_id,execution_id,state,retry_after FROM {Schema}.tournament_execution_refs
-                WHERE state IN ('reserved','prepared','running','awaiting-records','cancelling')
+                WHERE (state IN ('reserved','prepared','running','awaiting-records','cancelling') OR finalization_pending)
                 AND (retry_after IS NULL OR retry_after<=now())
                 ORDER BY retry_after NULLS FIRST,reserved_at,execution_id LIMIT $1
                 """, Math.Clamp(limit, 1, 200));
@@ -88,19 +138,21 @@ public sealed class PostgreSqlTournamentStore(PostgreSqlAccountStore database) :
             {
                 if (oldAttempts.TryGetValue(attempt.ExecutionId, out var old))
                 {
-                    if (old.State == attempt.State && old.RetryAfter == attempt.RetryAfter) continue;
+                    if (old.State == attempt.State && old.RetryAfter == attempt.RetryAfter &&
+                        TournamentRecords.PendingFinalization(old) == TournamentRecords.PendingFinalization(attempt)) continue;
                     await using var update = Cmd(connection, tx, $"""
-                        UPDATE {Schema}.tournament_execution_refs SET state=$2,retry_after=$3 WHERE execution_id=$1
-                        """, attempt.ExecutionId, attempt.State);
+                        UPDATE {Schema}.tournament_execution_refs SET state=$2,finalization_pending=$3,retry_after=$4 WHERE execution_id=$1
+                        """, attempt.ExecutionId, attempt.State, TournamentRecords.PendingFinalization(attempt));
                     update.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = (object?)attempt.RetryAfter?.UtcDateTime ?? DBNull.Value });
                     await update.ExecuteNonQueryAsync(token);
                 }
                 else
                 {
                     await using var insert = Cmd(connection, tx, $"""
-                        INSERT INTO {Schema}.tournament_execution_refs(execution_id,tournament_id,fixture_id,attempt_number,purpose,state,reserved_at,retry_after)
-                        VALUES($1,$2,$3,$4,$5,$6,$7,$8)
-                        """, attempt.ExecutionId, tournamentId, attempt.FixtureId, attempt.Number, attempt.Purpose, attempt.State, attempt.ReservedAt.UtcDateTime);
+                        INSERT INTO {Schema}.tournament_execution_refs(execution_id,tournament_id,fixture_id,attempt_number,purpose,state,reserved_at,finalization_pending,retry_after)
+                        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)
+                        """, attempt.ExecutionId, tournamentId, attempt.FixtureId, attempt.Number, attempt.Purpose, attempt.State, attempt.ReservedAt.UtcDateTime,
+                        TournamentRecords.PendingFinalization(attempt));
                     insert.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = (object?)attempt.RetryAfter?.UtcDateTime ?? DBNull.Value });
                     await insert.ExecuteNonQueryAsync(token);
                 }

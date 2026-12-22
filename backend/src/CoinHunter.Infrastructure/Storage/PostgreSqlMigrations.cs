@@ -30,8 +30,10 @@ internal static class PostgreSqlMigrations
             await ValidateBaseline(connection, transaction, cancellationToken);
             await ValidateMapSchema(connection, transaction, cancellationToken);
             await ValidateAlgorithmIndex(connection, transaction, cancellationToken);
-            await ValidateTournamentSchema(connection, transaction, cancellationToken);
+            await ValidateTournamentSchema(connection, transaction, status.CurrentVersion, cancellationToken);
         }
+        else if (status.CurrentVersion >= 7)
+            await ValidateTournamentSchema(connection, transaction, status.CurrentVersion, cancellationToken);
         return status;
     }
 
@@ -42,11 +44,11 @@ internal static class PostgreSqlMigrations
         await AcquireWriterLock(connection, transaction);
         var status = CheckHistory(await ReadHistory(connection, transaction, CancellationToken.None));
         if (status.CurrentVersion > 0) await ValidateBaseline(connection, transaction);
+        if (status.CurrentVersion >= 7) await ValidateTournamentSchema(connection, transaction, status.CurrentVersion);
         if (status.IsCurrent)
         {
             await ValidateMapSchema(connection, transaction);
             await ValidateAlgorithmIndex(connection, transaction);
-            await ValidateTournamentSchema(connection, transaction);
             return status;
         }
 
@@ -77,7 +79,7 @@ internal static class PostgreSqlMigrations
         if (!updated.IsCurrent) throw InvalidHistory("스키마 변경 후 적용 이력이 일치하지 않습니다.");
         await ValidateMapSchema(connection, transaction);
         await ValidateAlgorithmIndex(connection, transaction);
-        await ValidateTournamentSchema(connection, transaction);
+        await ValidateTournamentSchema(connection, transaction, updated.CurrentVersion);
         await transaction.CommitAsync();
         return updated;
     }
@@ -300,23 +302,63 @@ internal static class PostgreSqlMigrations
     }
 
     private static async Task ValidateTournamentSchema(NpgsqlConnection connection, NpgsqlTransaction transaction,
-        CancellationToken cancellationToken = default)
+        int version, CancellationToken cancellationToken = default)
     {
         await using var command = new NpgsqlCommand($"""
-            SELECT NOT EXISTS (
-                SELECT FROM (VALUES ('tournaments','id','uuid'),('tournaments','revision','bigint'),('tournaments','payload','jsonb'),
-                    ('tournament_execution_refs','execution_id','uuid'),('tournament_execution_refs','tournament_id','uuid'),
-                    ('tournament_execution_refs','fixture_id','uuid'),('tournament_execution_refs','attempt_number','integer'),
-                    ('tournament_execution_refs','state','text'),('tournament_notice_receipts','notification_id','uuid'),
-                    ('tournament_notice_receipts','execution_id','uuid'),('tournament_notice_receipts','result_version','integer'))
-                    expected(table_name,column_name,data_type)
-                WHERE NOT EXISTS (SELECT FROM information_schema.columns c WHERE c.table_schema='{Schema}' AND
-                    c.table_name=expected.table_name AND c.column_name=expected.column_name AND c.data_type=expected.data_type)
-            ) AND (SELECT count(*) FROM information_schema.table_constraints
-                WHERE table_schema='{Schema}' AND table_name IN ('tournaments','tournament_execution_refs','tournament_notice_receipts')
-                AND constraint_type='PRIMARY KEY')=3
-            AND to_regclass('{Schema}.tournament_pending_executions') IS NOT NULL
+            WITH expected_columns(table_name,column_name,data_type,nullable,since) AS (VALUES
+                ('tournaments','id','uuid','NO',7),('tournaments','revision','bigint','NO',7),('tournaments','payload','jsonb','NO',7),
+                ('tournament_execution_refs','execution_id','uuid','NO',7),('tournament_execution_refs','tournament_id','uuid','NO',7),
+                ('tournament_execution_refs','fixture_id','uuid','NO',7),('tournament_execution_refs','attempt_number','integer','NO',7),
+                ('tournament_execution_refs','purpose','text','NO',7),('tournament_execution_refs','state','text','NO',7),
+                ('tournament_execution_refs','reserved_at','timestamp with time zone','NO',7),('tournament_execution_refs','retry_after','timestamp with time zone','YES',7),
+                ('tournament_execution_refs','finalization_pending','boolean','NO',8),
+                ('tournament_notice_receipts','notification_id','uuid','NO',7),('tournament_notice_receipts','execution_id','uuid','NO',7),
+                ('tournament_notice_receipts','result_version','integer','NO',7),('tournament_notice_receipts','disposition','text','NO',7),
+                ('tournament_home_banner','singleton','boolean','NO',9),('tournament_home_banner','tournament_id','uuid','NO',9),
+                ('tournament_home_banner','payload','jsonb','NO',9)
+            ), expected_keys(table_name,kind,columns,ref_table,ref_columns) AS (VALUES
+                ('tournaments','p',ARRAY['id'],NULL::text,NULL::text[]),
+                ('tournament_execution_refs','p',ARRAY['execution_id'],NULL,NULL),
+                ('tournament_execution_refs','u',ARRAY['tournament_id','fixture_id','attempt_number'],NULL,NULL),
+                ('tournament_execution_refs','f',ARRAY['tournament_id'],'tournaments',ARRAY['id']),
+                ('tournament_notice_receipts','p',ARRAY['notification_id'],NULL,NULL),
+                ('tournament_notice_receipts','u',ARRAY['execution_id','result_version'],NULL,NULL),
+                ('tournament_notice_receipts','f',ARRAY['execution_id'],'tournament_execution_refs',ARRAY['execution_id']),
+                ('tournament_home_banner','p',ARRAY['singleton'],NULL,NULL),
+                ('tournament_home_banner','f',ARRAY['tournament_id'],'tournaments',ARRAY['id'])
+            ), expected_checks(table_name,expression) AS (VALUES
+                ('tournaments','(revision > 0)'),('tournament_execution_refs','(attempt_number > 0)'),
+                ('tournament_execution_refs','(purpose = ANY (ARRAY[''official''::text, ''test''::text]))'),
+                ('tournament_notice_receipts','(result_version > 0)'),('tournament_home_banner','singleton')
+            ), expected_indexes(name,predicate,since) AS (VALUES
+                ('tournament_pending_executions','(state = ANY (ARRAY[''reserved''::text, ''prepared''::text, ''running''::text, ''awaiting-records''::text, ''cancelling''::text]))',7),
+                ('tournament_pending_finalization','finalization_pending',8)
+            )
+            SELECT NOT EXISTS (SELECT FROM expected_columns e WHERE e.since<=$1 AND NOT EXISTS (
+                SELECT FROM information_schema.columns c WHERE c.table_schema='{Schema}' AND c.table_name=e.table_name
+                    AND c.column_name=e.column_name AND c.data_type=e.data_type AND c.is_nullable=e.nullable
+            )) AND NOT EXISTS (SELECT FROM expected_keys e WHERE (e.table_name<>'tournament_home_banner' OR $1>=9) AND NOT EXISTS (
+                SELECT FROM pg_catalog.pg_constraint c
+                WHERE c.conrelid=to_regclass(format('%I.%I','{Schema}',e.table_name)) AND c.contype::text=e.kind
+                    AND c.convalidated AND NOT c.condeferrable AND e.columns=ARRAY(
+                        SELECT a.attname::text FROM unnest(c.conkey) WITH ORDINALITY k(number,position)
+                        JOIN pg_catalog.pg_attribute a ON a.attrelid=c.conrelid AND a.attnum=k.number ORDER BY k.position)
+                    AND (e.ref_table IS NULL OR c.confrelid=to_regclass(format('%I.%I','{Schema}',e.ref_table))
+                        AND c.confdeltype='a' AND c.confupdtype='a' AND e.ref_columns=ARRAY(
+                            SELECT a.attname::text FROM unnest(c.confkey) WITH ORDINALITY k(number,position)
+                            JOIN pg_catalog.pg_attribute a ON a.attrelid=c.confrelid AND a.attnum=k.number ORDER BY k.position))
+            )) AND NOT EXISTS (SELECT FROM expected_checks e WHERE (e.table_name<>'tournament_home_banner' OR $1>=9) AND NOT EXISTS (
+                SELECT FROM pg_catalog.pg_constraint c WHERE c.conrelid=to_regclass(format('%I.%I','{Schema}',e.table_name))
+                    AND c.contype='c' AND c.convalidated AND pg_catalog.pg_get_expr(c.conbin,c.conrelid)=e.expression
+            )) AND NOT EXISTS (SELECT FROM expected_indexes e WHERE e.since<=$1 AND NOT EXISTS (
+                SELECT FROM pg_catalog.pg_index i WHERE i.indexrelid=to_regclass(format('%I.%I','{Schema}',e.name))
+                    AND i.indrelid=to_regclass('{Schema}.tournament_execution_refs') AND i.indisvalid AND i.indisready AND i.indislive
+                    AND i.indnkeyatts=3 AND i.indnatts=3 AND pg_catalog.pg_get_indexdef(i.indexrelid,1,true)='retry_after'
+                    AND pg_catalog.pg_get_indexdef(i.indexrelid,2,true)='reserved_at' AND pg_catalog.pg_get_indexdef(i.indexrelid,3,true)='execution_id'
+                    AND pg_catalog.pg_get_expr(i.indpred,i.indrelid)=e.predicate
+            ))
             """, connection, transaction);
+        command.Parameters.AddWithValue(version);
         if (!Equals(await command.ExecuteScalarAsync(cancellationToken), true))
             throw InvalidHistory("DB의 대회 운영 스키마가 현재 빌드와 일치하지 않습니다.");
     }

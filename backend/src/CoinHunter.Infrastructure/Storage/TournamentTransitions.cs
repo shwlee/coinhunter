@@ -17,7 +17,7 @@ public static class TournamentTransitions
         // Preserve every input already used by a physical execution. During
         // qualification the bracket can be extended by adding new rounds,
         // groups and fixtures without rewriting any completed games.
-        if (state.Attempts.Count > 0)
+        if (state.Attempts.Any(a => a.Purpose == "official"))
         {
             var previous = state.Plan;
             TournamentRecords.Require(previous.SubmissionDeadline == plan.SubmissionDeadline && previous.StartsAt == plan.StartsAt,
@@ -30,10 +30,13 @@ public static class TournamentTransitions
             Preserve(previous.Slots, plan.Slots, s => s.Id);
             Preserve(previous.Maps, plan.Maps, m => m.Id);
             Preserve(previous.Fixtures, plan.Fixtures, f => f.Id);
-            if (state.Attempts.Any(a => a.Purpose == "official"))
-                TournamentRecords.Require(plan.Entries.Length == previous.Entries.Length && plan.Submissions.Length == previous.Submissions.Length,
-                    "공식 실행이 시작된 대회의 출전본을 추가하거나 변경할 수 없습니다.");
+            TournamentRecords.Require(plan.Entries.Length == previous.Entries.Length && plan.Submissions.Length == previous.Submissions.Length,
+                "공식 실행이 시작된 대회의 출전본을 추가하거나 변경할 수 없습니다.");
         }
+        // v7 trials referenced the current plan. Materialize their original
+        // inputs before allowing a draft edit, including trials still running.
+        foreach (var attempt in state.Attempts.Where(a => a.Purpose == "test" && a.TestInputs is null).ToArray())
+            Replace(state, attempt with { TestInputs = new(state.Execution(attempt), state.FrozenSources(attempt)) });
         state.Plan = plan;
         return state.Revision + 1;
     }
@@ -61,6 +64,8 @@ public static class TournamentTransitions
             ?? throw new ServiceFault(404, "대회 차전을 찾을 수 없습니다.");
         if (purpose == "official")
         {
+            if (state.Event is not null) TournamentRecords.Require(state.Event.ClosedAt.HasValue &&
+                state.Plan.Submissions.All(s => state.ConfirmedEntries.ContainsKey(s.EntryId)), "참가 접수를 먼저 확정하세요.");
             TournamentRecords.Require(now >= state.Plan.StartsAt && state.Plan.Entries.Length >= 8 &&
                 state.Plan.Submissions.Length >= 8, "공식 경기 시작 조건을 확인하세요.");
             TournamentRecords.Require(!state.Decisions.Any(d => d.GroupId == fixture.GroupId) &&
@@ -110,6 +115,7 @@ public static class TournamentTransitions
         var attempt = new TournamentAttempt(Guid.NewGuid(), requestId, fixtureId, number, purpose, participants, "reserved", now,
             RecoveryRetries: recoveryRetries);
         ContractValidation.Execution(state.Execution(attempt), allowCSharpCandidate: true);
+        if (purpose == "test") attempt = attempt with { TestInputs = new(state.Execution(attempt), state.FrozenSources(attempt)) };
         state.Attempts.Add(attempt);
         return attempt;
     }
@@ -130,6 +136,27 @@ public static class TournamentTransitions
         var order = new[] { "reserved", "prepared", "running", "awaiting-records", "cancelling" };
         if (Array.IndexOf(order, status) < Array.IndexOf(order, attempt.State)) status = attempt.State;
         Replace(state, attempt with { State = status, RetryAfter = retryAfter, Reason = reason });
+    }
+
+    public static void RequestReview(TournamentState state, Guid executionId, string reason, bool fenceRequired)
+    {
+        var attempt = Attempt(state, executionId);
+        if (!TournamentRecords.Pending(attempt)) return;
+        Replace(state, attempt with { State = fenceRequired ? "cancelling" : "needs-review", ReviewReason = reason, Reason = reason,
+            RetryAfter = null });
+    }
+
+    public static void Finalized(TournamentState state, Guid executionId)
+    {
+        var attempt = Attempt(state, executionId);
+        if (TournamentRecords.PendingFinalization(attempt))
+            Replace(state, attempt with { FinalizationComplete = true, RetryAfter = null });
+    }
+
+    public static void RetryFinalization(TournamentState state, Guid executionId, DateTimeOffset retryAfter)
+    {
+        var attempt = Attempt(state, executionId);
+        if (TournamentRecords.PendingFinalization(attempt)) Replace(state, attempt with { RetryAfter = retryAfter });
     }
 
     public static void RequireRecordIdentity(TournamentState state, TournamentAttempt attempt, GameRecordHeader record)
@@ -169,10 +196,11 @@ public static class TournamentTransitions
             return Disposition("ignored");
         if (attempt.Purpose != "official")
         {
-            if (TournamentRecords.Pending(attempt)) Replace(state, attempt with { State = "test-finished", CleanupConfirmed = true, RetryAfter = null });
+            if (TournamentRecords.Pending(attempt) || attempt.State == "needs-review" && !attempt.CleanupConfirmed)
+                Replace(state, attempt with { State = "test-finished", CleanupConfirmed = true, RetryAfter = null, Reason = null });
             return Disposition("test");
         }
-        if (attempt.State is "invalid" or "needs-review")
+        if (attempt.State == "invalid" || attempt.State == "needs-review" && attempt.CleanupConfirmed)
             return Disposition("ignored");
         bool completeScoreRecord = record.Ingestion?.Status is "complete" or "recording-unverified";
         bool verified = stored.Verification == "verified" &&
@@ -184,6 +212,13 @@ public static class TournamentTransitions
             "게임 DB에서 점수가 검증되지 않았습니다.");
         ContractValidation.FinalResult(stored.Result with { ResultVersion = 1 }, state.Execution(attempt), privateTiming: true);
         var fixture = state.Plan.Fixtures.Single(f => f.Id == attempt.FixtureId);
+        if (fixture.Kind == "tiebreak" && attempt.Result is null && OverlappingTiebreaks(state, fixture.GroupId,
+            attempt.Participants.Where(p => p.Tournament?.SubmissionId.HasValue == true).Select(p => p.Tournament!.SubmissionId!.Value).ToHashSet())
+            .Any(other => other.ExecutionId != executionId && other.State == "accepted"))
+        {
+            Replace(state, attempt with { State = "invalid", CleanupConfirmed = true, Reason = "duplicate-tiebreak", RetryAfter = null });
+            return Disposition("ignored");
+        }
         var players = attempt.Participants.Select(player =>
         {
             var binding = player.Tournament!;
@@ -222,9 +257,9 @@ public static class TournamentTransitions
         var attempt = Attempt(state, executionId);
         if (!TournamentRecords.Pending(attempt)) return null;
         TournamentRecords.Require(cleanupConfirmed, "이전 실행의 종료를 확인해야 합니다.");
-        bool retry = attempt.Purpose == "official" && attempt.RecoveryRetries < maxAutomaticRetries;
-        Replace(state, attempt with { State = retry ? "invalid" : attempt.Purpose == "test" ? "test-finished" : "needs-review",
-            CleanupConfirmed = true, Reason = reason, RetryAfter = null });
+        bool retry = attempt.Purpose == "official" && attempt.ReviewReason is null && attempt.RecoveryRetries < maxAutomaticRetries;
+        Replace(state, attempt with { State = retry ? "invalid" : attempt.Purpose == "test" && attempt.ReviewReason is null ? "test-finished" : "needs-review",
+            CleanupConfirmed = true, Reason = attempt.ReviewReason ?? reason, RetryAfter = null });
         return retry ? Reserve(state, attempt.FixtureId, Guid.NewGuid(), "official", now, attempt.RecoveryRetries + 1) : null;
     }
 
@@ -266,10 +301,17 @@ public static class TournamentTransitions
         int rank = 1 + scores.Values.Count(s => s > score);
         TournamentRecords.Require(rank <= (round.Kind == "final" ? 1 : group.AdvanceCount) &&
             scores.Count(p => p.Value == score) == selected.Length, "진출 또는 순위 배정에 해당하는 모든 동점자를 포함해야 합니다.");
-        TournamentRecords.Require(!state.Attempts.Any(a => a.Purpose == "official" && a.State == "accepted" &&
-            state.Plan.Fixtures.Any(f => f.Id == a.FixtureId && f.GroupId == group.Id && f.Kind == "tiebreak") &&
-            a.Result!.Players.Any(p => p.EntryId.HasValue && selected.Contains(p.EntryId.Value))),
-            "동점자 결정전은 이미 완료되었습니다.");
+        var selectedSubmissions = state.Plan.Submissions.Where(s => selected.Contains(s.EntryId)).Select(s => s.Id).ToHashSet();
+        TournamentRecords.Require(!OverlappingTiebreaks(state, group.Id, selectedSubmissions)
+            .Any(a => TournamentRecords.Pending(a) || a.State is "accepted" or "needs-review"),
+            "동일 동점자의 결정전이 이미 예약되었거나 완료되었습니다.");
+    }
+
+    private static IEnumerable<TournamentAttempt> OverlappingTiebreaks(TournamentState state, Guid groupId, HashSet<Guid> submissions)
+    {
+        var fixtures = state.Plan.Fixtures.Where(f => f.GroupId == groupId && f.Kind == "tiebreak").Select(f => f.Id).ToHashSet();
+        return state.Attempts.Where(a => a.Purpose == "official" && fixtures.Contains(a.FixtureId) &&
+            a.Participants.Any(p => p.Tournament?.SubmissionId is { } submission && submissions.Contains(submission)));
     }
     private static TournamentAttempt? Accepted(TournamentState state, Guid groupId, string kind, int leg)
     {

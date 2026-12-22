@@ -1,0 +1,335 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using CoinHunter.Contracts;
+using CoinHunter.Infrastructure;
+using CoinHunter.Infrastructure.Storage;
+
+namespace CoinHunter.Operations.Api.Services;
+
+public sealed record TournamentSettingsRequest(Guid Id, long ExpectedRevision, string Name, string Description,
+    DateTimeOffset OpensAt, DateTimeOffset SubmissionDeadline, DateTimeOffset StartsAt, int? Capacity);
+public sealed record TournamentMapAssignmentRequest(string Round, string Kind, int Leg, string MapId, int Revision,
+    bool BlackMatter, bool DestroyWalls, uint Seed);
+public sealed record TournamentSubmitRequest(Guid RequestId, Guid AlgorithmId, int Revision);
+public sealed record TournamentTestRequest(Guid RequestId, Guid AlgorithmId, int Revision, string MapId, int MapRevision,
+    int PlayerCount, int StartSlot, string CharacterId, bool BlackMatter, bool DestroyWalls, uint Seed);
+
+public sealed class TournamentEventService(ITournamentStore store, TournamentCoordinator coordinator, AccountService accounts,
+    AlgorithmValidationService validation, AlgorithmLanguages languages, GameContent content, ITournamentExecutionGateway execution)
+{
+    private static readonly string[] RoundKinds = ["qualifier", "round16", "quarterfinal", "semifinal", "final"];
+    private static Guid StableId(params string[] parts) => new(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('/', parts)))[..16]);
+    private static void Require(bool condition, string message, int status = 400)
+    { if (!condition) throw new ServiceFault(status, message); }
+
+    public async Task<TournamentState> Get(Guid id, bool admin, CancellationToken token)
+    {
+        var state = await store.GetAsync(id, token);
+        if (state?.Event is null || !admin && !state.Event.Published) throw new ServiceFault(404, "대회를 찾을 수 없습니다.");
+        if (state.Event.ClosedAt is null && DateTimeOffset.UtcNow >= state.Plan.SubmissionDeadline &&
+            (state.Event.Published || state.Plan.Submissions.Length > 0))
+        {
+            await store.ChangeAsync(id, s => TournamentEventTransitions.Close(s, DateTimeOffset.UtcNow), token);
+            state = (await store.GetAsync(id, token))!;
+            if (!admin && state.Event?.Published != true) throw new ServiceFault(404, "대회를 찾을 수 없습니다.");
+        }
+        return state;
+    }
+
+    public async Task<TournamentState[]> List(bool admin, CancellationToken token) =>
+        (await store.ListAsync(token)).Where(s => s.Event is not null && (admin || s.Event.Published))
+            .OrderByDescending(s => s.Plan.StartsAt).ToArray();
+
+    public async Task<TournamentState> Create(Guid admin, TournamentSettingsRequest input, CancellationToken token)
+    {
+        Require(input.Id != Guid.Empty && !string.IsNullOrWhiteSpace(input.Name) && input.Name.Trim().Length <= 128, "대회 이름을 확인하세요.");
+        var existing = await store.GetAsync(input.Id, token);
+        if (existing is not null)
+        {
+            Require(existing.Plan.AdministratorId == admin && existing.Event is not null, "이미 사용된 대회 ID입니다.", 409);
+            return existing;
+        }
+        var settings = new TournamentEventSettings(input.Description ?? "", input.OpensAt, input.Capacity);
+        var rounds = RoundKinds.Select((kind, index) => new TournamentRound(StableId(input.Id.ToString(), kind), kind, index)).ToArray();
+        var bots = new List<TournamentBot>();
+        for (int i = 0; i < 3; i++)
+        {
+            var id = StableId(input.Id.ToString(), "bot", i.ToString());
+            bots.Add(new(id, $"봇 {i + 1}", "javascript", await coordinator.FreezeBot(id, token)));
+        }
+        var plan = new TournamentPlan(input.Id, admin, input.Name.Trim(), input.SubmissionDeadline, input.StartsAt,
+            [], [], bots.ToArray(), rounds, [], [], [], []);
+        await store.CreateAsync(plan, token, settings);
+        return await Get(input.Id, true, token);
+    }
+
+    public async Task SaveSettings(Guid id, TournamentSettingsRequest input, CancellationToken token)
+    {
+        await store.ChangeAsync(id, state =>
+        {
+            var old = TournamentEventTransitions.Event(state);
+            TournamentEventTransitions.RequireDraftRevision(state, input.ExpectedRevision);
+            Require(!string.IsNullOrWhiteSpace(input.Name) && input.Name.Trim().Length <= 128, "대회 이름을 확인하세요.");
+            TournamentEventTransitions.Close(state, DateTimeOffset.UtcNow);
+            old = TournamentEventTransitions.Event(state);
+            Require(old.ClosedAt is null || (input.OpensAt == old.OpensAt && input.SubmissionDeadline == state.Plan.SubmissionDeadline &&
+                input.Capacity == old.Capacity), "마감된 모집 조건은 변경할 수 없습니다.", 409);
+            Require(input.Capacity is null || input.Capacity >= state.Plan.Entries.Length, "이미 신청한 인원보다 작은 정원은 설정할 수 없습니다.", 409);
+            var plan = state.Plan with { Name = input.Name.Trim(), SubmissionDeadline = input.SubmissionDeadline, StartsAt = input.StartsAt };
+            var settings = old with { Description = input.Description ?? "", OpensAt = input.OpensAt, Capacity = input.Capacity };
+            TournamentEventTransitions.ValidateSettings(plan, settings);
+            TournamentTransitions.Configure(state, plan, state.Revision);
+            state.Event = settings;
+            state.EventRevision++;
+            return true;
+        }, token);
+    }
+
+    public Task Publish(Guid id, bool published, long revision, CancellationToken token) => store.ChangeAsync(id, state =>
+    {
+        var settings = TournamentEventTransitions.Event(state);
+        Require(state.EventRevision == revision, "대회 설정이 변경되었습니다. 다시 조회하세요.", 409);
+        if (published && settings.ClosedAt is null) Require(DateTimeOffset.UtcNow < state.Plan.SubmissionDeadline, "모집 마감 시각을 확인하세요.");
+        state.Event = settings with { Published = published };
+        state.EventRevision++;
+        return true;
+    }, token);
+
+    public static string Status(TournamentState state, DateTimeOffset now)
+    {
+        var settings = TournamentEventTransitions.Event(state);
+        if (settings.ClosedAt.HasValue || now >= state.Plan.SubmissionDeadline)
+            return state.Plan.Submissions.Length < 8 ? "cancelled" : "closed";
+        return now < settings.OpensAt ? "scheduled" : "recruiting";
+    }
+
+    public static object PublicSummary(TournamentState state) => new
+    {
+        id = state.Plan.Id, name = state.Plan.Name, description = state.Event!.Description, opensAt = state.Event.OpensAt,
+        submissionDeadline = state.Plan.SubmissionDeadline, startsAt = state.Plan.StartsAt, capacity = state.Event.Capacity,
+        participants = state.Plan.Submissions.Length, status = Status(state, DateTimeOffset.UtcNow)
+    };
+
+    public static object? MySubmission(TournamentState state, Guid user)
+    {
+        var entry = state.Plan.Entries.SingleOrDefault(e => e.UserId == user);
+        var submission = entry is null ? null : state.Plan.Submissions.SingleOrDefault(s => s.EntryId == entry.Id);
+        return submission is null ? null : SubmissionView(submission, state.ConfirmedEntries.ContainsKey(entry!.Id) ||
+            DateTimeOffset.UtcNow >= state.Plan.SubmissionDeadline, true);
+    }
+
+    private static object SubmissionView(TournamentSubmission s, bool confirmed, bool current) => new
+    {
+        s.Id, s.AlgorithmId, s.Revision, s.Name, s.Language, s.SubmittedAt, s.SubmissionOrder, confirmed, current
+    };
+
+    public static object AdminDetail(TournamentState state) => new
+    {
+        summary = PublicSummary(state), revision = state.EventRevision, published = state.Event!.Published, state.Event.ClosedAt,
+        maps = state.PrivateMaps.Select(MapSummary),
+        assignments = state.Plan.Maps.Select(m => new { m.Id, round = state.Plan.Rounds.Single(r => r.Id == m.RoundId).Kind,
+            m.Kind, m.Leg, mapId = m.Map.Id, revision = m.Map.Revision, m.BlackMatter, m.DestroyWalls, m.Seed }),
+        participants = state.Plan.Entries.Select(e => new { e.Id, e.Nickname, submission = MySubmission(state, e.UserId) }),
+        tests = state.Attempts.Where(a => a.Purpose == "test").Select(a => new { a.ExecutionId, a.State, a.Reason, a.ReservedAt,
+            mapId = state.Execution(a).Map.Id, mapRevision = state.Execution(a).Map.Revision })
+    };
+
+    private static object MapSummary(JsonObject map) => new
+    {
+        id = map.Text("id"), name = map.Text("name"), description = map.Text("description"), columns = map.Int("columns"), rows = map.Int("rows"),
+        draftRevision = map.Int("revision"), publishedRevision = (int?)null, enabled = false, source = "custom"
+    };
+
+    private static JsonObject PrivateMap(TournamentState state, string mapId) => state.PrivateMaps.SingleOrDefault(m => m.Text("id") == mapId)
+        ?? throw new ServiceFault(404, "대회 전용 맵을 찾을 수 없습니다.");
+
+    public async Task<object> Maps(Guid id, CancellationToken token) => new { maps = (await Get(id, true, token)).PrivateMaps.Select(MapSummary) };
+    public async Task<object> Map(Guid id, string mapId, CancellationToken token)
+    {
+        var map = PrivateMap(await Get(id, true, token), mapId);
+        return new { map, state = MapSummary(map) };
+    }
+
+    public Task<object> SaveMap(Guid id, string? mapId, JsonObject input, CancellationToken token) => store.ChangeAsync<object>(id, state =>
+    {
+        TournamentEventTransitions.Event(state);
+        Require(!state.Attempts.Any(a => a.Purpose == "official"), "공식 경기 시작 후 전용 맵을 편집할 수 없습니다.", 409);
+        var previous = mapId is null ? null : PrivateMap(state, mapId);
+        Require(previous is null || input.Int("expectedRevision", -1) == previous.Int("revision"), "맵 버전이 변경되었습니다.", 409);
+        var map = new JsonObject { ["schemaVersion"] = 1, ["id"] = mapId ?? "event-map-" + Guid.NewGuid().ToString("N"),
+            ["revision"] = (previous?.Int("revision") ?? 0) + 1, ["name"] = input.Text("name").Trim(), ["description"] = input.Text("description"),
+            ["columns"] = input.Int("columns"), ["rows"] = input.Int("rows"), ["tiles"] = input["tiles"]?.DeepClone(),
+            ["settings"] = input["settings"]?.DeepClone() ?? previous?["settings"]?.DeepClone() ?? content.Defaults };
+        MapRules.Validate(map, content, false);
+        if (previous is not null) state.PrivateMaps.Remove(previous);
+        state.PrivateMaps.Add(map);
+        state.EventRevision++;
+        return new { map, state = MapSummary(map) };
+    }, token);
+
+    private MapSnapshot Snapshot(JsonObject map)
+    {
+        MapRules.Validate(map, content, true);
+        return new() { Id = map.Text("id"), Revision = map.Int("revision"), Columns = map.Int("columns"), Rows = map.Int("rows"),
+            Tiles = map["tiles"]!.AsArray().Select(tile => tile!.GetValue<int>()).ToArray(), Settings = JsonSerializer.SerializeToElement(map["settings"], Protocol.JsonOptions) };
+    }
+
+    public Task SaveSchedule(Guid id, long revision, TournamentMapAssignmentRequest[] assignments, CancellationToken token) => store.ChangeAsync(id, state =>
+    {
+        TournamentEventTransitions.Event(state);
+        TournamentEventTransitions.RequireDraftRevision(state, revision);
+        var maps = assignments.Select(a =>
+        {
+            var round = state.Plan.Rounds.SingleOrDefault(r => r.Kind == a.Round) ?? throw new ServiceFault(400, "라운드를 확인하세요.");
+            int legs = round.Kind == "quarterfinal" ? 2 : round.Kind is "semifinal" or "final" ? 3 : 1;
+            Require(a.Leg > 0 && (round.Kind == "qualifier" ? a.Kind == "qualifier" && a.Leg == 1 :
+                a.Kind == "regular" && a.Leg <= legs || a.Kind == "tiebreak"), "차전 번호를 확인하세요.");
+            var map = PrivateMap(state, a.MapId);
+            var retained = state.Plan.Maps.SingleOrDefault(m => m.RoundId == round.Id && m.Kind == a.Kind && m.Leg == a.Leg &&
+                m.Map.Id == a.MapId && m.Map.Revision == a.Revision);
+            Require(map.Int("revision") == a.Revision || retained is not null, "대회 맵 버전이 변경되었습니다.", 409);
+            return new TournamentMap(StableId(id.ToString(), a.Round, a.Kind, a.Leg.ToString()), round.Id, a.Kind, a.Leg,
+                retained?.Map ?? Snapshot(map), a.BlackMatter, a.DestroyWalls, a.Seed);
+        }).ToArray();
+        Require(maps.Select(m => m.Map.Id).Distinct().Count() == maps.Length, "한 전용 맵은 한 차전 또는 결정전 풀에만 배정할 수 있습니다.");
+        TournamentTransitions.Configure(state, state.Plan with { Maps = maps }, state.Revision);
+        state.EventRevision++;
+        return true;
+    }, token);
+
+    private async Task<(JsonObject Algorithm, SourceReference Source, string Language)> ReadApproved(Guid user, Guid algorithm, int revision)
+    {
+        var code = await accounts.Algorithm(user.ToString(), algorithm.ToString());
+        var language = code.Text("language", "javascript"); languages.Require(language, true);
+        var check = code["validation"] as JsonObject;
+        Require(code.Int("revision") == revision && revision > 0, "선택한 코드 버전이 변경되었습니다.", 409);
+        Require(check is not null && check.Text("state") is "passed" or "warning" && check.Text("version") == validation.VersionFor(language) &&
+            check.Text("sourceHash") == code.Text("sourceHash") && (language != "csharp" || check.Bool("executionAllowed")),
+            "현재 버전의 코드 검사를 먼저 통과하세요.", 409);
+        var source = await accounts.Sources.Describe(Guid.Parse(code.Text("sourceKey")), language);
+        Require(source.Sha256 == code.Text("sourceHash"), "저장된 코드의 무결성을 확인할 수 없습니다.", 409);
+        return (code, source, language);
+    }
+
+    public async Task<object> Submit(Guid id, Guid user, string nickname, TournamentSubmitRequest input, CancellationToken token)
+    {
+        Require(input.RequestId != Guid.Empty && input.AlgorithmId != Guid.Empty && input.Revision > 0, "제출 요청을 확인하세요.");
+        var initial = await Get(id, false, token);
+        var previous = TournamentEventTransitions.Receipt(initial, user, input.RequestId, input.AlgorithmId.ToString(), input.Revision);
+        if (previous is not null) return ReceiptView(initial, previous);
+        TournamentEventTransitions.RequireSubmissionOpen(initial, user, DateTimeOffset.UtcNow);
+        var (code, source, language) = await ReadApproved(user, input.AlgorithmId, input.Revision);
+        var submissionId = StableId(id.ToString(), user.ToString(), input.RequestId.ToString(), "submission");
+        var pinned = await coordinator.FreezeSource(submissionId, source, language, token);
+        return await store.ChangeAsync(id, state =>
+        {
+            var receipt = TournamentEventTransitions.Submit(state, user, nickname, input.RequestId, submissionId,
+                input.AlgorithmId.ToString(), input.Revision, code.Text("name"), language, pinned, DateTimeOffset.UtcNow);
+            return ReceiptView(state, receipt);
+        }, token);
+    }
+
+    private static object ReceiptView(TournamentState state, TournamentSubmissionReceipt receipt)
+    {
+        bool current = state.Plan.Submissions.Any(s => s.Id == receipt.Submission.Id);
+        return SubmissionView(receipt.Submission, current && state.ConfirmedEntries.ContainsKey(receipt.Submission.EntryId), current);
+    }
+
+    public Task<object?> Confirm(Guid id, Guid user, Guid submissionId, CancellationToken token) => store.ChangeAsync(id, state =>
+    {
+        if (state.Event?.Published != true) throw new ServiceFault(404, "대회를 찾을 수 없습니다.");
+        TournamentEventTransitions.Confirm(state, user, submissionId, DateTimeOffset.UtcNow);
+        return MySubmission(state, user);
+    }, token);
+
+    public async Task<TournamentBanner?> Banner(bool admin, CancellationToken token)
+    {
+        var banner = await store.GetBannerAsync(token);
+        if (banner is null || admin) return banner;
+        return (await store.GetAsync(banner.TournamentId, token))?.Event?.Published == true ? banner : null;
+    }
+
+    public Task SetBanner(TournamentBanner? banner, CancellationToken token)
+    {
+        if (banner is not null)
+        {
+            Require(!string.IsNullOrWhiteSpace(banner.Title) && banner.Title.Length <= 128, "배너 제목을 확인하세요.");
+            if (!string.IsNullOrEmpty(banner.ImageData))
+            {
+                var separator = banner.ImageData.IndexOf(',');
+                Require(separator > 0 && banner.ImageData.Length <= 2 * 1024 * 1024, "배너 이미지 크기 또는 형식을 확인하세요.");
+                var type = banner.ImageData[..separator];
+                byte[] bytes;
+                try { bytes = Convert.FromBase64String(banner.ImageData[(separator + 1)..]); }
+                catch (FormatException) { throw new ServiceFault(400, "배너 이미지 형식을 확인하세요."); }
+                Require(type switch { "data:image/png;base64" => bytes.AsSpan().StartsWith(new byte[] {137,80,78,71,13,10,26,10}),
+                    "data:image/jpeg;base64" => bytes.AsSpan().StartsWith(new byte[] {255,216,255}),
+                    "data:image/webp;base64" => bytes.Length >= 12 && bytes.AsSpan(0,4).SequenceEqual("RIFF"u8) && bytes.AsSpan(8,4).SequenceEqual("WEBP"u8),
+                    _ => false }, "PNG, JPEG 또는 WebP 배너 이미지를 선택하세요.");
+            }
+        }
+        return store.SetBannerAsync(banner, token);
+    }
+
+    public async Task<Guid> StartTest(Guid id, Guid admin, TournamentTestRequest input, CancellationToken token)
+    {
+        Require(input.RequestId != Guid.Empty && input.PlayerCount is 2 or 4 && input.StartSlot is >= 0 and <= 3 &&
+            input.CharacterId is "pengko" or "nyangtami" or "dino" or "lumi", "시험 경기 설정을 확인하세요.");
+        var requestId = StableId(id.ToString(), admin.ToString(), "test", input.RequestId.ToString());
+        var initial = await Get(id, true, token);
+        if (initial.Attempts.SingleOrDefault(a => a.RequestId == requestId) is { } previous) return CheckTestRetry(previous, input);
+        var (_, source, language) = await ReadApproved(admin, input.AlgorithmId, input.Revision);
+        var pinned = await coordinator.FreezeSource(StableId(requestId.ToString(), "source"), source, language, token);
+        return await store.ChangeAsync(id, state =>
+        {
+            if (state.Attempts.SingleOrDefault(a => a.RequestId == requestId) is { } found) return CheckTestRetry(found, input);
+            var map = PrivateMap(state, input.MapId);
+            var assigned = state.Plan.Maps.SingleOrDefault(m => m.Map.Id == input.MapId && m.Map.Revision == input.MapRevision);
+            Require(map.Int("revision") == input.MapRevision || assigned is not null, "시험할 맵 버전이 변경되었습니다.", 409);
+            var sources = new[] { pinned }.Concat(state.Plan.Bots.Take(input.PlayerCount - 1).Select(b => b.Source)).ToArray();
+            var slots = new[] { input.StartSlot }.Concat(Enumerable.Range(0, 4).Where(s => s != input.StartSlot)).ToArray();
+            var participants = sources.Select((s, index) => new ParticipantRequest
+            {
+                PlayerId = index, RunId = Guid.NewGuid(), Language = index == 0 ? language : state.Plan.Bots[index - 1].Language,
+                Source = s with { SourceKey = Guid.NewGuid() }, StartSlot = slots[index], CharacterId = index == 0 ? input.CharacterId : "kobi",
+                Tournament = new(Guid.NewGuid(), index == 0 ? pinned.SourceKey : null, index == 0 ? null : state.Plan.Bots[index - 1].Id)
+            }).ToArray();
+            var executionId = Guid.NewGuid();
+            var request = new ExecutionRequest { ContractVersion = Protocol.Version, RequestId = requestId, MatchId = executionId,
+                Scope = new() { Kind = "user", SubjectId = admin }, Map = assigned?.Map ?? Snapshot(map), Participants = participants,
+                Options = new() { Mode = "tournament", BlackMatter = input.BlackMatter, DestroyWalls = input.DestroyWalls },
+                Tournament = new(id, requestId, 1, "test", input.Seed) };
+            ContractValidation.Execution(request, allowCSharpCandidate: true);
+            state.Attempts.Add(new(executionId, requestId, requestId, 1, "test", participants, "reserved", DateTimeOffset.UtcNow,
+                TestInputs: new(request, sources, input.AlgorithmId, input.Revision)));
+            return executionId;
+        }, token);
+    }
+
+    private static Guid CheckTestRetry(TournamentAttempt attempt, TournamentTestRequest input)
+    {
+        var frozen = attempt.TestInputs;
+        Require(frozen is not null && frozen.AlgorithmId == input.AlgorithmId && frozen.AlgorithmRevision == input.Revision &&
+            frozen.Request.Map.Id == input.MapId && frozen.Request.Map.Revision == input.MapRevision && frozen.Request.Participants.Length == input.PlayerCount &&
+            frozen.Request.Participants[0].StartSlot == input.StartSlot && frozen.Request.Participants[0].CharacterId == input.CharacterId &&
+            frozen.Request.Options.BlackMatter == input.BlackMatter && frozen.Request.Options.DestroyWalls == input.DestroyWalls &&
+            frozen.Request.Tournament?.Seed == input.Seed, "시험 경기 요청 ID가 충돌합니다.", 409);
+        return attempt.ExecutionId;
+    }
+
+    public async Task<TournamentAttempt> RequireTest(Guid id, Guid executionId, CancellationToken token) =>
+        (await Get(id, true, token)).Attempts.SingleOrDefault(a => a.ExecutionId == executionId && a.Purpose == "test")
+            ?? throw new ServiceFault(404, "시험 경기를 찾을 수 없습니다.");
+
+    public async Task<object> TestStatus(Guid id, Guid executionId, CancellationToken token)
+    {
+        var attempt = await RequireTest(id, executionId, token);
+        JsonObject? view = null;
+        try { view = await execution.View(executionId, token); }
+        catch (ServiceFault f) when (f.Code == Protocol.ExecutionRecoveryQuarantinedCode) { }
+        var record = await execution.Record(executionId, token);
+        return new { attempt.State, attempt.Reason, engineState = view?.Text("state"), snapshot = view?["snapshot"], result = record?.Result?.Result };
+    }
+}

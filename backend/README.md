@@ -143,7 +143,11 @@ Execution.Host의 서비스 인증이 필요한 내부 조회 API는 다음과 �
 
 운영 서비스의 `TournamentCoordinator`는 대회 경기 통지를 조회하고, 정확한 결과 버전·실행 요청을 대조하여 운영 DB에 채택한 후 `POST /internal/v1/game-records/notifications/ack`에 조회한 통지 객체를 보내 수신을 확인한다. 동일한 확인을 재전송해도 결과 및 통지 ID는 보존된다. 시간이 누락되더라도 영속 종료 이벤트와 턴 기록으로 점수가 검증된 경기에는 `ScoreVerified`를 기록한다.
 
-대회 운영 스키마 v7은 `tournaments`, `tournament_execution_refs`, `tournament_notice_receipts`를 추가한다. `npm --prefix backend run maintenance -- migrate-postgres`로 적용하며 독립 게임 DB는 v3을 유지한다. 고정 출전 파일은 운영 데이터 경로 아래 `tournament-sources`에서 관리하므로 운영 DB와 원문 보관 경로를 함께 백업한다. 대회별 메모리·CPU·프로세스 그룹은 `Backend:Tournaments:GameMemoryMiB`(4096), `GameCpuRate`(10000), `GameProcesses`(Windows 5/Linux 640) 설정을 적용한다. `Backend:Tournaments:AutomaticRecoveryRetries`의 기본값은 1이다.
+대회 운영 스키마 v7은 `tournaments`, `tournament_execution_refs`, `tournament_notice_receipts`를 추가한다. v8은 `finalization_pending`과 조회 인덱스를 추가하여 이전에 종료된 실행의 종료 확인 및 임시 코드 정리를 복구한다. `npm --prefix backend run maintenance -- migrate-postgres`로 적용하며 게임 DB 스키마는 v3이다. 고정 출전 파일은 운영 데이터 경로 아래 `tournament-sources`에서 관리하므로 운영 DB와 원문 보관 경로를 함께 백업한다. 대회별 메모리·CPU·프로세스 그룹은 `Backend:Tournaments:GameMemoryMiB`(4096), `GameCpuRate`(10000), `GameProcesses`(Windows 5/Linux 640) 설정을 적용한다. `Backend:Tournaments:AutomaticRecoveryRetries`의 기본값은 1이다.
+
+대회 준비 요청은 실행 ID를 영속 등록한 직후 202와 현재 상태를 반환한다. 운영 서비스는 상태 조회로 준비 완료를 확인한 뒤 시작을 요청한다. 대회 전체 준비에 대한 20초/120초 고정 기한은 제거했으며 컴파일·개별 실행기 및 호출의 자원 제한과 감시, 명시적 중단 및 서비스 종료는 적용된다. 일반 경기 준비의 기존 API 경로는 JS 20초/C# 120초 기한을 사용한다. 공식 결과 수신 확인과 실행 종료 확인·임시 코드 정리는 별도 재시도로 처리한다. 영구적인 준비 오류는 입력 또는 자원 설정 확인이 필요한 상태로 기록하며, 종료가 확인된 실행의 교환 파일을 정리한다.
+
+이벤트전 운영 스키마 v9부터 홈 배너 선택을 `tournament_home_banner`에 저장한다. 운영 대회 JSONB에 모집 설정, 전용 맵, 제출 영수증, 조기·마감 확정 상태를 보관한다. `/admin/tournaments`의 관리자 API에서만 전용 맵·시험 경기 기록을 제공한다. `/events/{id}`는 사용자 인증 후 모집 정보와 본인의 확정 출전본 메타데이터에 접근한다. 동시 제출은 운영 DB 트랜잭션에서 순번을 배정하고 마감 시 선택된 버전을 잠근다. 대회 배너 및 시험 실행 경로도 기존 인증을 사용한다.
 
 2-A의 SQL 조회 예시는 다음과 같다.
 

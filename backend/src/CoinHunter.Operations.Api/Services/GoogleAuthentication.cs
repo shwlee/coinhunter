@@ -109,7 +109,16 @@ public sealed class GoogleAuthentication
     private readonly IGoogleIdentityVerifier verifier;
     private readonly int startsPerMinute = 60;
     private readonly int flowsPerAddress = 50;
-    private static readonly string[] Destinations = ["/", "/editor", "/game", "/admin", "/admin/maps", "/admin/maps/editor"];
+    private static readonly string[] Destinations = ["/", "/editor", "/game", "/admin", "/admin/maps", "/admin/maps/editor", "/events", "/admin/tournaments"];
+    public static bool IsDestination(string? path)
+    {
+        if (Destinations.Contains(path)) return true;
+        if (path is null) return false;
+        var segments = path.Split('/');
+        return segments.Length == 3 && segments[0] == "" && segments[1] == "events" && segments[2].Length == 36 && Guid.TryParseExact(segments[2], "D", out _) ||
+            (segments.Length == 4 || segments.Length == 6 && segments[4] == "maps" && segments[5] == "editor") &&
+            segments[0] == "" && segments[1] == "admin" && segments[2] == "tournaments" && segments[3].Length == 36 && Guid.TryParseExact(segments[3], "D", out _);
+    }
     public GoogleAuthentication(IConfiguration configuration, BackendSettings settings, SessionService sessions, AccountService accounts, IGoogleIdentityVerifier verifier)
     {
         this.configuration = configuration; this.settings = settings; this.sessions = sessions; this.accounts = accounts; this.verifier = verifier;
@@ -138,7 +147,7 @@ public sealed class GoogleAuthentication
     public string Begin(HttpContext context, string? next)
     {
         Enabled();
-        var target = Destinations.Contains(next) ? next! : "/";
+        var target = IsDestination(next) ? next! : "/";
         if (!string.Equals(context.Request.Host.Value, settings.PublicUrl.Authority, StringComparison.OrdinalIgnoreCase))
             return new Uri(settings.PublicUrl, "/api/auth/google/start?next=" + Uri.EscapeDataString(target)).AbsoluteUri;
         lock (gate)

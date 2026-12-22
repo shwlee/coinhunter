@@ -171,6 +171,11 @@ internal static class TournamentChecks
                 "Score adoption did not atomically populate the advancement slot.");
             Check(after.Notices.Count(n => n.ExecutionId == a.ExecutionId) == 1 && uncertain.Lost && gateway.AckCalls >= 2,
                 "Lost Operations commit or game acknowledgement duplicated official results.");
+            await Until(async () => TournamentTransitions.Attempt(await Read(plan.Id), a.ExecutionId).FinalizationComplete);
+            Check(gateway.FirstPrepareState == "accepted" && gateway.LostPrepareReply &&
+                gateway.ExecutionAcks.GetValueOrDefault(a.ExecutionId) >= 2 &&
+                a.Participants.All(p => !File.Exists(new FileSourceStore(settings.ExchangeRoot).PathFor(p.Source.SourceKey))),
+                "Preparation did not return independently or execution acknowledgement/source cleanup was lost after a retry.");
 
             var b = await coordinator.Queue(plan.Id, fixtureB.Id, Guid.NewGuid(), "official");
             await coordinator.Reconcile(default);
@@ -190,6 +195,10 @@ internal static class TournamentChecks
             await Until(async () => (await Read(plan.Id)).Decisions.Any(d => d.GroupId == second.Id) &&
                 (await games.PendingNotificationsAsync(tournamentOnly: true)).Length == 0);
             Check((await Read(plan.Id)).AssignedEntries[finalSlots[1].Id] == entries[2].Id, "Recovered execution did not fill the next slot.");
+            await Until(async () => TournamentTransitions.Attempt(await Read(plan.Id), b.ExecutionId).FinalizationComplete);
+            Check(gateway.ExecutionAcks.GetValueOrDefault(b.ExecutionId) >= 2 &&
+                b.Participants.All(p => !File.Exists(new FileSourceStore(settings.ExchangeRoot).PathFor(p.Source.SourceKey))),
+                "An invalidated attempt without an outbox notice did not retry cleanup.");
 
             // The same map's administrator trial can never become an official result.
             var trial = await coordinator.Queue(plan.Id, fixtureA.Id, Guid.NewGuid(), "test");
@@ -198,6 +207,80 @@ internal static class TournamentChecks
             var trialNotice = new GameResultNotification(trialRecord.Result!.NotificationId!.Value, trial.ExecutionId, 1, now);
             Check(await store.ChangeAsync(plan.Id, s => TournamentTransitions.Adopt(s, trial.ExecutionId, trialRecord, trialNotice, now)) == "test" &&
                 (await Read(plan.Id)).Decisions.Count == 2, "A test execution changed the official bracket.");
+
+            // A trial reserved before the official start retains its inputs even
+            // when the administrator removes its fixture and edits the draft.
+            var draft = plan with { Id = Guid.NewGuid(), StartsAt = now.AddHours(2), SubmissionDeadline = now.AddHours(1) };
+            await coordinator.Create(draft);
+            var draftTrial = await coordinator.Queue(draft.Id, fixtureA.Id, Guid.NewGuid(), "test");
+            var revisedId = Guid.NewGuid();
+            var revised = draft.Submissions[0] with { Id = revisedId, Revision = 2,
+                Source = await coordinator.FreezeSource(revisedId, idle, "javascript") };
+            var draftEdited = draft with { StartsAt = now.AddHours(3), Maps = [], Fixtures = [],
+                Submissions = [revised, ..draft.Submissions.Skip(1)] };
+            await coordinator.Configure(draftEdited, (await Read(draft.Id)).Revision);
+            await Until(async () => TournamentTransitions.Attempt(await Read(draft.Id), draftTrial.ExecutionId).FinalizationComplete);
+            var archivedTrial = (await games.GetAsync(draftTrial.ExecutionId))!;
+            Check(archivedTrial.Registration.Request.Tournament?.Seed == assignment.Seed &&
+                archivedTrial.Registration.Request.Participants[0].Tournament?.SubmissionId == draft.Submissions[0].Id &&
+                (await Read(draft.Id)).Plan.Maps.Length == 0 && (await Read(draft.Id)).Decisions.Count == 0,
+                "A draft edit rewrote, prevented or officially counted an already reserved test execution.");
+            await coordinator.Configure(draftEdited with { Name = "Draft after test" }, (await Read(draft.Id)).Revision);
+            var legacyDraft = new TournamentState(draft);
+            var legacyTrial = TournamentTransitions.Reserve(legacyDraft, fixtureA.Id, Guid.NewGuid(), "test", now) with { TestInputs = null };
+            legacyDraft.Attempts[0] = legacyTrial;
+            TournamentTransitions.Configure(legacyDraft, draftEdited, legacyDraft.Revision);
+            Check(legacyDraft.Execution(legacyDraft.Attempts[0]).Tournament?.Seed == assignment.Seed &&
+                legacyDraft.FrozenSources(legacyDraft.Attempts[0])[0] == draft.Submissions[0].Source,
+                "A pre-upgrade trial lost its original map or code after an edit.");
+
+            // Two maps for the same tied entrants cannot be reserved concurrently.
+            var tieMap1 = assignment with { Id = Guid.NewGuid(), Kind = "tiebreak", Leg = 1, Map = mapSnapshot with { Id = "tie-1" } };
+            var tieMap2 = assignment with { Id = Guid.NewGuid(), Kind = "tiebreak", Leg = 2, Map = mapSnapshot with { Id = "tie-2" } };
+            var tieFixture1 = fixtureA with { Id = Guid.NewGuid(), Kind = "tiebreak", Leg = 1, MapId = tieMap1.Id };
+            var tieFixture2 = fixtureA with { Id = Guid.NewGuid(), Kind = "tiebreak", Leg = 2, MapId = tieMap2.Id };
+            var tieState = new TournamentState(plan with { Maps = [assignment, tieMap1, tieMap2], Fixtures = [fixtureA, fixtureB, tieFixture1, tieFixture2] });
+            var tied = TournamentTransitions.Reserve(tieState, fixtureA.Id, Guid.NewGuid(), "official", now);
+            TournamentTransitions.Adopt(tieState, tied.ExecutionId, Synthetic(tieState.Execution(tied), verified: true, tie: true), null, now);
+            var decisionMatch = TournamentTransitions.Reserve(tieState, tieFixture1.Id, Guid.NewGuid(), "official", now);
+            await Reject(() => Task.FromResult(TournamentTransitions.Reserve(tieState, tieFixture2.Id, Guid.NewGuid(), "official", now)));
+            var replacement = TournamentTransitions.Invalidate(tieState, decisionMatch.ExecutionId, "server-shutdown", now, 1, true)!;
+            Check(replacement.FixtureId == tieFixture1.Id && replacement.ExecutionId != decisionMatch.ExecutionId,
+                "The tiebreak reservation blocked a legitimate replacement of the same fixture.");
+            await Reject(() => Task.FromResult(TournamentTransitions.Reserve(tieState, tieFixture2.Id, Guid.NewGuid(), "official", now)));
+            // A database written before the reservation fix could already have
+            // two live attempts. Only the first certified result may be adopted.
+            var legacyDuplicate = replacement with { ExecutionId = Guid.NewGuid(), RequestId = Guid.NewGuid(), FixtureId = tieFixture2.Id, Number = 1,
+                Participants = replacement.Participants.Select(p => p with { RunId = Guid.NewGuid(), Source = p.Source with { SourceKey = Guid.NewGuid() } }).ToArray() };
+            tieState.Attempts.Add(legacyDuplicate);
+            Check(TournamentTransitions.Adopt(tieState, replacement.ExecutionId, Synthetic(tieState.Execution(replacement), verified: true), null, now) == "accepted" &&
+                TournamentTransitions.Adopt(tieState, legacyDuplicate.ExecutionId, Synthetic(tieState.Execution(legacyDuplicate), verified: true), null, now) == "ignored" &&
+                TournamentTransitions.Attempt(tieState, legacyDuplicate.ExecutionId).State == "invalid",
+                "Two previously reserved tiebreak attempts were both accepted.");
+
+            // A definitive admission rejection is fenced and needs operator
+            // review, with all staged code removed after confirmed termination.
+            var rejectedPlan = plan with { Id = Guid.NewGuid() };
+            await coordinator.Create(rejectedPlan);
+            var rejected = await coordinator.Queue(rejectedPlan.Id, fixtureA.Id, Guid.NewGuid(), "official");
+            gateway.RejectPrepareId = rejected.ExecutionId;
+            await Until(async () => TournamentTransitions.Attempt(await Read(rejectedPlan.Id), rejected.ExecutionId).FinalizationComplete);
+            var rejectedState = await Read(rejectedPlan.Id);
+            Check(rejectedState.Attempts.Count == 1 && rejectedState.Attempts[0].State == "needs-review" &&
+                rejectedState.Attempts[0].CleanupConfirmed && gateway.RejectedPrepareCalls == 1 &&
+                rejected.Participants.All(p => !File.Exists(new FileSourceStore(settings.ExchangeRoot).PathFor(p.Source.SourceKey))),
+                "A permanent admission rejection retried or failed to fence and clean its exchange files.");
+
+            var missingId = Guid.NewGuid();
+            var missingSource = await coordinator.FreezeSource(missingId, idle, "javascript");
+            var missingPlan = plan with { Id = Guid.NewGuid(), Submissions =
+                [plan.Submissions[0] with { Id = missingId, Source = missingSource }, ..plan.Submissions.Skip(1)] };
+            await coordinator.Create(missingPlan);
+            var missing = await coordinator.Queue(missingPlan.Id, fixtureA.Id, Guid.NewGuid(), "official");
+            await new FileSourceStore(Path.Combine(settings.DataRoot, "tournament-sources"), preserveLanguageExtension: true).Delete(missingId);
+            await Until(async () => TournamentTransitions.Attempt(await Read(missingPlan.Id), missing.ExecutionId).FinalizationComplete);
+            Check((await Read(missingPlan.Id)).Attempts is [{ State: "needs-review", Reason: "frozen-source-unavailable" }],
+                "A missing immutable source was retried indefinitely or replaced by another execution.");
 
             // A four-player official fixture must support four C# entrants under
             // the same game resource profile as mixed and JavaScript fixtures.
@@ -244,6 +327,9 @@ internal static class TournamentChecks
             Check(TournamentTransitions.Attempt(await Read(qPlan.Id), q.ExecutionId).Result is { TimingVerified: false } scoreOnly &&
                 scoreOnly.Players.All(p => p.Timing is null) && (await Read(qPlan.Id)).Decisions.Count == 0,
                 "Score-only qualification fabricated timing or premature placement.");
+            await Until(async () => TournamentTransitions.Attempt(await Read(qPlan.Id), q.ExecutionId).FinalizationComplete);
+            Check(gateway.ExecutionAcks.GetValueOrDefault(q.ExecutionId) >= 2,
+                "A score-only accepted result lost its execution acknowledgement after failure.");
             var replayKey = Guid.NewGuid();
             var replay = await coordinator.ReplayForTiming(qPlan.Id, q.ExecutionId, replayKey, [entries[0].Id]);
             Check(replay.ExecutionId != q.ExecutionId &&
@@ -256,12 +342,26 @@ internal static class TournamentChecks
             Check(await store.ChangeAsync(qPlan.Id, state => TournamentTransitions.Adopt(state, replay.ExecutionId, recoveredRecord, recoveredNotice, now)) == "accepted",
                 "A sealed game DB result was discarded because its recovered host request was quarantined.");
             await Reject(() => coordinator.ReplayForTiming(plan.Id, a.ExecutionId, Guid.NewGuid(), [entries[0].Id]));
+
+            // A malformed response must not fault the hosted coordinator.
+            int polls = gateway.NotificationPolls;
+            gateway.MalformedNotification = true;
+            await coordinator.StartAsync(default);
+            try
+            {
+                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                while (gateway.NotificationPolls < polls + 2) await Task.Delay(100, deadline.Token);
+                Check(coordinator.ExecuteTask?.IsFaulted == false, "Malformed result notifications stopped the background worker.");
+            }
+            finally { await coordinator.StopAsync(default); }
+            await TournamentEventChecks.Run(root, mode, config, settings, content, accountDb, sources, store,
+                coordinator, gateway, backendSettings);
         }
         finally { await app.StopAsync(); await engine.StopAsync(default); await ingestion.StopAsync(default); await csharp.StopAsync(default); await hosts.StopAsync(default); }
         Console.WriteLine($"Tournament {mode}: {checks} checks passed, including real mixed-language execution, failed-attempt replacement and uncertain result commits.");
     }
 
-    private static GameRecordHeader Synthetic(ExecutionRequest request, bool verified)
+    private static GameRecordHeader Synthetic(ExecutionRequest request, bool verified, bool tie = false)
     {
         var at = DateTimeOffset.UtcNow;
         var state = new GameIngestionState(verified ? "complete" : "recording-unverified", null, null, at, ScoreVerified: true);
@@ -269,7 +369,7 @@ internal static class TournamentChecks
         {
             ContractVersion = 1, MatchId = request.MatchId, ResultVersion = 1, Outcome = "finished", Reason = "coins-collected",
             Recording = new() { Status = verified ? "complete" : "partial", Key = request.MatchId.ToString(), DurableThroughSeq = 10 },
-            Scores = request.Participants.Select(p => new ParticipantScore(p.PlayerId, 10 + p.PlayerId)).ToArray(),
+            Scores = request.Participants.Select(p => new ParticipantScore(p.PlayerId, tie ? 10 : 10 + p.PlayerId)).ToArray(),
             OfficialTiming = verified ? request.Participants.Select(p => new ParticipantOfficialTiming(p.PlayerId, p.RunId, 1, 1, 0, 1000, 1000)).ToArray() : null
         };
         return new(new(request, at), new("finished"), request.Participants.Select(p => new GameParticipant(p)).ToArray(), 10,
@@ -279,26 +379,67 @@ internal static class TournamentChecks
     private sealed class TestGateway(ITournamentExecutionGateway inner) : ITournamentExecutionGateway
     {
         public int AckCalls;
+        public Dictionary<Guid, int> ExecutionAcks { get; } = [];
+        public string? FirstPrepareState;
+        public bool LostPrepareReply;
+        public Guid RejectPrepareId;
+        public int RejectedPrepareCalls;
+        public volatile bool MalformedNotification;
+        public volatile int NotificationPolls;
         public Task<GameRecordHeader?> Record(Guid id, CancellationToken token) => inner.Record(id, token);
         public Task<GameStoredResult?> Result(Guid id, int version, CancellationToken token) => inner.Result(id, version, token);
-        public Task<GameResultNotification[]> Notifications(CancellationToken token) => inner.Notifications(token);
+        public Task<GameResultNotification[]> Notifications(CancellationToken token)
+        {
+            NotificationPolls++;
+            if (MalformedNotification)
+            {
+                MalformedNotification = false;
+                throw new JsonException("Simulated malformed response.");
+            }
+            return inner.Notifications(token);
+        }
         public async Task Acknowledge(GameResultNotification notice, CancellationToken token)
         {
             if (++AckCalls == 1) throw new ServiceFault(503, "Simulated lost acknowledgement.");
             await inner.Acknowledge(notice, token);
         }
         public Task<JsonObject?> View(Guid id, CancellationToken token) => inner.View(id, token);
-        public Task<JsonObject> Prepare(ExecutionRequest request, CancellationToken token) => inner.Prepare(request, token);
+        public async Task<JsonObject> Prepare(ExecutionRequest request, CancellationToken token)
+        {
+            if (request.MatchId == RejectPrepareId)
+            {
+                RejectedPrepareCalls++;
+                throw new ServiceFault(400, "Simulated definitive admission rejection.", Protocol.AdmissionRejectedCode);
+            }
+            var result = await inner.Prepare(request, token);
+            if (!LostPrepareReply)
+            {
+                FirstPrepareState = result.Text("state");
+                LostPrepareReply = true;
+                throw new ServiceFault(503, "Simulated lost prepare reply.");
+            }
+            return result;
+        }
         public Task Start(ExecutionRequest request, CancellationToken token) => inner.Start(request, token);
         public Task Fence(ExecutionRequest request, CancellationToken token) => inner.Fence(request, token);
-        public Task AcknowledgeExecution(ExecutionRequest request, CancellationToken token) => inner.AcknowledgeExecution(request, token);
+        public Task AcknowledgeExecution(ExecutionRequest request, CancellationToken token)
+        {
+            var count = ExecutionAcks.GetValueOrDefault(request.MatchId) + 1;
+            ExecutionAcks[request.MatchId] = count;
+            if (count == 1) throw new ServiceFault(503, "Simulated lost execution acknowledgement.");
+            return inner.AcknowledgeExecution(request, token);
+        }
     }
 
     private sealed class UncertainTournamentStore(ITournamentStore inner) : ITournamentStore
     {
         public bool Lost;
-        public Task CreateAsync(TournamentPlan plan, CancellationToken token = default) => inner.CreateAsync(plan, token);
+        public Task CreateAsync(TournamentPlan plan, CancellationToken token = default, TournamentEventSettings? eventSettings = null) => inner.CreateAsync(plan, token, eventSettings);
         public Task<TournamentState?> GetAsync(Guid id, CancellationToken token = default) => inner.GetAsync(id, token);
+        public Task<TournamentState[]> ListAsync(CancellationToken token = default) => inner.ListAsync(token);
+        public Task<Guid[]> DueRegistrationsAsync(DateTimeOffset now, CancellationToken token = default) => inner.DueRegistrationsAsync(now, token);
+        public Task<TournamentBanner?> GetBannerAsync(CancellationToken token = default) => inner.GetBannerAsync(token);
+        public Task SetBannerAsync(TournamentBanner? banner, CancellationToken token = default) => inner.SetBannerAsync(banner, token);
         public Task<TournamentExecutionIndex?> FindExecutionAsync(Guid id, CancellationToken token = default) => inner.FindExecutionAsync(id, token);
         public Task<TournamentExecutionIndex[]> PendingAsync(int limit = 32, CancellationToken token = default) => inner.PendingAsync(limit, token);
         public Task<bool> HasExecutionsAsync(CancellationToken token = default) => inner.HasExecutionsAsync(token);

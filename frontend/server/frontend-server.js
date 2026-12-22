@@ -191,15 +191,31 @@ export function createFrontendServer({ operationsUrl, publicUrl }) {
         proxy(req, res);
         return;
       }
-      if (req.method !== 'GET' || !assets.has(path)) {
+      const eventIdPattern =
+        '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}';
+      const eventPage = new RegExp(`^/events/${eventIdPattern}$`).test(path);
+      const adminEventPage = new RegExp(`^/admin/tournaments/${eventIdPattern}$`).test(path);
+      const eventMapEditor = new RegExp(`^/admin/tournaments/${eventIdPattern}/maps/editor$`).test(
+        path,
+      );
+      const assetPath = eventPage
+        ? '/events'
+        : adminEventPage
+          ? '/admin/tournaments'
+          : eventMapEditor
+            ? '/admin/maps/editor'
+            : path;
+      if (req.method !== 'GET' || !assets.has(assetPath)) {
         json(res, 404, '페이지를 찾을 수 없습니다.');
         return;
       }
       const admin =
         path === '/admin' ||
         path.startsWith('/admin/') ||
-        ['/admin.js', '/map-editor.js', '/map-management.js'].includes(path);
-      if (path === '/' || path === '/editor' || admin) {
+        ['/admin.js', '/map-editor.js', '/map-management.js', '/tournament-admin.js'].includes(
+          path,
+        );
+      if (path === '/' || path === '/editor' || path === '/events' || eventPage || admin) {
         const current = await session(req);
         if (!current.user) {
           res.writeHead(302, {
@@ -218,7 +234,7 @@ export function createFrontendServer({ operationsUrl, publicUrl }) {
         'Content-Security-Policy',
         `default-src 'self'; script-src 'self'; style-src 'self' 'nonce-${nonce}'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'self'`,
       );
-      const [file, type] = assets.get(path);
+      const [file, type] = assets.get(assetPath);
       const content = await readFile(new URL('../public/' + file, import.meta.url));
       res.writeHead(200, { 'Content-Type': type });
       res.end(

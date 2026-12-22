@@ -53,6 +53,7 @@ builder.Services.AddSingleton<ITournamentStore>(services => OperationsStorage.To
 builder.Services.AddSingleton<ITournamentExecutionGateway, TournamentExecutionGateway>();
 builder.Services.AddSingleton<TournamentCoordinator>();
 builder.Services.AddHostedService(services => services.GetRequiredService<TournamentCoordinator>());
+builder.Services.AddSingleton<TournamentEventService>();
 builder.Services.AddSingleton<AlgorithmValidationService>();
 builder.Services.AddHostedService(services => services.GetRequiredService<AlgorithmValidationService>());
 builder.Services.AddSingleton<MatchService>();

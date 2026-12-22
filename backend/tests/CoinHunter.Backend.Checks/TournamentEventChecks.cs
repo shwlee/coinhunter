@@ -1,0 +1,171 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Net.Sockets;
+using System.Text;
+using System.Text.Json.Nodes;
+using CoinHunter.Contracts;
+using CoinHunter.Infrastructure;
+using CoinHunter.Infrastructure.Storage;
+using CoinHunter.Operations.Api.Controllers;
+using CoinHunter.Operations.Api.Services;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+
+internal static class TournamentEventChecks
+{
+    public static async Task Run(string root, string mode, IConfiguration config, StorageSettings settings, GameContent content,
+        IAccountStore? postgres, FileSourceStore sources, ITournamentStore store, TournamentCoordinator coordinator,
+        ITournamentExecutionGateway gateway, BackendSettings engineSettings)
+    {
+        int checks = 0;
+        void Check(bool condition, string error) { if (!condition) throw new Exception(error); checks++; }
+        using var local = postgres is null ? new FileAccountStore(settings) : null;
+        IAccountStore accountsStore = postgres ?? local!;
+        var accounts = new AccountService(accountsStore, sources);
+        var admin = await accounts.Login("event-admin@company.test");
+        await accountsStore.Change(data =>
+        {
+            JsonData.Find(data, "users", admin.Text("id"))["role"] = "admin";
+            return Task.FromResult(true);
+        }, "users");
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start(); var url = new Uri($"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}"); listener.Stop();
+        var settingsHttp = new BackendSettings { Service = Protocol.OperationsService, ListenUrl = url, PublicUrl = url,
+            ExecutionUrl = engineSettings.ListenUrl, InternalServiceKey = engineSettings.InternalServiceKey, TrustedProxies = [] };
+        var web = WebApplication.CreateBuilder(new WebApplicationOptions { ApplicationName = typeof(TournamentsController).Assembly.GetName().Name,
+            EnvironmentName = "Development", ContentRootPath = root });
+        web.Configuration.AddConfiguration(config).AddInMemoryCollection(new Dictionary<string, string?> { ["AUTH_MODE"] = "mock" });
+        web.AddBackendFoundation(settingsHttp);
+        web.Services.AddControllers().AddApplicationPart(typeof(TournamentsController).Assembly);
+        web.Services.AddSingleton(settings); web.Services.AddSingleton(content); web.Services.AddSingleton(accounts);
+        web.Services.AddSingleton(accountsStore); web.Services.AddSingleton<ISourceStore>(sources); web.Services.AddSingleton(store);
+        web.Services.AddSingleton(coordinator); web.Services.AddSingleton(gateway);
+        web.Services.AddSingleton<IMapStore>(OperationsStorage.Maps(settings, content, accountsStore));
+        web.Services.AddSingleton<AlgorithmLanguages>(); web.Services.AddSingleton<ExecutionClient>();
+        web.Services.AddSingleton<SessionService>(); web.Services.AddSingleton<GoogleAuthentication>();
+        web.Services.AddSingleton<IGoogleIdentityVerifier, GoogleIdentityVerifier>(); web.Services.AddSingleton<RequestInput>();
+        web.Services.AddSingleton<AlgorithmValidationService>(); web.Services.AddSingleton<MatchService>(); web.Services.AddSingleton<TournamentEventService>();
+        web.Services.AddHttpClient("execution", c => c.Timeout = TimeSpan.FromSeconds(120));
+        web.Services.AddHttpClient("execution-candidate-validation", c => c.Timeout = TimeSpan.FromSeconds(120));
+        await using var app = web.Build(); app.UseBackendFoundation(settingsHttp); await app.StartAsync();
+        using var guest = new HttpClient { BaseAddress = url };
+        async Task<HttpClient> Login(string email)
+        {
+            var client = new HttpClient(new HttpClientHandler { CookieContainer = new CookieContainer() }) { BaseAddress = url, Timeout = TimeSpan.FromSeconds(150) };
+            using var reply = await client.PostAsJsonAsync("/api/auth/mock", new { email });
+            if (!reply.IsSuccessStatusCode) throw new Exception("Mock login failed: " + await reply.Content.ReadAsStringAsync());
+            return client;
+        }
+        using var owner = await Login("event-admin@company.test");
+        using var first = await Login("developer@company.test");
+        using var second = await Login("tester@company.test");
+        async Task<JsonObject> Send(HttpClient client, HttpMethod method, string endpoint, object? body = null, HttpStatusCode expected = HttpStatusCode.OK)
+        {
+            using var request = new HttpRequestMessage(method, endpoint);
+            if (body is not null) request.Content = JsonContent.Create(body, options: Protocol.JsonOptions);
+            using var reply = await client.SendAsync(request);
+            string json = await reply.Content.ReadAsStringAsync();
+            if (reply.StatusCode != expected) throw new Exception($"{method} {endpoint}: expected {expected}, received {reply.StatusCode}: {json}");
+            return JsonNode.Parse(json)!.AsObject();
+        }
+        async Task<JsonObject> Code(HttpClient client, string name, string code, string language = "javascript")
+        {
+            using var body = new StringContent(code, Encoding.UTF8, "text/plain");
+            using var reply = await client.PostAsync($"/api/algorithms?name={name}&language={language}", body);
+            string json = await reply.Content.ReadAsStringAsync();
+            if (reply.StatusCode != HttpStatusCode.Created) throw new Exception("Code validation failed: " + json);
+            return JsonNode.Parse(json)!.AsObject();
+        }
+        try
+        {
+            const string js = "module.exports=class{initialize(n,c){this.c=c;}getName(){return 'trial';}moveNext(m,p){let t=m.findIndex(v=>v>0);if(t<0)return -1;let x=p%this.c,tx=t%this.c;return x<tx?2:x>tx?0:p<t?3:1;}}";
+            const string cs = "public class Player{public void Initialize(int n,int c,int r){}public string GetName(){return \"entry\";}public int MoveNext(int[] map,int p,int[] items){return -1;}}";
+            var ownCode = await Code(owner, "admin-test", js);
+            var firstCode = await Code(first, "first", js);
+            var secondCode = await Code(second, "second", cs, "csharp");
+            var replacementCode = await Code(first, "replacement", js);
+            var id = Guid.NewGuid(); string adminPath = $"/api/admin/tournaments/{id}"; string publicPath = $"/api/tournaments/{id}";
+            var now = DateTimeOffset.UtcNow;
+            var input = new TournamentSettingsRequest(id, 0, "Event HTTP check", "Private event", now.AddMinutes(-1), now.AddMinutes(5), now.AddHours(1), null);
+            await Send(first, HttpMethod.Post, "/api/admin/tournaments", input, HttpStatusCode.Forbidden);
+            var created = await Send(owner, HttpMethod.Post, "/api/admin/tournaments", input, HttpStatusCode.Created);
+            await Send(guest, HttpMethod.Get, publicPath, expected: HttpStatusCode.Unauthorized);
+            await Send(first, HttpMethod.Get, publicPath, expected: HttpStatusCode.NotFound);
+            var defaults = content.Defaults; defaults["actionMs"] = 100; defaults["runningTimeMs"] = 10000; defaults["itemFirstMs"] = 10000;
+            var cells = new int[36]; foreach (int cell in new[] { 14, 15, 20, 21 }) cells[cell] = 10;
+            var mapInput = new { name = "secret-map-name", description = "", columns = 6, rows = 6, tiles = cells, settings = defaults };
+            var mapReply = await Send(owner, HttpMethod.Post, adminPath + "/maps", mapInput);
+            string mapId = mapReply["map"].Text("id"); int mapRevision = mapReply["map"].Int("revision");
+            await Send(first, HttpMethod.Get, adminPath + "/maps/" + mapId + "/draft", expected: HttpStatusCode.Forbidden);
+            var publicMaps = await Send(first, HttpMethod.Get, "/api/maps");
+            Check(!publicMaps.ToJsonString().Contains(mapId), "Private tournament map leaked into public map registry.");
+            var detail = await Send(owner, HttpMethod.Get, adminPath);
+            var assignment = new TournamentMapAssignmentRequest("round16", "regular", 1, mapId, mapRevision, false, false, 42);
+            detail = await Send(owner, HttpMethod.Put, adminPath + "/schedule", new { expectedRevision = detail["revision"]!.GetValue<long>(), assignments = new[] { assignment } });
+            detail = await Send(owner, HttpMethod.Put, adminPath + "/publication", new { published = true, expectedRevision = detail["revision"]!.GetValue<long>() });
+            var publicDetail = await Send(first, HttpMethod.Get, publicPath);
+            Check(!publicDetail.ToJsonString().Contains(mapId) && !publicDetail.ToJsonString().Contains("secret-map-name") && !publicDetail.ToJsonString().Contains("tiles"), "Public event exposed private map data.");
+            var banner = new TournamentBanner(id, "Event banner", null);
+            await Send(first, HttpMethod.Put, "/api/admin/tournaments/banner", banner, HttpStatusCode.Forbidden);
+            await Send(owner, HttpMethod.Put, "/api/admin/tournaments/banner", banner);
+            Check((await Send(first, HttpMethod.Get, "/api/tournaments/banner"))["banner"].Text("tournamentId") == id.ToString(), "Published banner was unavailable.");
+            await Send(owner, HttpMethod.Delete, "/api/admin/tournaments/banner");
+            Check((await Send(first, HttpMethod.Get, "/api/tournaments/banner"))["banner"] is null &&
+                (await Send(first, HttpMethod.Get, publicPath))["tournament"].Text("id") == id.ToString(), "Hiding a banner hid its event.");
+            var otherId = Guid.NewGuid();
+            var other = await Send(owner, HttpMethod.Post, "/api/admin/tournaments", input with { Id = otherId, Name = "Second event" }, HttpStatusCode.Created);
+            await Send(owner, HttpMethod.Put, $"/api/admin/tournaments/{otherId}/publication", new { published = true, expectedRevision = other["revision"]!.GetValue<long>() });
+            await Send(owner, HttpMethod.Put, "/api/admin/tournaments/banner", new TournamentBanner(otherId, "Second banner", null));
+            Check((await Send(second, HttpMethod.Get, "/api/tournaments/banner"))["banner"].Text("tournamentId") == otherId.ToString() &&
+                (await Send(second, HttpMethod.Get, publicPath))["tournament"].Text("id") == id.ToString(), "Banner replacement invalidated an existing event link.");
+
+            TournamentSubmitRequest Submission(JsonObject code) => new(Guid.NewGuid(), Guid.Parse(code.Text("id")), code.Int("revision"));
+            var a = Submission(firstCode); var b = Submission(secondCode);
+            await Send(second, HttpMethod.Post, publicPath + "/submissions", a, HttpStatusCode.NotFound);
+            var receipts = await Task.WhenAll(Send(first, HttpMethod.Post, publicPath + "/submissions", a), Send(second, HttpMethod.Post, publicPath + "/submissions", b));
+            var aReceipt = receipts[0]["submission"]!; var bReceipt = receipts[1]["submission"]!;
+            Check(aReceipt["submissionOrder"]!.GetValue<long>() != bReceipt["submissionOrder"]!.GetValue<long>() && bReceipt.Text("language") == "csharp", "Concurrent submissions lost their receipt order or C# metadata.");
+            var replacement = Submission(replacementCode);
+            var changed = (await Send(first, HttpMethod.Post, publicPath + "/submissions", replacement))["submission"]!;
+            var old = (await Send(first, HttpMethod.Post, publicPath + "/submissions", a))["submission"]!;
+            Check(old.Text("id") == aReceipt.Text("id") && !old.Bool("current") && old["submissionOrder"]!.GetValue<long>() == aReceipt["submissionOrder"]!.GetValue<long>() &&
+                changed["submissionOrder"]!.GetValue<long>() > aReceipt["submissionOrder"]!.GetValue<long>(), "Replayed submission changed the selected code or receipt order.");
+            await Send(first, HttpMethod.Post, publicPath + $"/submissions/{changed.Text("id")}/confirm", new { });
+            await Send(first, HttpMethod.Post, publicPath + "/submissions", Submission(firstCode), HttpStatusCode.Conflict);
+            await Send(second, HttpMethod.Post, publicPath + $"/submissions/{changed.Text("id")}/confirm", new { }, HttpStatusCode.Conflict);
+            Check((await Send(first, HttpMethod.Get, publicPath))["submission"].Bool("confirmed"), "Early confirmation did not lock the selected entry.");
+
+            await Send(owner, HttpMethod.Put, adminPath + $"/maps/{mapId}/draft", new { name = "secret-map-v2", description = "", columns = 6,
+                rows = 6, tiles = cells, settings = defaults, expectedRevision = mapRevision });
+            var trial = new TournamentTestRequest(Guid.NewGuid(), Guid.Parse(ownCode.Text("id")), ownCode.Int("revision"), mapId, mapRevision, 4, 0, "pengko", false, false, 123);
+            var trialReply = await Send(owner, HttpMethod.Post, adminPath + "/tests", trial, HttpStatusCode.Accepted);
+            var executionId = Guid.Parse(trialReply.Text("executionId"));
+            Check((await Send(owner, HttpMethod.Post, adminPath + "/tests", trial, HttpStatusCode.Accepted)).Text("executionId") == executionId.ToString(), "Test reservation retry duplicated the execution.");
+            await Send(first, HttpMethod.Get, adminPath + $"/tests/{executionId}", expected: HttpStatusCode.Forbidden);
+            await Send(first, HttpMethod.Get, adminPath + $"/tests/{executionId}/recording", expected: HttpStatusCode.Forbidden);
+            using (var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60)))
+                while (!(await store.GetAsync(id))!.Attempts.Any(t => t.ExecutionId == executionId && t.State == "test-finished" && t.FinalizationComplete))
+                { await coordinator.Reconcile(deadline.Token); await Task.Delay(150, deadline.Token); }
+            var trialResult = await Send(owner, HttpMethod.Get, adminPath + $"/tests/{executionId}");
+            Check(trialResult.Text("state") == "test-finished" && (await store.GetAsync(id))!.Decisions.Count == 0 &&
+                !(await Send(first, HttpMethod.Get, publicPath)).ToJsonString().Contains(executionId.ToString()), "A private trial affected or leaked into public event results.");
+            Check((await gateway.Record(executionId, default))?.Registration.Request.Map.Revision == mapRevision,
+                "The trial did not retain the assigned map revision after a private draft edit.");
+            using var recording = await owner.GetAsync(adminPath + $"/tests/{executionId}/recording");
+            Check(recording.IsSuccessStatusCode && (await recording.Content.ReadAsStringAsync()).Contains("finished"), "Administrator could not retrieve the trial replay record.");
+
+            await store.ChangeAsync(id, s => { s.Plan = s.Plan with { SubmissionDeadline = DateTimeOffset.UtcNow.AddMilliseconds(200) }; return true; });
+            using (var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
+                while ((await store.GetAsync(id))!.Event!.ClosedAt is null) { await coordinator.Reconcile(deadline.Token); await Task.Delay(100, deadline.Token); }
+            await Send(second, HttpMethod.Post, publicPath + "/submissions", Submission(secondCode), HttpStatusCode.Conflict);
+            var closed = await Send(second, HttpMethod.Get, publicPath);
+            Check(closed["tournament"].Text("status") == "cancelled" && closed["submission"].Bool("confirmed") &&
+                (await store.GetAsync(id))!.ConfirmedEntries.Count == 2, "Deadline did not lock the final versions or apply the 8-player minimum.");
+            Check(GoogleAuthentication.IsDestination($"/events/{id}") && GoogleAuthentication.IsDestination($"/admin/tournaments/{id}/maps/editor") &&
+                !GoogleAuthentication.IsDestination("//example.com") && !GoogleAuthentication.IsDestination($"/events/{id}/../admin"), "OAuth return destination accepted an unsafe path or lost the event link.");
+        }
+        finally { await app.StopAsync(); }
+        Console.WriteLine($"Tournament stage 3 {mode}: {checks} checks passed (HTTP authorization, concurrent submissions, frozen versions, private maps, banners and real trial replay).");
+    }
+}

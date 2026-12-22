@@ -280,24 +280,35 @@ public sealed class ExecutionManager : IHostedService, IDisposable
                 foreach (var player in request.Tournament is not null
                     ? request.Participants!.Where(p => p.Tournament!.SubmissionId.HasValue)
                     : request.Participants!.Take(request.Options.Mode == "practice" ? 1 : 2))
-                    if (player.Language == "javascript") languages.Require(player.Language, request.Scope.Kind == "user");
+                    if (player.Language == "javascript")
+                    {
+                        if (request.Tournament is not null && !languages.JavaScriptEnabled)
+                            throw new ServiceFault(409, "JavaScript 지원이 서버 설정에서 비활성화되었습니다.");
+                        languages.Require(player.Language, request.Scope.Kind == "user");
+                    }
             if (candidate && (csharp?.GameCandidateEnabled != true || !request.Participants!.Any(p => p.Language == "csharp"))) throw new ServiceFault(503, "C# 게임 후보 실행은 비활성입니다.");
-            if (beta && (csharp?.PublicBetaEnabled != true || request.Scope.Kind != "user")) throw new ServiceFault(503, "C# 베타 지원이 활성화되지 않았습니다.");
+            if (beta && (csharp?.PublicBetaEnabled != true || request.Scope.Kind != "user"))
+                throw new ServiceFault(request.Tournament is null ? 503 : 409, "C# 베타 지원이 활성화되지 않았습니다.");
             if (beta && request.Tournament is null && request.Participants!.Count(p => p.Language == "csharp") > 2)
                 throw new ServiceFault(400, "C# 베타는 일반 게임당 최대 두 실행기를 지원합니다.");
             var resetPolicy = beta ? csharp?.PublicResetPolicy : candidate ? csharp?.ResetPolicy : null;
             if (request.Tournament is not null && resetPolicy is not null)
                 resetPolicy = resetPolicy with { Game = resourceSettings.TournamentGame };
-            var reset = resetPolicy?.ForGame(request.Participants!.Count(p => p.Language == "csharp"), request.Participants!.Count(p => p.Language == "javascript"));
+            CSharpResetPolicy? reset;
+            try { reset = resetPolicy?.ForGame(request.Participants!.Count(p => p.Language == "csharp"), request.Participants!.Count(p => p.Language == "javascript")); }
+            catch (ServiceFault fault) when (request.Tournament is not null && fault.Status == 429)
+            { throw new ServiceFault(409, fault.Message); }
             var limits = reset?.Game ?? (request.Tournament is not null ? resourceSettings.TournamentGame : beta ? resourceSettings.CSharpBetaGame : resourceSettings.Game);
+            if (request.Tournament is not null && (limits.MemoryBytes > resourceSettings.TotalMemoryBytes || limits.ProcessCount > resourceSettings.TotalProcesses))
+                throw new ServiceFault(409, "대회 경기의 자원 설정이 서버 전체 실행 한도를 초과합니다.");
             candidate |= beta;
             var map = JsonSerializer.SerializeToNode(request.Map, Protocol.JsonOptions)!.AsObject(); map["schemaVersion"] = 1; map["name"] = "Execution snapshot"; map["description"] = "";
             MapRules.Validate(map, content, true);
             if (records.Values.Any(value => value.Request.RequestId == request.RequestId)) throw new ServiceFault(409, "실행 요청 ID가 이미 사용되었습니다.");
             if (records.Values.Count(value => !value.Closed.Task.IsCompleted) >= 4) throw new ServiceFault(429, "동시 경기 한도에 도달했습니다.");
-            if (records.Count >= 10000) throw new ServiceFault(503, "실행 기록 보존 한도입니다. 오프라인 보관 정리가 필요합니다.");
+            if (records.Count >= 10000) throw new ServiceFault(request.Tournament is null ? 503 : 409, "실행 기록 보존 한도입니다. 오프라인 보관 정리가 필요합니다.");
             record = new ExecutionRecord { Request = request, Fingerprint = Fingerprint(request), Candidate = candidate, Limits = limits,ResetPolicy=reset };
-            if (candidate) record.Preparation.CancelAfter(TimeSpan.FromSeconds(120));
+            if (candidate && request.Tournament is null) record.Preparation.CancelAfter(TimeSpan.FromSeconds(120));
             record.ResourceGroup = resources.Reserve(limits);
             try
             {
@@ -317,6 +328,9 @@ public sealed class ExecutionManager : IHostedService, IDisposable
         catch (InvalidDataException fault) { throw new ServiceFault(400, fault.Message, Protocol.AdmissionRejectedCode); }
         finally { admission.Release(); }
         _ = Run(record);
+        // Tournament admission is durable at this point. The coordinator polls
+        // readiness independently; loss of an HTTP reply cannot cancel loading.
+        if (request.Tournament is not null) return record;
         try { await record.Prepared.Task.WaitAsync(TimeSpan.FromSeconds(candidate ? 120 : 20), cancellationToken); }
         catch { await Stop(record, "prepare-failed"); throw new ServiceFault(400, "알고리즘을 준비하지 못했습니다. 코드 검사를 실행하세요."); }
         return record;
@@ -428,6 +442,7 @@ public sealed class ExecutionManager : IHostedService, IDisposable
                 catch { try { process.Kill(true); await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(3)); } catch { } }
             }
             record.Prepared.TrySetException(new IOException("Engine preparation failed."));
+            if (record.Request.Tournament is not null) _ = record.Prepared.Task.Exception;
             var resourcesReleased = false;
             try
             {
@@ -561,7 +576,7 @@ public sealed class ExecutionManager : IHostedService, IDisposable
         finally { record.Input.Release(); }
     }
     public ExecutionRecord Get(Guid id) => records.GetValueOrDefault(id) ??
-        (quarantined.ContainsKey(id) ? throw new ServiceFault(503, "경기 기록 복구 확인이 필요합니다.") :
+        (quarantined.ContainsKey(id) ? throw new ServiceFault(503, "경기 기록 복구 확인이 필요합니다.", Protocol.ExecutionRecoveryQuarantinedCode) :
             throw new ServiceFault(404, "실행을 찾을 수 없습니다."));
     public async Task<ExecutionRecord> Cancel(ExecutionRequest request, string reason, CancellationToken token)
     {
@@ -572,7 +587,7 @@ public sealed class ExecutionManager : IHostedService, IDisposable
         try
         {
             if (quarantined.ContainsKey(request.MatchId))
-                throw new ServiceFault(409, "복구 확인이 필요한 경기 ID입니다.");
+                throw new ServiceFault(409, "복구 확인이 필요한 경기 ID입니다.", Protocol.ExecutionRecoveryQuarantinedCode);
             if (records.TryGetValue(request.MatchId, out var existing))
             {
                 if (existing.Fingerprint != Fingerprint(request)) throw new ServiceFault(409, "경기 ID와 요청 내용이 충돌합니다.");

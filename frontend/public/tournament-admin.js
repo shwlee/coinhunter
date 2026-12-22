@@ -1,0 +1,586 @@
+import { api, accountBar, loadAccountList } from './account.js';
+
+const $ = (id) => document.getElementById(id);
+const eventId = location.pathname.split('/')[3];
+const path = (id) => `/api/admin/tournaments/${id}`;
+const rounds = [
+  ['qualifier', '예선', 1],
+  ['round16', '16강', 1],
+  ['quarterfinal', '8강', 2],
+  ['semifinal', '4강', 3],
+  ['final', '결승', 3],
+];
+const statusNames = {
+  scheduled: '모집 예정',
+  recruiting: '모집 중',
+  closed: '접수 마감',
+  cancelled: '미개최',
+  reserved: '준비 대기',
+  prepared: '준비 완료',
+  running: '진행 중',
+  'awaiting-records': '기록 확정 중',
+  'test-finished': '종료',
+  'needs-review': '관리자 확인 필요',
+  invalid: '무효',
+};
+let state,
+  codes = [],
+  creationId,
+  busy = false,
+  bannerImage = null,
+  activeTest,
+  pollTimer,
+  frames = [],
+  replayTimer,
+  testRequest;
+const date = (value) => new Date(value).toLocaleString('ko-KR');
+const local = (value) => {
+  const d = new Date(value);
+  return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+};
+const randomSeed = () => crypto.getRandomValues(new Uint32Array(1))[0];
+function message(text, error = false) {
+  $('feedback').textContent = text;
+  $('feedback').classList.toggle('error', error);
+}
+function error(err) {
+  if (err.status === 401) location.replace(`/signin?next=${encodeURIComponent(location.pathname)}`);
+  else message(err.message, true);
+}
+function node(tag, text, className) {
+  const e = document.createElement(tag);
+  if (text !== undefined) e.textContent = text;
+  if (className) e.className = className;
+  return e;
+}
+function anchor(text, href) {
+  const e = node('a', text, 'event-button-link');
+  e.href = href;
+  return e;
+}
+function setSettings(summary) {
+  $('settings-panel').hidden = false;
+  $('name').value = summary.name || '';
+  $('description').value = summary.description || '';
+  $('opens').value = local(summary.opensAt);
+  $('deadline').value = local(summary.submissionDeadline);
+  $('starts').value = local(summary.startsAt);
+  $('capacity').value = summary.capacity ?? '';
+}
+function refreshList() {
+  return api('/api/admin/tournaments').then(({ tournaments, banner }) => {
+    $('list-panel').hidden = false;
+    $('banner-panel').hidden = false;
+    $('event-list').replaceChildren();
+    $('banner-event').replaceChildren(new Option('게시된 대회 선택', ''));
+    for (const item of tournaments) {
+      const e = item.summary;
+      const card = node('article', undefined, 'event-card');
+      card.append(
+        node('span', item.published ? statusNames[e.status] : '미게시', 'event-chip'),
+        node('h2', e.name),
+        node('p', `제출 마감 ${date(e.submissionDeadline)} · ${e.participants}명`),
+        anchor('대회 설정', `/admin/tournaments/${e.id}`),
+      );
+      $('event-list').append(card);
+      if (item.published) $('banner-event').add(new Option(e.name, e.id));
+    }
+    if (!tournaments.length) $('event-list').append(node('p', '등록된 대회가 없습니다.'));
+    if (banner) {
+      $('banner-event').value = banner.tournamentId;
+      $('banner-title').value = banner.title;
+      bannerImage = banner.imageData;
+      $('banner-preview').src = bannerImage || '/assets/tournament-banner.webp';
+    }
+  });
+}
+$('new-event').onclick = () => {
+  creationId = crypto.randomUUID();
+  const now = Date.now();
+  setSettings({
+    name: '',
+    description: '',
+    opensAt: now,
+    submissionDeadline: now + 86400000,
+    startsAt: now + 172800000,
+  });
+  $('name').focus();
+};
+$('settings-form').onsubmit = async (ev) => {
+  ev.preventDefault();
+  if (busy) return;
+  busy = true;
+  try {
+    const input = {
+      id: eventId || creationId,
+      expectedRevision: state?.revision || 0,
+      name: $('name').value,
+      description: $('description').value,
+      opensAt: new Date($('opens').value).toISOString(),
+      submissionDeadline: new Date($('deadline').value).toISOString(),
+      startsAt: new Date($('starts').value).toISOString(),
+      capacity: $('capacity').value ? Number($('capacity').value) : null,
+    };
+    const result = await api(eventId ? `${path(eventId)}/settings` : '/api/admin/tournaments', {
+      method: eventId ? 'PUT' : 'POST',
+      body: JSON.stringify(input),
+    });
+    if (!eventId) location.assign(`/admin/tournaments/${result.summary.id}`);
+    else {
+      state = result;
+      renderDetail();
+      message('대회 설정을 저장했습니다.');
+    }
+  } catch (e) {
+    error(e);
+  } finally {
+    busy = false;
+  }
+};
+$('publish').onclick = async () => {
+  if (busy) return;
+  busy = true;
+  try {
+    state = await api(`${path(eventId)}/publication`, {
+      method: 'PUT',
+      body: JSON.stringify({ published: !state.published, expectedRevision: state.revision }),
+    });
+    renderDetail();
+    message(state.published ? '대회를 게시했습니다.' : '대회를 비공개로 전환했습니다.');
+  } catch (e) {
+    error(e);
+  } finally {
+    busy = false;
+  }
+};
+$('banner-file').onchange = () => {
+  const file = $('banner-file').files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    bannerImage = reader.result;
+    $('banner-preview').src = bannerImage;
+  };
+  reader.readAsDataURL(file);
+};
+$('default-banner').onclick = () => {
+  bannerImage = null;
+  $('banner-file').value = '';
+  $('banner-preview').src = '/assets/tournament-banner.webp';
+};
+$('banner-form').onsubmit = async (ev) => {
+  ev.preventDefault();
+  try {
+    await api('/api/admin/tournaments/banner', {
+      method: 'PUT',
+      body: JSON.stringify({
+        tournamentId: $('banner-event').value,
+        title: $('banner-title').value,
+        imageData: bannerImage,
+      }),
+    });
+    message('홈 배너를 게시했습니다.');
+  } catch (e) {
+    error(e);
+  }
+};
+$('hide-banner').onclick = async () => {
+  try {
+    await api('/api/admin/tournaments/banner', { method: 'DELETE' });
+    message('홈 배너를 내렸습니다.');
+  } catch (e) {
+    error(e);
+  }
+};
+function mapOptions(select, assigned) {
+  select.replaceChildren(new Option('맵 선택', ''));
+  for (const m of state.maps)
+    select.add(new Option(`${m.name} · v${m.draftRevision}`, `${m.id}:${m.draftRevision}`));
+  if (assigned) {
+    const value = `${assigned.mapId}:${assigned.revision}`;
+    if (![...select.options].some((o) => o.value === value))
+      select.add(new Option(`기존 배정 · v${assigned.revision}`, value));
+    select.value = value;
+  }
+}
+function scheduleRow(round, kind, leg, assigned) {
+  const tr = node('tr');
+  tr.dataset.round = round;
+  tr.dataset.kind = kind;
+  tr.dataset.leg = leg;
+  const roundLabel = rounds.find((r) => r[0] === round)?.[1];
+  const rcell = node('td');
+  if (kind === 'tiebreak') {
+    const select = node('select');
+    for (const r of rounds.slice(1)) select.add(new Option(r[1], r[0]));
+    select.value = round;
+    select.onchange = () => {
+      tr.dataset.round = select.value;
+    };
+    rcell.append(select);
+  } else rcell.textContent = roundLabel;
+  const mapSelect = node('select');
+  mapSelect.className = 'assigned-map';
+  mapOptions(mapSelect, assigned);
+  const mapCell = node('td');
+  mapCell.append(mapSelect);
+  const flag = (className, checked) => {
+    const cell = node('td'),
+      input = node('input');
+    input.type = 'checkbox';
+    input.className = className;
+    input.checked = !!checked;
+    input.setAttribute('aria-label', className === 'black' ? '블랙매터' : '벽 파괴');
+    cell.append(input);
+    return cell;
+  };
+  const seedCell = node('td'),
+    seed = node('input');
+  seed.type = 'number';
+  seed.min = '0';
+  seed.max = '4294967295';
+  seed.required = true;
+  seed.className = 'seed';
+  seed.value = assigned?.seed ?? randomSeed();
+  seedCell.append(seed);
+  const remove = node('td');
+  if (kind === 'tiebreak') {
+    const button = node('button', '삭제', 'secondary');
+    button.type = 'button';
+    button.onclick = () => tr.remove();
+    remove.append(button);
+  }
+  tr.append(
+    rcell,
+    node('td', kind === 'tiebreak' ? '결정전' : kind === 'qualifier' ? '단판' : `${leg}차전`),
+    mapCell,
+    flag('black', assigned?.blackMatter),
+    flag('walls', assigned?.destroyWalls),
+    seedCell,
+    remove,
+  );
+  $('schedule-rows').append(tr);
+}
+function renderSchedule() {
+  $('schedule-rows').replaceChildren();
+  for (const [round, , count] of rounds)
+    for (let leg = 1; leg <= count; leg++) {
+      const kind = round === 'qualifier' ? 'qualifier' : 'regular';
+      scheduleRow(
+        round,
+        kind,
+        leg,
+        state.assignments.find((a) => a.round === round && a.kind === kind && a.leg === leg),
+      );
+    }
+  for (const a of state.assignments.filter((a) => a.kind === 'tiebreak'))
+    scheduleRow(a.round, a.kind, a.leg, a);
+}
+$('add-tiebreak').onclick = () => scheduleRow('round16', 'tiebreak', 1, null);
+$('schedule-form').onsubmit = async (ev) => {
+  ev.preventDefault();
+  const assignments = [],
+    legs = new Map();
+  for (const row of $('schedule-rows').rows) {
+    const value = row.querySelector('.assigned-map').value;
+    if (!value) continue;
+    const [mapId, revision] = value.split(':');
+    let leg = Number(row.dataset.leg);
+    if (row.dataset.kind === 'tiebreak') {
+      leg = (legs.get(row.dataset.round) || 0) + 1;
+      legs.set(row.dataset.round, leg);
+    }
+    assignments.push({
+      round: row.dataset.round,
+      kind: row.dataset.kind,
+      leg,
+      mapId,
+      revision: Number(revision),
+      blackMatter: row.querySelector('.black').checked,
+      destroyWalls: row.querySelector('.walls').checked,
+      seed: Number(row.querySelector('.seed').value),
+    });
+  }
+  try {
+    state = await api(`${path(eventId)}/schedule`, {
+      method: 'PUT',
+      body: JSON.stringify({ expectedRevision: state.revision, assignments }),
+    });
+    renderDetail();
+    message('차전별 맵 배정을 저장했습니다.');
+  } catch (e) {
+    error(e);
+  }
+};
+function renderTests() {
+  const current = $('test-history').value;
+  $('test-history').replaceChildren(new Option('시험 경기 선택', ''));
+  for (const t of state.tests)
+    $('test-history').add(
+      new Option(
+        `${date(t.reservedAt)} · ${statusNames[t.state] || t.state} · ${t.mapId.slice(-8)} v${t.mapRevision}`,
+        t.executionId,
+      ),
+    );
+  if (state.tests.some((t) => t.executionId === current)) $('test-history').value = current;
+}
+function renderDetail() {
+  $('page-title').textContent = state.summary.name;
+  $('back-link').href = '/admin/tournaments';
+  $('back-link').textContent = '← 대회 목록';
+  setSettings(state.summary);
+  $('publish').hidden = false;
+  $('publish').textContent = state.published ? '대회 비공개' : '대회 게시';
+  $('public-link').hidden = !state.published;
+  $('public-link').href = `/events/${eventId}`;
+  for (const id of ['maps-panel', 'schedule-panel', 'participants-panel', 'test-panel'])
+    $(id).hidden = false;
+  $('new-map').href = `/admin/tournaments/${eventId}/maps/editor`;
+  $('private-maps').replaceChildren();
+  for (const m of state.maps) {
+    const card = node('div', undefined, 'event-card');
+    card.append(
+      node('h2', m.name),
+      node('p', `${m.columns} × ${m.rows} · v${m.draftRevision}`),
+      anchor('편집', `/admin/tournaments/${eventId}/maps/editor?mapId=${encodeURIComponent(m.id)}`),
+    );
+    $('private-maps').append(card);
+  }
+  if (!state.maps.length) $('private-maps').append(node('p', '저장된 전용 맵이 없습니다.'));
+  renderSchedule();
+  $('participants').replaceChildren();
+  for (const p of state.participants) {
+    const tr = node('tr');
+    const s = p.submission;
+    for (const v of [
+      p.nickname,
+      s?.name || '—',
+      s?.language === 'csharp' ? 'C#' : 'JS',
+      s?.revision || '—',
+      s?.submissionOrder || '—',
+      s?.confirmed ? '확정' : '제출됨',
+    ])
+      tr.append(node('td', String(v)));
+    $('participants').append(tr);
+  }
+  $('participant-count').textContent = `${state.participants.length}명`;
+  $('participant-help').textContent = state.closedAt
+    ? state.participants.length < 8
+      ? '8명 미만으로 미개최 처리됩니다.'
+      : '접수 마감 · 출전본 확정'
+    : '마감 시 제출된 출전본이 확정됩니다.';
+  const map = $('test-map').value;
+  mapOptions($('test-map'));
+  for (const assigned of state.assignments) {
+    const value = `${assigned.mapId}:${assigned.revision}`;
+    if (![...$('test-map').options].some((option) => option.value === value)) {
+      const name = state.maps.find((m) => m.id === assigned.mapId)?.name || '배정 맵';
+      $('test-map').add(new Option(`${name} · 배정 v${assigned.revision}`, value));
+    }
+  }
+  if ([...$('test-map').options].some((o) => o.value === map)) $('test-map').value = map;
+  const code = $('test-code').value;
+  $('test-code').replaceChildren(new Option('코드 선택', ''));
+  for (const c of codes) $('test-code').add(new Option(`${c.name} · v${c.revision}`, c.id));
+  if (codes.some((c) => c.id === code)) $('test-code').value = code;
+  if (!$('test-seed').value) $('test-seed').value = randomSeed();
+  renderTests();
+}
+async function refreshDetail() {
+  state = await api(path(eventId));
+  renderDetail();
+}
+$('test-map').onchange = () => {
+  const assigned = state.assignments.find(
+    (a) => `${a.mapId}:${a.revision}` === $('test-map').value,
+  );
+  if (!assigned) return;
+  $('test-black').checked = assigned.blackMatter;
+  $('test-walls').checked = assigned.destroyWalls;
+  $('test-seed').value = assigned.seed;
+};
+function drawGame(game) {
+  if (!game?.tiles || !game?.players) return;
+  const table = node('table'),
+    body = node('tbody');
+  for (let y = 0; y < game.rows; y++) {
+    const row = node('tr');
+    for (let x = 0; x < game.columns; x++) {
+      const i = y * game.columns + x,
+        tile = game.tiles[i],
+        cell = node(
+          'td',
+          tile > 0 ? String(tile) : '',
+          tile === -1 ? 'wall' : tile > 0 ? 'coin' : '',
+        );
+      for (const p of game.players.filter((p) => p.position === i)) {
+        const mark = node('span', String(p.id + 1), 'test-player');
+        mark.title = p.name;
+        cell.append(mark);
+      }
+      row.append(cell);
+    }
+    body.append(row);
+  }
+  table.append(body);
+  $('test-board').replaceChildren(table);
+  $('test-scores').replaceChildren(
+    ...game.players.map((p) => node('span', `${p.name} · ${p.score}점`)),
+  );
+}
+async function pollTest() {
+  if (!activeTest) return;
+  const id = activeTest;
+  try {
+    const data = await api(`${path(eventId)}/tests/${id}`);
+    if (activeTest !== id) return;
+    $('test-status').textContent =
+      `${statusNames[data.state] || data.state}${data.reason ? ` · ${data.reason}` : ''}`;
+    drawGame(data.snapshot?.game || data.result?.snapshot?.game);
+    const done = ['test-finished', 'needs-review', 'invalid', 'accepted'].includes(data.state);
+    $('test-log').hidden = !done;
+    $('test-log').href = `${path(eventId)}/tests/${id}/recording`;
+    $('test-replay').hidden = !done;
+    if (!done) pollTimer = setTimeout(pollTest, 500);
+    else {
+      state = await api(path(eventId));
+      renderTests();
+      $('test-history').value = id;
+    }
+  } catch (e) {
+    error(e);
+  }
+}
+function selectTest(id) {
+  clearTimeout(pollTimer);
+  pauseReplay();
+  frames = [];
+  activeTest = id;
+  $('test-log').hidden = true;
+  $('test-replay').hidden = true;
+  $('test-timeline').hidden = true;
+  $('test-play-pause').hidden = true;
+  $('test-board').replaceChildren();
+  $('test-scores').replaceChildren();
+  $('test-status').textContent = '';
+  if (id) void pollTest();
+}
+$('test-history').onchange = () => selectTest($('test-history').value);
+$('test-refresh').onclick = async () => {
+  try {
+    state = await api(path(eventId));
+    renderTests();
+    if (activeTest) await pollTest();
+  } catch (e) {
+    error(e);
+  }
+};
+$('test-form').onsubmit = async (ev) => {
+  ev.preventDefault();
+  if (busy) return;
+  busy = true;
+  try {
+    const [mapId, rev] = $('test-map').value.split(':');
+    const code = codes.find((c) => c.id === $('test-code').value);
+    if (!code || !mapId) return;
+    const input = {
+      algorithmId: code.id,
+      revision: code.revision,
+      mapId,
+      mapRevision: Number(rev),
+      playerCount: Number($('test-count').value),
+      startSlot: Number($('test-slot').value),
+      characterId: $('test-character').value,
+      blackMatter: $('test-black').checked,
+      destroyWalls: $('test-walls').checked,
+      seed: Number($('test-seed').value),
+    };
+    const signature = JSON.stringify(input);
+    if (testRequest?.signature !== signature)
+      testRequest = { signature, requestId: crypto.randomUUID() };
+    const { executionId } = await api(`${path(eventId)}/tests`, {
+      method: 'POST',
+      body: JSON.stringify({ ...input, requestId: testRequest.requestId }),
+    });
+    testRequest = null;
+    state = await api(path(eventId));
+    renderTests();
+    $('test-history').value = executionId;
+    selectTest(executionId);
+  } catch (e) {
+    error(e);
+  } finally {
+    busy = false;
+  }
+};
+$('test-replay').onclick = async () => {
+  pauseReplay();
+  const id = activeTest;
+  try {
+    const response = await fetch(`${path(eventId)}/tests/${id}/recording`);
+    if (!response.ok) throw new Error('시험 경기 기록을 불러올 수 없습니다.');
+    const recorded = (await response.text())
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => {
+        const record = JSON.parse(line);
+        return { time: record.timeMs, game: record.payload?.game };
+      })
+      .filter((frame) => frame.game?.players && frame.game?.tiles);
+    if (activeTest !== id) return;
+    frames = recorded;
+    if (!frames.length) throw new Error('재생할 보드 기록이 없습니다.');
+    $('test-timeline').max = frames.length - 1;
+    $('test-timeline').value = 0;
+    $('test-timeline').hidden = false;
+    $('test-play-pause').hidden = false;
+    drawGame(frames[0].game);
+    playReplay();
+  } catch (e) {
+    error(e);
+  }
+};
+function pauseReplay() {
+  clearTimeout(replayTimer);
+  replayTimer = undefined;
+  $('test-play-pause').textContent = '재생';
+}
+function playReplay() {
+  if (frames.length < 2) return;
+  const timeline = $('test-timeline');
+  let index = Number(timeline.value);
+  if (index >= frames.length - 1) {
+    index = 0;
+    timeline.value = '0';
+    drawGame(frames[0].game);
+  }
+  $('test-play-pause').textContent = '일시 정지';
+  function advance() {
+    index++;
+    timeline.value = index;
+    drawGame(frames[index].game);
+    if (index >= frames.length - 1) pauseReplay();
+    else
+      replayTimer = setTimeout(advance, Math.max(16, frames[index + 1].time - frames[index].time));
+  }
+  replayTimer = setTimeout(advance, Math.max(16, frames[index + 1].time - frames[index].time));
+}
+$('test-play-pause').onclick = () => (replayTimer === undefined ? playReplay() : pauseReplay());
+$('test-timeline').oninput = () => {
+  pauseReplay();
+  if (frames.length) drawGame(frames[Number($('test-timeline').value)].game);
+};
+try {
+  const session = await accountBar();
+  if (session.user?.role !== 'admin') location.replace('/admin');
+  else if (eventId) {
+    codes = (await loadAccountList('/api/algorithms', 'algorithms')).filter(
+      (c) =>
+        ['passed', 'warning'].includes(c.validation?.state) &&
+        (c.language !== 'csharp' || c.validation?.executionAllowed),
+    );
+    await refreshDetail();
+  } else await refreshList();
+} catch (e) {
+  error(e);
+}

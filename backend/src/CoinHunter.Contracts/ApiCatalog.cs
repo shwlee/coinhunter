@@ -51,7 +51,27 @@ public static class ApiCatalog
         new("GET", "/api/matches/{id}", "match-owner", 6, "none", "{sequence,game,logs}"),
         new("GET", "/api/matches/{id}/events", "match-owner", 6, "SSE subscription", "event:snapshot; data:{sequence,game,logs}"),
         new("DELETE", "/api/matches/{id}", "match-owner", 6, "none", "{ok}"),
-        new("GET", "/api/matches/{id}/recording", "match-owner", 7, "closed match", "application/x-ndjson stream")
+        new("GET", "/api/matches/{id}/recording", "match-owner", 7, "closed match", "application/x-ndjson stream"),
+        new("GET", "/api/tournaments", "user", 9, "none", "published event summaries"),
+        new("GET", "/api/tournaments/banner", "user", 9, "none", "published home banner"),
+        new("GET", "/api/tournaments/{id}", "user", 9, "none", "event summary and own submission"),
+        new("POST", "/api/tournaments/{id}/submissions", "user", 9, "requestId,algorithmId,revision", "immutable submission receipt"),
+        new("POST", "/api/tournaments/{id}/submissions/{submissionId}/confirm", "user", 9, "own submission", "locked submission"),
+        new("GET", "/api/admin/tournaments", "admin", 9, "none", "event list and home banner"),
+        new("POST", "/api/admin/tournaments", "admin", 9, "event settings", "created draft event"),
+        new("GET", "/api/admin/tournaments/{id}", "admin", 9, "none", "event setup, private maps, assignments, entries and trials"),
+        new("PUT", "/api/admin/tournaments/{id}/settings", "admin", 9, "settings and expectedRevision", "event setup"),
+        new("PUT", "/api/admin/tournaments/{id}/publication", "admin", 9, "published,expectedRevision", "event setup"),
+        new("PUT", "/api/admin/tournaments/banner", "admin", 9, "tournamentId,title,imageData", "home banner"),
+        new("DELETE", "/api/admin/tournaments/banner", "admin", 9, "none", "{ok}"),
+        new("GET", "/api/admin/tournaments/{id}/maps", "admin", 9, "none", "private map list"),
+        new("POST", "/api/admin/tournaments/{id}/maps", "admin", 9, "map draft", "{map,state}"),
+        new("GET", "/api/admin/tournaments/{id}/maps/{mapId}/draft", "admin", 9, "none", "{map,state}"),
+        new("PUT", "/api/admin/tournaments/{id}/maps/{mapId}/draft", "admin", 9, "map draft and expectedRevision", "{map,state}"),
+        new("PUT", "/api/admin/tournaments/{id}/schedule", "admin", 9, "assignments and expectedRevision", "event setup"),
+        new("POST", "/api/admin/tournaments/{id}/tests", "admin", 9, "immutable private map and own validated code", "202 {executionId}"),
+        new("GET", "/api/admin/tournaments/{id}/tests/{executionId}", "admin", 9, "none", "private trial status and game snapshot"),
+        new("GET", "/api/admin/tournaments/{id}/tests/{executionId}/recording", "admin", 9, "completed trial", "application/x-ndjson stream")
     ];
 
     public static readonly ApiRouteContract[] Internal =

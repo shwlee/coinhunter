@@ -67,8 +67,20 @@ public sealed class GameRecordIngestion(StorageSettings settings, IGameRecordSto
     public string Status(Guid id, GameIngestionState? persisted = null) =>
         CurrentState(id, persisted)?.Status ?? (pending.ContainsKey(id) ? "pending" : "idle");
 
-    public GameIngestionState? CurrentState(Guid id, GameIngestionState? persisted = null) =>
-        states.TryGetValue(id, out var state) && (persisted is null || state.UpdatedAt >= persisted.UpdatedAt) ? state : persisted;
+    public GameIngestionState? CurrentState(Guid id, GameIngestionState? persisted = null)
+    {
+        if (!states.TryGetValue(id, out var state)) return persisted;
+        // The local request file and the score proof committed in the game DB
+        // have independent lifetimes. Retain the proof and expose the quarantine.
+        if (state.ErrorCode == "request-recovery-failed" && HasCompletionProof(persisted))
+            return persisted! with { ErrorCode = state.ErrorCode, Message = state.Message,
+                UpdatedAt = state.UpdatedAt > persisted.UpdatedAt ? state.UpdatedAt : persisted.UpdatedAt };
+        return persisted is not null && state.UpdatedAt < persisted.UpdatedAt ? persisted : state;
+    }
+
+    private static bool HasCompletionProof(GameIngestionState? state) =>
+        state is { Status: "complete", Seal: not null } ||
+        state is { Status: "complete" or "recording-unverified", ScoreVerified: true };
 
     // An integrity failure may be durable locally while its DB status write
     // is still retrying. Do not expose a notice through that small window.
@@ -177,7 +189,7 @@ public sealed class GameRecordIngestion(StorageSettings settings, IGameRecordSto
                 try
                 {
                     var header = await store.GetAsync(id, stoppingToken);
-                    if (header is not null && header.Ingestion is not { Status: "complete", Seal: not null })
+                    if (header is not null && !HasCompletionProof(header.Ingestion))
                         await store.SetIngestionAsync(id, report, stoppingToken);
                     quarantineReports.TryRemove(id, out _);
                 }

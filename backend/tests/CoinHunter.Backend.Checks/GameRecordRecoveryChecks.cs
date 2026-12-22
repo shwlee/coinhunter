@@ -191,6 +191,9 @@ internal static class GameRecordRecoveryChecks
             finally { await manager.StopAsync(default); await ingestion.StopAsync(default); }
         }
 
+        // A committed score-only result must survive a later damaged request
+        // file, even though there is no complete timing receipt or seal.
+        await File.WriteAllTextAsync(Path.Combine(Game(scoreOnly.MatchId), "request.json"), "{truncated");
         var counted = new GameRecordStoreChecks.FaultingGameRecordStore(store);
         using (var ingestion = new GameRecordIngestion(settings, counted, NullLogger<GameRecordIngestion>.Instance))
         using (var manager = new ExecutionManager(settings, content, new ExecutionResources(limits), limits, ingestion: ingestion))
@@ -204,6 +207,12 @@ internal static class GameRecordRecoveryChecks
                 check(!counted.ApplyAttempts.ContainsKey(missingPublic.MatchId) && !counted.ApplyAttempts.ContainsKey(repaired.MatchId) &&
                     (await store.GetAsync(missingPublic.MatchId))?.Result?.NotificationId == notification,
                     "A sealed completed result was replayed or produced a new notification after restart.");
+                var score = (await store.GetAsync(scoreOnly.MatchId))!;
+                var visible = ingestion.VisibleResult(scoreOnly.MatchId, score.Result);
+                check(score.Ingestion is { Status: "recording-unverified", ScoreVerified: true } &&
+                    visible?.Ingestion is { Status: "recording-unverified", ScoreVerified: true, ErrorCode: "request-recovery-failed" } &&
+                    visible.Result.Outcome == "finished" && visible.Result.Scores.Single().Score == 10,
+                    "A request quarantine erased a committed score-only proof.");
             }
             finally { await manager.StopAsync(default); await ingestion.StopAsync(default); }
         }

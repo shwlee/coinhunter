@@ -43,6 +43,9 @@
     <div class="home-shell" id="home-shell" hidden>
       <nav class="sidebar" aria-label="내 작업 공간">
         <div class="nav-group">
+          <div class="nav-heading"><a href="/events">이벤트전</a></div>
+        </div>
+        <div class="nav-group">
           <div class="nav-heading">
             <a href="#codes" id="nav-codes"
               ><img class="icon" src="/algorithm-braces.svg" alt="" />내 코드</a
@@ -83,14 +86,15 @@
       </nav>
       <main id="home-content">
         <div id="overview" hidden>
-          <section class="event-banner" aria-labelledby="event-title">
+          <section class="event-banner" id="home-event-banner" aria-labelledby="event-title" hidden>
+            <img id="home-event-image" class="event-banner-image" alt="" hidden />
             <p class="event-label">이벤트</p>
             <h1 id="event-title">알고리즘 대회</h1>
             <div class="banner-actions">
-              <a class="button event-button" href="#events/tournament"
+              <a class="button event-button" id="home-event-link" href="/events"
                 >대회 페이지 <span aria-hidden="true">→</span></a
               >
-              <a class="text-link" href="#events"
+              <a class="text-link" href="/events"
                 >전체 이벤트 <svg class="icon" aria-hidden="true"><use href="#icon-chevron" /></svg
               ></a>
             </div>

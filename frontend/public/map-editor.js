@@ -14,6 +14,15 @@ import { installMapOptions } from './map-options.js';
 import { initializeMapArrayTransfer } from './map-array-transfer.js';
 
 const $ = (id) => document.getElementById(id);
+const eventId = location.pathname.match(/^\/admin\/tournaments\/([0-9a-f-]+)\/maps\/editor$/i)?.[1];
+const mapApi = eventId ? `/api/admin/tournaments/${eventId}/maps` : '/api/admin/maps';
+const editorPath = eventId ? `/admin/tournaments/${eventId}/maps/editor` : '/admin/maps/editor';
+if (eventId) {
+  document.querySelector('.map-heading a').href = `/admin/tournaments/${eventId}`;
+  document.querySelector('.map-heading a').textContent = '← 대회 관리';
+  document.querySelector('.map-heading h1').textContent = '대회 전용 맵 제작';
+  $('publish-map').hidden = true;
+}
 let map = null,
   baseline = '',
   undo = [],
@@ -88,9 +97,11 @@ function updateControls() {
         : '새 게임판'
     : '';
   $('map-identity').textContent = map?.id ? `${map.name} · v${map.revision}` : map?.name || '새 맵';
-  $('publication-state').textContent = map?.id
-    ? `${mapStatus(publication)}${publication?.publishedRevision ? ` · 게시 v${publication.publishedRevision}` : ''}`
-    : '';
+  $('publication-state').textContent = eventId
+    ? '대회 전용 · 비공개'
+    : map?.id
+      ? `${mapStatus(publication)}${publication?.publishedRevision ? ` · 게시 v${publication.publishedRevision}` : ''}`
+      : '';
   $('save-map').disabled = !map || busy;
   const alreadyPublished = map?.id && publication?.publishedRevision === map.revision;
   $('publish-map').textContent = alreadyPublished
@@ -109,9 +120,12 @@ function updateControls() {
         : publication?.publishedRevision && !publication.enabled
           ? '저장된 초안을 게시합니다. 비노출 상태는 유지됩니다.'
           : '저장된 초안을 게시하면 사용자 맵 목록에 노출됩니다.';
-  $('publish-map').disabled = busy || !map?.id || dirty() || alreadyPublished || !publication;
+  $('publish-map').disabled =
+    !!eventId || busy || !map?.id || dirty() || alreadyPublished || !publication;
   $('publish-map').title = publishHelp;
-  $('publish-help').textContent = publishHelp;
+  $('publish-help').textContent = eventId
+    ? '저장한 맵은 대회 관리에서 차전에 배정할 수 있습니다.'
+    : publishHelp;
   $('edit-options').disabled = !map || busy;
   $('tools').disabled = !map || busy;
   $('undo').disabled = !undo.length || busy;
@@ -194,7 +208,7 @@ function openMap(document, saved = false, state = null, editBaseline = '') {
   window.history.replaceState(
     null,
     '',
-    map.id ? `/admin/maps/editor?mapId=${encodeURIComponent(map.id)}` : '/admin/maps/editor',
+    map.id ? `${editorPath}?mapId=${encodeURIComponent(map.id)}` : editorPath,
   );
   undo = [];
   redo = [];
@@ -553,13 +567,13 @@ $('save-form').onsubmit = async (event) => {
     ...(map.settings ? { settings: map.settings } : {}),
   };
   try {
-    const result = await api(overwrite ? `/api/admin/maps/${map.id}/draft` : '/api/admin/maps', {
+    const result = await api(overwrite ? `${mapApi}/${map.id}/draft` : mapApi, {
       method: overwrite ? 'PUT' : 'POST',
       body: JSON.stringify(input),
     });
     map = result.map;
     publication = result.state;
-    window.history.replaceState(null, '', `/admin/maps/editor?mapId=${encodeURIComponent(map.id)}`);
+    window.history.replaceState(null, '', `${editorPath}?mapId=${encodeURIComponent(map.id)}`);
     baseline = snapshot();
     $('save-dialog').close();
     feedback(overwrite ? '현재 맵의 초안을 갱신했습니다.' : '새 맵의 초안으로 저장했습니다.');
@@ -578,6 +592,7 @@ $('publish-dialog').addEventListener('close', () => {
   publishPending = null;
 });
 $('publish-map').onclick = () => {
+  if (eventId) return;
   if (busy || !map?.id || dirty() || !publication || publication.publishedRevision === map.revision)
     return;
   publishPending = {
@@ -612,6 +627,7 @@ $('publish-form').onsubmit = async (event) => {
   renderTiles();
   for (const control of $('publish-form').elements) control.disabled = true;
   try {
+    if (eventId) return;
     const result = await api(`/api/admin/maps/${pending.id}/publish`, {
       method: 'POST',
       body: JSON.stringify({ revision: pending.revision, expected: pending.expected }),
@@ -656,7 +672,7 @@ function renderList() {
       updateControls();
       let failure = '';
       try {
-        const result = await api(`/api/admin/maps/${entry.id}/draft`);
+        const result = await api(`${mapApi}/${entry.id}/draft`);
         openMap(result.map, true, result.state);
         $('load-dialog').close();
         feedback('저장된 맵을 불러왔습니다.');
@@ -690,7 +706,7 @@ $('open-maps').onclick = async () => {
   busy = true;
   updateControls();
   try {
-    savedMaps = (await api('/api/admin/maps')).maps;
+    savedMaps = (await api(mapApi)).maps;
     savedMaps.sort((a, b) => a.name.localeCompare(b.name));
     busy = false;
     renderList();
@@ -718,7 +734,7 @@ try {
     const id = new URLSearchParams(location.search).get('mapId');
     if (id !== null) {
       if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(id)) throw new Error('불러올 맵 ID를 확인하세요.');
-      const result = await api(`/api/admin/maps/${id}/draft`);
+      const result = await api(`${mapApi}/${id}/draft`);
       openMap(result.map, true, result.state);
       feedback('저장된 맵을 불러왔습니다.');
     }

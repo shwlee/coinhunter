@@ -554,20 +554,20 @@ function renderMatch(id, mapFilter) {
 
 function renderEvents(event) {
   const panel = element('section', 'panel detail-panel');
-  if (event) {
-    panel.append(
-      element('p', '', '대회 참가 일정과 진행 방식은 준비가 끝나면 이 페이지에서 안내합니다.'),
-      link('#events', '← 전체 이벤트', 'button'),
-    );
-  } else {
-    panel.append(
-      element('h2', '', '알고리즘 대회'),
-      element('p', 'status-chip', '준비 중'),
-      element('br'),
-      link('#events/tournament', '대회 페이지', 'text-link', true),
-    );
-  }
+  panel.append(link('/events', '전체 이벤트전', 'button'));
   return panel;
+}
+
+async function refreshEventBanner() {
+  const { banner } = await api('/api/tournaments/banner');
+  $('home-event-banner').hidden = !banner;
+  if (!banner) return;
+  $('event-title').textContent = banner.title;
+  $('home-event-link').href = `/events/${banner.tournamentId}`;
+  const image = $('home-event-image');
+  image.hidden = !banner.imageData;
+  if (banner.imageData) image.src = banner.imageData;
+  else image.removeAttribute('src');
 }
 
 function view() {
@@ -861,6 +861,7 @@ async function start() {
     return;
   }
   user = session.user;
+  void refreshEventBanner().catch(() => {});
   configureProfile();
   const languages = api('/api/languages').catch(() => DEFAULT_CAPABILITIES);
   void languages.then((capabilities) => {
@@ -900,6 +901,7 @@ async function start() {
     if (event.persisted) {
       void refresh('codes');
       void refresh('history');
+      void refreshEventBanner().catch(() => {});
     }
   });
 }

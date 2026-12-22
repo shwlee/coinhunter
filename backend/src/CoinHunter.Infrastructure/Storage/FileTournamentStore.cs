@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using System.Text.Json;
 
 namespace CoinHunter.Infrastructure.Storage;
 
@@ -28,7 +29,7 @@ public sealed class FileTournamentStore : ITournamentStore, IDisposable
         .Select(path => Guid.TryParseExact(Path.GetFileNameWithoutExtension(path), "N", out var id) ? id : Guid.Empty)
         .Where(id => id != Guid.Empty);
 
-    public Task CreateAsync(TournamentPlan plan, CancellationToken token = default) => Locked(async () =>
+    public Task CreateAsync(TournamentPlan plan, CancellationToken token = default, TournamentEventSettings? eventSettings = null) => Locked(async () =>
     {
         TournamentRecords.Validate(plan);
         var existing = await Load(plan.Id, token);
@@ -37,12 +38,40 @@ public sealed class FileTournamentStore : ITournamentStore, IDisposable
             TournamentRecords.Require(TournamentRecords.Json(existing.Plan) == TournamentRecords.Json(plan), "대회 ID가 이미 사용되었습니다.");
             return true;
         }
-        await Save(new(plan));
+        if (eventSettings is not null) TournamentEventTransitions.ValidateSettings(plan, eventSettings);
+        await Save(new(plan) { Event = eventSettings });
         return true;
     }, token);
 
     public Task<TournamentState?> GetAsync(Guid tournamentId, CancellationToken token = default) =>
         Locked(() => Load(tournamentId, token), token);
+
+    public Task<TournamentState[]> ListAsync(CancellationToken token = default) => Locked(async () =>
+    {
+        var results = new List<TournamentState>();
+        foreach (var id in Ids()) if (await Load(id, token) is { } state) results.Add(state);
+        return results.ToArray();
+    }, token);
+
+    public async Task<Guid[]> DueRegistrationsAsync(DateTimeOffset now, CancellationToken token = default) =>
+        (await ListAsync(token)).Where(s => s.Event is { ClosedAt: null } settings && (settings.Published || s.Plan.Submissions.Length > 0) &&
+            s.Plan.SubmissionDeadline <= now).Select(s => s.Plan.Id).ToArray();
+
+    private string BannerPath => Path.Combine(root, "home-banner.json");
+    public Task<TournamentBanner?> GetBannerAsync(CancellationToken token = default) => Locked(async () =>
+    {
+        if (!File.Exists(BannerPath)) return null;
+        var value = await AtomicFile.Read(BannerPath, new JsonObject());
+        return value["banner"]?.Deserialize<TournamentBanner>(CoinHunter.Contracts.Protocol.JsonOptions);
+    }, token);
+
+    public Task SetBannerAsync(TournamentBanner? banner, CancellationToken token = default) => Locked(async () =>
+    {
+        if (banner is not null) TournamentRecords.Require((await Load(banner.TournamentId, token))?.Event?.Published == true,
+            "게시된 대회에 배너를 연결하세요.");
+        await AtomicFile.Json(BannerPath, new JsonObject { ["banner"] = JsonSerializer.SerializeToNode(banner, CoinHunter.Contracts.Protocol.JsonOptions) });
+        return true;
+    }, token);
 
     public Task<TournamentExecutionIndex?> FindExecutionAsync(Guid executionId, CancellationToken token = default) =>
         Locked(async () =>
@@ -59,7 +88,8 @@ public sealed class FileTournamentStore : ITournamentStore, IDisposable
             var pending = new List<(TournamentExecutionIndex Index, DateTimeOffset Reserved)>();
             foreach (var id in Ids())
                 if (await Load(id, token) is { } state)
-                    pending.AddRange(state.Attempts.Where(a => TournamentRecords.Pending(a) && (a.RetryAfter is null || a.RetryAfter <= DateTimeOffset.UtcNow))
+                    pending.AddRange(state.Attempts.Where(a => (TournamentRecords.Pending(a) || TournamentRecords.PendingFinalization(a)) &&
+                        (a.RetryAfter is null || a.RetryAfter <= DateTimeOffset.UtcNow))
                         .Select(a => (TournamentRecords.Index(id, a), a.ReservedAt)));
             return pending.OrderBy(p => p.Index.RetryAfter).ThenBy(p => p.Reserved).ThenBy(p => p.Index.ExecutionId)
                 .Take(Math.Clamp(limit, 1, 200)).Select(p => p.Index).ToArray();

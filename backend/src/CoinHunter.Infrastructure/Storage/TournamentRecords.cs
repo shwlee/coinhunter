@@ -29,10 +29,16 @@ public sealed record TournamentResultReference(Guid ExecutionId, int Version);
 public sealed record TournamentDecision(Guid GroupId, string Basis, TournamentRank[] Rankings,
     TournamentResultReference[] Results, DateTimeOffset DecidedAt);
 public sealed record TournamentNotice(Guid Id, Guid ExecutionId, int ResultVersion, string Disposition);
+public sealed record TournamentTestInputs(ExecutionRequest Request, SourceReference[] Sources, Guid? AlgorithmId = null, int? AlgorithmRevision = null);
+public sealed record TournamentEventSettings(string Description, DateTimeOffset OpensAt, int? Capacity = null,
+    bool Published = false, DateTimeOffset? ClosedAt = null);
+public sealed record TournamentSubmissionReceipt(Guid RequestId, Guid UserId, TournamentSubmission Submission);
+public sealed record TournamentBanner(Guid TournamentId, string Title, string? ImageData);
 public sealed record TournamentAttempt(Guid ExecutionId, Guid RequestId, Guid FixtureId, int Number, string Purpose,
     ParticipantRequest[] Participants, string State, DateTimeOffset ReservedAt,
     string? Reason = null, DateTimeOffset? RetryAfter = null, TournamentOfficialResult? Result = null,
-    bool CleanupConfirmed = false, TournamentOfficialResult[]? EarlierResults = null, int RecoveryRetries = 0);
+    bool CleanupConfirmed = false, TournamentOfficialResult[]? EarlierResults = null, int RecoveryRetries = 0,
+    TournamentTestInputs? TestInputs = null, bool FinalizationComplete = false, string? ReviewReason = null);
 public sealed record TournamentExecutionIndex(Guid TournamentId, Guid FixtureId, Guid ExecutionId, string State,
     DateTimeOffset? RetryAfter);
 public sealed class TournamentState(TournamentPlan plan)
@@ -43,9 +49,15 @@ public sealed class TournamentState(TournamentPlan plan)
     public List<TournamentDecision> Decisions { get; init; } = [];
     public List<TournamentNotice> Notices { get; init; } = [];
     public Dictionary<Guid, Guid> AssignedEntries { get; init; } = [];
+    public TournamentEventSettings? Event { get; set; }
+    public long EventRevision { get; set; } = 1;
+    public List<System.Text.Json.Nodes.JsonObject> PrivateMaps { get; init; } = [];
+    public List<TournamentSubmissionReceipt> SubmissionReceipts { get; init; } = [];
+    public Dictionary<Guid, DateTimeOffset> ConfirmedEntries { get; init; } = [];
 
     public ExecutionRequest Execution(TournamentAttempt attempt)
     {
+        if (attempt.TestInputs is { } test) return test.Request;
         var fixture = Plan.Fixtures.Single(f => f.Id == attempt.FixtureId);
         var map = Plan.Maps.Single(m => m.Id == fixture.MapId);
         return new()
@@ -58,13 +70,24 @@ public sealed class TournamentState(TournamentPlan plan)
         };
     }
 
+    public SourceReference[] FrozenSources(TournamentAttempt attempt) => attempt.TestInputs?.Sources ?? attempt.Participants.Select(player =>
+    {
+        var binding = player.Tournament!;
+        return binding.SubmissionId is { } submission ? Plan.Submissions.Single(s => s.Id == submission).Source :
+            Plan.Bots.Single(b => b.Id == binding.BotId).Source;
+    }).ToArray();
+
     public Guid? EntryFor(TournamentSlot slot) => slot.EntryId ?? (AssignedEntries.TryGetValue(slot.Id, out var entry) ? entry : null);
 }
 
 public interface ITournamentStore
 {
-    Task CreateAsync(TournamentPlan plan, CancellationToken token = default);
+    Task CreateAsync(TournamentPlan plan, CancellationToken token = default, TournamentEventSettings? eventSettings = null);
     Task<TournamentState?> GetAsync(Guid tournamentId, CancellationToken token = default);
+    Task<TournamentState[]> ListAsync(CancellationToken token = default);
+    Task<Guid[]> DueRegistrationsAsync(DateTimeOffset now, CancellationToken token = default);
+    Task<TournamentBanner?> GetBannerAsync(CancellationToken token = default);
+    Task SetBannerAsync(TournamentBanner? banner, CancellationToken token = default);
     Task<TournamentExecutionIndex?> FindExecutionAsync(Guid executionId, CancellationToken token = default);
     Task<bool> HasExecutionsAsync(CancellationToken token = default);
     Task<TournamentExecutionIndex[]> PendingAsync(int limit = 32, CancellationToken token = default);
@@ -76,6 +99,7 @@ public interface ITournamentStore
 internal static class TournamentRecords
 {
     internal static bool Pending(TournamentAttempt attempt) => attempt.State is "reserved" or "prepared" or "running" or "awaiting-records" or "cancelling";
+    internal static bool PendingFinalization(TournamentAttempt attempt) => !Pending(attempt) && attempt.CleanupConfirmed && !attempt.FinalizationComplete;
     internal static TournamentExecutionIndex Index(Guid tournament, TournamentAttempt attempt) =>
         new(tournament, attempt.FixtureId, attempt.ExecutionId, attempt.State, attempt.RetryAfter);
     internal static string Json<T>(T value) => JsonSerializer.Serialize(value, Protocol.JsonOptions);
