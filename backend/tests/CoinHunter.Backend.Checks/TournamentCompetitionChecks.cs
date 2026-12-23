@@ -21,57 +21,7 @@ internal static class TournamentCompetitionChecks
 
         var now = DateTimeOffset.UtcNow;
         async Task<TournamentState> Read(Guid id) => (await store.GetAsync(id))!;
-        async Task<TournamentState> Create(int count)
-        {
-            var entries = Enumerable.Range(1, count).Select(i => new TournamentEntry(Guid.NewGuid(), Guid.NewGuid(), $"Entrant {i}")).ToArray();
-            SourceReference Source(Guid id) => new() { SourceKey = id, ByteLength = 1, Sha256 = new string('a', 64) };
-            var submissions = entries.Select((entry, index) =>
-            {
-                var id = Guid.NewGuid();
-                return new TournamentSubmission(id, entry.Id, Guid.NewGuid().ToString(), 1, entry.Nickname, "javascript",
-                    Source(id), now.AddMinutes(-2), index + 1);
-            }).ToArray();
-            var bots = Enumerable.Range(1, 3).Select(i =>
-            {
-                var id = Guid.NewGuid();
-                return new TournamentBot(id, $"Bot {i}", "javascript", Source(id));
-            }).ToArray();
-            var rounds = new[] { "qualifier", "round16", "quarterfinal", "semifinal", "final" }
-                .Select((kind, index) => new TournamentRound(Guid.NewGuid(), kind, index)).ToArray();
-            var plan = new TournamentPlan(Guid.NewGuid(), Guid.NewGuid(), $"Competition check {count}", now.AddMinutes(-1), now.AddSeconds(-30),
-                entries, submissions, bots, rounds, [], [], [], []);
-            var settings = new TournamentEventSettings("", now.AddDays(-1), Published: true);
-            var requirements = TournamentCompetition.Requirements(new TournamentState(plan) { Event = settings });
-            var maps = new List<TournamentMap>();
-            int[] values = [10, 30, 100, 200, 500];
-            void Map(string kind, string purpose, int leg)
-            {
-                var index = maps.Count;
-                // Distinct, symmetric 6x6 layouts with a permanently empty start corner.
-                var tiles = new int[36];
-                foreach (int origin in new[] { 7, 14, 8 })
-                {
-                    int x = origin % 6, y = origin / 6;
-                    int value = values[index % values.Length];
-                    index /= values.Length;
-                    foreach (int mx in new[] { x, 5 - x })
-                        foreach (int my in new[] { y, 5 - y }) tiles[my * 6 + mx] = value;
-                }
-                var snapshot = new MapSnapshot { Id = "competition-" + Guid.NewGuid().ToString("N"), Revision = 1,
-                    Columns = 6, Rows = 6, Tiles = tiles, Settings = JsonSerializer.SerializeToElement(content.Defaults, Protocol.JsonOptions) };
-                maps.Add(new(Guid.NewGuid(), rounds.Single(r => r.Kind == kind).Id, purpose, leg, snapshot, false, false, 2468));
-            }
-            foreach (var requirement in requirements)
-            {
-                for (int leg = 1; leg <= requirement.Regular; leg++)
-                    Map(requirement.Round, requirement.Round == "qualifier" ? "qualifier" : "regular", leg);
-                for (int leg = 1; leg <= requirement.Tiebreak; leg++) Map(requirement.Round, "tiebreak", leg);
-            }
-            plan = plan with { Maps = maps.ToArray() };
-            await store.CreateAsync(plan, eventSettings: settings);
-            await store.ChangeAsync(plan.Id, state => TournamentEventTransitions.Close(state, now));
-            return await Read(plan.Id);
-        }
+        Task<TournamentState> Create(int count) => TournamentCompetitionChecks.Create(store, content, count, now);
 
         foreach (var (count, groups) in new[] { (7, 0), (8, 4), (9, 6), (15, 6), (17, 12), (64, 22) })
         {
@@ -252,5 +202,57 @@ internal static class TournamentCompetitionChecks
             TournamentCompetition.QualificationProgress(additional).MissingTiming.Length == 0,
             "Participants already outside the cutoff were unnecessarily separated or replayed.");
         Console.WriteLine($"Tournament stage 4 {mode}: {checks} checks passed (bracket sizes, reservation batches, cutoff, replay and corrected result).");
+    }
+
+    internal static async Task<TournamentState> Create(ITournamentStore store, GameContent content, int count, DateTimeOffset now)
+    {
+        var entries = Enumerable.Range(1, count).Select(i => new TournamentEntry(Guid.NewGuid(), Guid.NewGuid(), $"Entrant {i}")).ToArray();
+        SourceReference Source(Guid id) => new() { SourceKey = id, ByteLength = 1, Sha256 = new string('a', 64) };
+        var submissions = entries.Select((entry, index) =>
+        {
+            var id = Guid.NewGuid();
+            return new TournamentSubmission(id, entry.Id, Guid.NewGuid().ToString(), 1, entry.Nickname, "javascript",
+                Source(id), now.AddMinutes(-2), index + 1);
+        }).ToArray();
+        var bots = Enumerable.Range(1, 3).Select(i =>
+        {
+            var id = Guid.NewGuid();
+            return new TournamentBot(id, $"Bot {i}", "javascript", Source(id));
+        }).ToArray();
+        var rounds = new[] { "qualifier", "round16", "quarterfinal", "semifinal", "final" }
+            .Select((kind, index) => new TournamentRound(Guid.NewGuid(), kind, index)).ToArray();
+        var plan = new TournamentPlan(Guid.NewGuid(), Guid.NewGuid(), $"Competition check {count}", now.AddMinutes(-1), now.AddSeconds(-30),
+            entries, submissions, bots, rounds, [], [], [], []);
+        var settings = new TournamentEventSettings("", now.AddDays(-1), Published: true);
+        var requirements = TournamentCompetition.Requirements(new TournamentState(plan) { Event = settings });
+        var maps = new List<TournamentMap>();
+        int[] values = [10, 30, 100, 200, 500];
+        void Map(string kind, string purpose, int leg)
+        {
+            var index = maps.Count;
+            // Distinct, symmetric 6x6 layouts with a permanently empty start corner.
+            var tiles = new int[36];
+            foreach (int origin in new[] { 7, 14, 8 })
+            {
+                int x = origin % 6, y = origin / 6;
+                int value = values[index % values.Length];
+                index /= values.Length;
+                foreach (int mx in new[] { x, 5 - x })
+                    foreach (int my in new[] { y, 5 - y }) tiles[my * 6 + mx] = value;
+            }
+            var snapshot = new MapSnapshot { Id = "competition-" + Guid.NewGuid().ToString("N"), Revision = 1,
+                Columns = 6, Rows = 6, Tiles = tiles, Settings = JsonSerializer.SerializeToElement(content.Defaults, Protocol.JsonOptions) };
+            maps.Add(new(Guid.NewGuid(), rounds.Single(r => r.Kind == kind).Id, purpose, leg, snapshot, false, false, 2468));
+        }
+        foreach (var requirement in requirements)
+        {
+            for (int leg = 1; leg <= requirement.Regular; leg++)
+                Map(requirement.Round, requirement.Round == "qualifier" ? "qualifier" : "regular", leg);
+            for (int leg = 1; leg <= requirement.Tiebreak; leg++) Map(requirement.Round, "tiebreak", leg);
+        }
+        plan = plan with { Maps = maps.ToArray() };
+        await store.CreateAsync(plan, eventSettings: settings);
+        await store.ChangeAsync(plan.Id, state => TournamentEventTransitions.Close(state, now));
+        return (await store.GetAsync(plan.Id))!;
     }
 }

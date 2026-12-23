@@ -25,11 +25,14 @@ public sealed record TournamentPlayerResult(int PlayerId, Guid SlotId, Guid? Ent
     ParticipantOfficialTiming? Timing);
 public sealed record TournamentOfficialResult(Guid ExecutionId, int ResultVersion, Guid? NotificationId,
     bool TimingVerified, TournamentPlayerResult[] Players, DateTimeOffset AdoptedAt);
-public sealed record TournamentRank(Guid EntryId, int Rank, long Score);
+public sealed record TournamentRank(Guid EntryId, int Rank, long Score, int? TiebreakScore = null,
+    long? TimingNs = null, long? SubmissionOrder = null, TournamentResultReference? TiebreakResult = null);
 public sealed record TournamentResultReference(Guid ExecutionId, int Version);
 public sealed record TournamentDecision(Guid GroupId, string Basis, TournamentRank[] Rankings,
     TournamentResultReference[] Results, DateTimeOffset DecidedAt);
 public sealed record TournamentNotice(Guid Id, Guid ExecutionId, int ResultVersion, string Disposition);
+public sealed record TournamentMainResultConflict(Guid GroupId, Guid ExecutionId, int AdoptedVersion,
+    int OfferedVersion, string Reason, DateTimeOffset DetectedAt);
 public sealed record TournamentTestInputs(ExecutionRequest Request, SourceReference[] Sources, Guid? AlgorithmId = null, int? AlgorithmRevision = null);
 public sealed record TournamentEventSettings(string Description, DateTimeOffset OpensAt, int? Capacity = null,
     bool Published = false, DateTimeOffset? ClosedAt = null);
@@ -58,6 +61,8 @@ public sealed class TournamentState(TournamentPlan plan)
     public TournamentQualificationSelection? Qualification { get; set; }
     public TournamentBracketConfirmation? Bracket { get; set; }
     public bool QualificationReviewRequired { get; set; }
+    public DateTimeOffset? MainCompletedAt { get; set; }
+    public List<TournamentMainResultConflict> MainResultConflicts { get; init; } = [];
 
     public ExecutionRequest Execution(TournamentAttempt attempt)
     {
@@ -91,6 +96,7 @@ public interface ITournamentStore
     Task<TournamentState[]> ListAsync(CancellationToken token = default);
     Task<Guid[]> DueRegistrationsAsync(DateTimeOffset now, CancellationToken token = default);
     Task<Guid[]> QualificationCandidatesAsync(DateTimeOffset now, CancellationToken token = default);
+    Task<Guid[]> MainRoundCandidatesAsync(DateTimeOffset now, CancellationToken token = default);
     Task<TournamentBanner?> GetBannerAsync(CancellationToken token = default);
     Task SetBannerAsync(TournamentBanner? banner, CancellationToken token = default);
     Task<TournamentExecutionIndex?> FindExecutionAsync(Guid executionId, CancellationToken token = default);
@@ -119,7 +125,7 @@ internal static class TournamentRecords
             state.Attempts.Any(attempt => attempt is null) || state.Attempts.Select(attempt => attempt.ExecutionId).Distinct().Count() != state.Attempts.Count ||
             state.Plan.Submissions.Any(submission => submission is null) ||
             state.ConfirmedEntries is null || state.SubmissionReceipts is null || state.PrivateMaps is null ||
-            state.Notices is null || state.Decisions is null || state.AssignedEntries is null)
+            state.Notices is null || state.Decisions is null || state.AssignedEntries is null || state.MainResultConflicts is null)
             throw new InvalidDataException("Incomplete stored tournament record.");
         return state;
     }

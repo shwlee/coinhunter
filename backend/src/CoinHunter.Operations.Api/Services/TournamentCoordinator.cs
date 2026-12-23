@@ -88,6 +88,7 @@ public sealed class TournamentCoordinator(ITournamentStore store, ITournamentExe
     {
         await CloseDueRegistrations(token);
         await ScheduleQualifications(token);
+        await ScheduleMainRounds(token);
         if (!await store.HasExecutionsAsync(token)) return;
         var now = DateTimeOffset.UtcNow;
         foreach (var retry in executionReadRetries)
@@ -187,6 +188,34 @@ public sealed class TournamentCoordinator(ITournamentStore store, ITournamentExe
             catch (Exception error)
             {
                 logger.LogWarning("Tournament {Id} qualification scheduling will retry ({ErrorType}).", id, error.GetType().Name);
+            }
+        }
+    }
+
+    private async Task ScheduleMainRounds(CancellationToken token)
+    {
+        Guid[] events;
+        try { events = await store.MainRoundCandidatesAsync(DateTimeOffset.UtcNow, token); }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+        catch (Exception error)
+        {
+            logger.LogWarning("Main round scheduling scan will retry ({ErrorType}).", error.GetType().Name);
+            return;
+        }
+        foreach (var id in events)
+        {
+            try
+            {
+                await store.ChangeAsync(id, state =>
+                {
+                    TournamentMainRounds.Schedule(state, DateTimeOffset.UtcNow, Protocol.MaxConcurrentGames);
+                    return true;
+                }, token);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+            catch (Exception error)
+            {
+                logger.LogWarning("Tournament {Id} main round scheduling will retry ({ErrorType}).", id, error.GetType().Name);
             }
         }
     }

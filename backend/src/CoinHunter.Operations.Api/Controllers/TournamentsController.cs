@@ -104,6 +104,15 @@ public sealed class TournamentsController(SessionService sessions, TournamentEve
         return StatusCode(202, new { executionId = await events.RetryQualifier(id, input.EntryId, input.RequestId, Token) });
     }
 
+    public sealed record MainRetryRequest(Guid ExecutionId, Guid RequestId);
+    [HttpPost("/api/admin/tournaments/{id:guid}/main/retry")]
+    public async Task<IActionResult> RetryMain(Guid id)
+    {
+        await Admin();
+        var input = await ReadInput<MainRetryRequest>();
+        return StatusCode(202, new { executionId = await events.RetryMain(id, input.ExecutionId, input.RequestId, Token) });
+    }
+
     [HttpPut("/api/admin/tournaments/{id:guid}/settings")]
     public async Task<IActionResult> SaveSettings(Guid id)
     {

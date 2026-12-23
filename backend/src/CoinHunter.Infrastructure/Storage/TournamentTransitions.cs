@@ -83,8 +83,13 @@ public static class TournamentTransitions
         if (purpose == "official")
         {
             if (state.Event is not null && round.Kind != "qualifier")
-                TournamentRecords.Require(state.Bracket is not null && !state.QualificationReviewRequired,
+            {
+                TournamentRecords.Require(state.Bracket is not null && !TournamentMainRounds.RequiresReview(state),
                     "본선 대진과 예선 선발 결과를 먼저 확정하세요.");
+                var previousRounds = state.Plan.Rounds.Where(r => r.Kind != "qualifier" && r.Order < round.Order).Select(r => r.Id).ToHashSet();
+                TournamentRecords.Require(state.Plan.Groups.Where(g => previousRounds.Contains(g.RoundId))
+                    .All(g => state.Decisions.Any(d => d.GroupId == g.Id)), "앞선 라운드의 모든 조 결과를 먼저 확정하세요.");
+            }
             TournamentRecords.Require(round.Kind == "final" ? slots.Length == 2 && realPlayers == 2 : slots.Length == 4 &&
                 (round.Kind != "qualifier" || realPlayers == 1), "라운드별 참가자 및 봇 구성을 확인하세요.");
             TournamentRecords.Require(round.Kind == "qualifier"
@@ -92,7 +97,7 @@ public static class TournamentTransitions
                 : fixture.Kind is "regular" or "tiebreak", "예선 개최 또는 차전 종류가 규칙에 맞지 않습니다.");
             if (fixture.Kind == "regular")
             {
-                int expectedLegs = ExpectedLegs(round.Kind);
+                int expectedLegs = TournamentMainRounds.ExpectedLegs(round.Kind);
                 TournamentRecords.Require(fixture.Leg <= expectedLegs &&
                     Enumerable.Range(1, fixture.Leg - 1).All(leg => Accepted(state, group.Id, "regular", leg) is not null),
                     "앞선 차전의 공식 결과가 확정되어야 합니다.");
@@ -242,10 +247,24 @@ public static class TournamentTransitions
             bool sameScores = existing.Players.Select(p => (p.PlayerId, p.Score)).SequenceEqual(players.Select(p => (p.PlayerId, p.Score)));
             bool qualifierCorrection = state.Event is not null && fixture.Kind == "qualifier" && result.TimingVerified &&
                 (result.ResultVersion > existing.ResultVersion || !existing.TimingVerified);
+            bool main = state.Event is not null && state.Bracket is not null && fixture.Kind != "qualifier";
+            if (main && !sameScores)
+            {
+                RecordMainConflict(state, fixture.GroupId, existing, result, "score-correction", now);
+                return Disposition("ignored");
+            }
             TournamentRecords.Require(sameScores || qualifierCorrection && result.ResultVersion > existing.ResultVersion,
                 "이미 채택된 점수가 다른 결과와 충돌합니다.");
+            var decision = state.Decisions.SingleOrDefault(d => d.GroupId == fixture.GroupId);
+            if (main && decision is not null && result.TimingVerified && fixture.Kind == "tiebreak" &&
+                decision.Rankings.Any(r => r.TiebreakResult?.ExecutionId == executionId && r.TimingNs.HasValue &&
+                    result.Players.SingleOrDefault(p => p.EntryId == r.EntryId)?.Timing?.TotalNs != r.TimingNs))
+            {
+                RecordMainConflict(state, fixture.GroupId, existing, result, "timing-correction", now);
+                return Disposition("ignored");
+            }
             if ((existing.ResultVersion == result.ResultVersion && (existing.TimingVerified || !result.TimingVerified)) ||
-                state.Decisions.Any(d => d.GroupId == fixture.GroupId))
+                decision is not null || existing.TimingVerified && !result.TimingVerified)
                 return Disposition("duplicate");
             if (qualifierCorrection && !TournamentCompetition.ReopenForCorrection(state)) return Disposition("ignored");
             attempt = attempt with { EarlierResults = [.. attempt.EarlierResults ?? [], existing] };
@@ -255,8 +274,15 @@ public static class TournamentTransitions
         Replace(state, attempt with { State = "accepted", Result = result, CleanupConfirmed = true, RetryAfter = null,
             Reason = completeTiming ? null : "timing-incomplete" });
         if (fixture.Kind == "qualifier") TournamentCompetition.RefreshQualification(state);
-        TryDecideByScore(state, fixture.GroupId, now);
+        TournamentMainRounds.TryDecide(state, fixture.GroupId, now);
         return Disposition("accepted");
+    }
+
+    private static void RecordMainConflict(TournamentState state, Guid groupId, TournamentOfficialResult existing,
+        TournamentOfficialResult offered, string reason, DateTimeOffset now)
+    {
+        if (!state.MainResultConflicts.Any(c => c.ExecutionId == offered.ExecutionId && c.OfferedVersion == offered.ResultVersion && c.Reason == reason))
+            state.MainResultConflicts.Add(new(groupId, offered.ExecutionId, existing.ResultVersion, offered.ResultVersion, reason, now));
     }
 
     public static TournamentAttempt? Invalidate(TournamentState state, Guid executionId, string reason,
@@ -265,7 +291,9 @@ public static class TournamentTransitions
         var attempt = Attempt(state, executionId);
         if (!TournamentRecords.Pending(attempt)) return null;
         TournamentRecords.Require(cleanupConfirmed, "이전 실행의 종료를 확인해야 합니다.");
-        bool retry = attempt.Purpose == "official" && attempt.ReviewReason is null && attempt.RecoveryRetries < maxAutomaticRetries;
+        bool mainReview = attempt.Purpose == "official" && state.Plan.Fixtures.Any(f => f.Id == attempt.FixtureId && f.Kind != "qualifier") &&
+            TournamentMainRounds.RequiresReview(state);
+        bool retry = attempt.Purpose == "official" && !mainReview && attempt.ReviewReason is null && attempt.RecoveryRetries < maxAutomaticRetries;
         Replace(state, attempt with { State = retry ? "invalid" : attempt.Purpose == "test" && attempt.ReviewReason is null ? "test-finished" : "needs-review",
             CleanupConfirmed = true, Reason = attempt.ReviewReason ?? reason, RetryAfter = null });
         return retry ? Reserve(state, attempt.FixtureId, Guid.NewGuid(), "official", now, attempt.RecoveryRetries + 1) : null;
@@ -294,13 +322,9 @@ public static class TournamentTransitions
         return Reserve(state, fixture.Id, requestId, "official", now, attempt.RecoveryRetries + 1);
     }
 
-    private static int ExpectedLegs(string kind) => kind switch
-    {
-        "round16" => 1, "quarterfinal" => 2, "semifinal" or "final" => 3, _ => 1
-    };
     private static void RequireTiebreak(TournamentState state, TournamentGroup group, TournamentRound round, TournamentSlot[] slots)
     {
-        var results = Enumerable.Range(1, ExpectedLegs(round.Kind)).Select(leg => Accepted(state, group.Id, "regular", leg)).ToArray();
+        var results = Enumerable.Range(1, TournamentMainRounds.ExpectedLegs(round.Kind)).Select(leg => Accepted(state, group.Id, "regular", leg)).ToArray();
         TournamentRecords.Require(results.All(a => a?.Result is not null), "정규 차전 결과 확정 후 결정전을 진행하세요.");
         var scores = results.SelectMany(a => a!.Result!.Players).Where(p => p.EntryId.HasValue)
             .GroupBy(p => p.EntryId!.Value).ToDictionary(g => g.Key, g => g.Sum(p => (long)p.Score));
@@ -329,33 +353,4 @@ public static class TournamentTransitions
         return fixture is null ? null : state.Attempts.SingleOrDefault(a => a.FixtureId == fixture.Id && a.Purpose == "official" && a.State == "accepted");
     }
 
-    private static void TryDecideByScore(TournamentState state, Guid groupId, DateTimeOffset now)
-    {
-        if (state.Decisions.Any(d => d.GroupId == groupId)) return;
-        var group = state.Plan.Groups.Single(g => g.Id == groupId);
-        var round = state.Plan.Rounds.Single(r => r.Id == group.RoundId);
-        if (round.Kind == "qualifier") return; // Qualification uses one global ranking across all entrants.
-        var accepted = Enumerable.Range(1, ExpectedLegs(round.Kind)).Select(leg => Accepted(state, groupId, "regular", leg)).ToArray();
-        if (accepted.Any(a => a?.Result is null)) return;
-        var ranked = accepted.SelectMany(a => a!.Result!.Players).Where(p => p.EntryId.HasValue)
-            .GroupBy(p => p.EntryId!.Value).Select(g => (Entry: g.Key, Score: g.Sum(p => (long)p.Score), Legs: g.Count()))
-            .OrderByDescending(p => p.Score).ThenBy(p => p.Entry).ToArray();
-        int advancing = round.Kind == "final" ? 1 : group.AdvanceCount;
-        if (advancing == 0 || advancing > ranked.Length || ranked.Any(p => p.Legs != accepted.Length)) return;
-        // A tie at any position that affects a destination (or the winner) is
-        // left for the decision-match planner in stage 5.
-        if (ranked.Take(advancing).Any(p => ranked.Count(other => other.Score == p.Score) > 1)) return;
-        var destinations = state.Plan.Slots.Where(s => s.FromGroupId == groupId).ToArray();
-        if (round.Kind != "final" && destinations.Length != advancing) return;
-        foreach (var slot in destinations)
-        {
-            var entrant = ranked[slot.FromRank!.Value - 1].Entry;
-            TournamentRecords.Require(!state.AssignedEntries.TryGetValue(slot.Id, out var assigned) || assigned == entrant,
-                "다음 조의 진출 자리와 공식 결과가 충돌합니다.");
-            state.AssignedEntries[slot.Id] = entrant;
-        }
-        state.Decisions.Add(new(groupId, "score", ranked.Select(p => new TournamentRank(p.Entry,
-            1 + ranked.Count(other => other.Score > p.Score), p.Score)).ToArray(),
-            accepted.Select(a => new TournamentResultReference(a!.ExecutionId, a.Result!.ResultVersion)).ToArray(), now));
-    }
 }

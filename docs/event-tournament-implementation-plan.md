@@ -20,7 +20,7 @@
 | 6 | 대회 페이지·중계·리플레이 연결 | 3단계부터 화면 개발, 4·5단계 결과와 통합 |
 | 7 | 대회 운영 리허설과 배포 검증 | 1~6단계 |
 
-1단계 계측 구현과 혼합 경기 검증, 2-A 게임 DB 기반 및 기존 경기 가져오기, 2-B 신규 경기의 비동기 적재·복구·조회·통지 조회, 2-C 대회 운영 데이터와 공식 결과 반영, 3단계 대회 설정·비공개 맵·참가 접수, 4단계 예선 선발과 본선 대진 편성을 구현했다. 다음은 5단계 본선 진행·결정전·다음 조 배정이다. 각 단계는 아래 완료 기준으로 개별 검토하며 마지막에는 실제 두 언어와 PostgreSQL을 함께 사용한다.
+1단계 계측 구현과 혼합 경기 검증, 2-A 게임 DB 기반 및 기존 경기 가져오기, 2-B 신규 경기의 비동기 적재·복구·조회·통지 조회, 2-C 대회 운영 데이터와 공식 결과 반영, 3단계 대회 설정·비공개 맵·참가 접수, 4단계 예선 선발과 본선 대진 편성, 5단계 본선 진행·결정전·다음 조 배정을 구현했다. 다음은 6단계 대회 페이지·중계·리플레이 연결이다. 각 단계는 아래 완료 기준으로 개별 검토하며 마지막에는 실제 두 언어와 PostgreSQL을 함께 사용한다.
 
 ## 1단계 · 공식 호출시간을 두 언어에서 같은 경계로 측정
 
@@ -223,7 +223,7 @@ flowchart LR
 - [backend/src/CoinHunter.Execution.Host/Services/ExecutionManager.cs](../backend/src/CoinHunter.Execution.Host/Services/ExecutionManager.cs)
 - [backend/src/CoinHunter.Operations.Api/Services/MatchService.cs](../backend/src/CoinHunter.Operations.Api/Services/MatchService.cs)
 
-## 5단계 · 본선 진행·결정전·다음 조 배정
+## 5단계 · 본선 진행·결정전·다음 조 배정 · 구현 완료
 
 담당: 운영 BE · 규칙 및 판정 / 의존: 1·2·4단계
 
@@ -238,8 +238,24 @@ flowchart LR
 - 100·80·80·60점에서 80점 두 사람과 봇 두 개만 결정전에 들어간다. 3·4인 동점, 봇이 1위인 경우, 결승 1:1 및 접수 순번까지 쓰는 결승을 검증한다.
 - 결승 3차전 장애 시 1·2차전은 보존된다. 시간 비교가 필요 없는 조는 즉시 확정되고 계측 누락·결정전 대기·확정이 구별된다.
 
+### 구현 내용
+
+본선 대진이 확정된 대회는 지정된 시작 시각 이후 자동 예약한다. 같은 라운드의 조별 경기는 실행 호스트의 기존 경기 수·자원 한도 안에서 독립적으로 진행한다. 조별로 이전 정규 차전의 결과가 확정되면 다음 차전을 예약하며, 해당 라운드의 모든 조 결과가 확정되면 다음 라운드의 경기를 시작한다. 차전 ID와 맵·옵션·난수 시드·고정 출전본은 유지하고 물리 실행 ID로 장애 대체 시도를 구분한다.
+
+정규 차전의 실참가자 점수를 합산하고 진출 위치에 걸친 동점 집단을 식별한다. 결정전은 해당 집단의 출전 자리와 아직 사용되지 않은 라운드별 전용 맵을 연결해 한 번 예약한다. 결승 외의 결정전 빈자리는 고정 봇으로 채우며 1:1 결승은 대각선 두 자리를 사용한다. 결정전 참가자의 점수로 먼저 판정하고, 필요한 순위에서 여전히 동점이면 결정전의 유효 호출시간 합, 이어 최종 출전본 접수 순번으로 순위를 결정한다. 진출권과 무관한 동점에는 추가 경기나 시간 판정을 적용하지 않는다.
+
+조의 누계 점수·판정 근거·채택한 물리 실행 및 결과 버전과 다음 조 슬롯을 한 운영 DB 트랜잭션에서 확정한다. 결정전의 판단에 필요한 호출시간이 누락되면 관리자 확인 상태로 남기고 기록 보완 또는 동일 조건의 재실행을 허용한다. 재실행 시 기존 시도는 무효화되고 이미 채택한 다른 차전들은 유지된다. 확정된 본선 기록과 후속 게임 DB 정정 기록이 충돌하면 기존 판정 증거를 보관하고 해당 대회를 관리자 확인 상태로 둔다.
+
+관리자 대회 화면에서 조별 정규 차전 완료 수, 결정전 상태, 참가자·봇의 차전별 점수, 진출자, 실제 사용한 판정 근거 및 재실행을 확인한다. 참가자 페이지에는 본선 조별 결과 확정 건수와 우승자 요약을 표시한다. 저장 데이터는 기존 운영 DB v9의 대회 레코드와 실행 참조를 사용한다.
+
+파일 모드와 독립 PostgreSQL 테스트 DB에서 5단계 검증 각각 35건과 기존 대회 검증 각각 184건을 통과했다. 검증용 공식 경기 결과 기록으로 2·3·4인 결정전, 봇 1위 상황, 탈락권 동점, 호출시간 누락·재실행, 결승 3차전 장애 복구, 접수 순번 판정, 라운드 간 예약 제한, 확정 판정에 뒤늦게 도착한 정정 기록의 격리를 확인했다. 실제 브라우저 및 실행 호스트에서는 검증용 출전 명단과 실제 검사를 통과한 고정 코드를 사용해 8인 본선을 8강부터 결승까지 실행하고 우승자 표시를 검증했다.
+
 ### 현재 저장소의 시작 지점
 
+- [backend/src/CoinHunter.Infrastructure/Storage/TournamentMainRounds.cs](../backend/src/CoinHunter.Infrastructure/Storage/TournamentMainRounds.cs)
+- [backend/src/CoinHunter.Infrastructure/Storage/TournamentTransitions.cs](../backend/src/CoinHunter.Infrastructure/Storage/TournamentTransitions.cs)
+- [backend/src/CoinHunter.Operations.Api/Services/TournamentCoordinator.cs](../backend/src/CoinHunter.Operations.Api/Services/TournamentCoordinator.cs)
+- [frontend/public/tournament-admin.js](../frontend/public/tournament-admin.js)
 - [backend/node/src/game/match.js](../backend/node/src/game/match.js)
 - [backend/src/CoinHunter.Operations.Api/Controllers/MatchesController.cs](../backend/src/CoinHunter.Operations.Api/Controllers/MatchesController.cs)
 - [integration/test/match-lifecycle.test.js](../integration/test/match-lifecycle.test.js)

@@ -78,6 +78,9 @@ public sealed class FileTournamentStore : ITournamentStore, IDisposable
         (await ListAsync(token)).Where(s => s.Event?.ClosedAt is not null && s.Plan.Submissions.Length > 64 &&
             s.Plan.StartsAt <= now && s.Bracket is null && s.Qualification is null).Select(s => s.Plan.Id).ToArray();
 
+    public async Task<Guid[]> MainRoundCandidatesAsync(DateTimeOffset now, CancellationToken token = default) =>
+        (await ListAsync(token)).Where(s => TournamentMainRounds.CanSchedule(s, now)).Select(s => s.Plan.Id).ToArray();
+
     private string BannerPath => Path.Combine(root, "home-banner.json");
     public Task<TournamentBanner?> GetBannerAsync(CancellationToken token = default) => Locked(async () =>
     {

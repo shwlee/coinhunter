@@ -10,6 +10,9 @@ const label = {
   qualifying: '예선 진행',
   'bracket-ready': '대진 편성 대기',
   'bracket-confirmed': '본선 대진 확정',
+  'main-running': '본선 진행',
+  'main-review': '판정 확인 중',
+  completed: '대회 종료',
 };
 const date = (value) => new Date(value).toLocaleString('ko-KR');
 let detail,
@@ -100,6 +103,17 @@ function renderDetail() {
       : qualification.selectionReady
         ? '예선 선발이 완료되었습니다.'
         : '모든 예선 경기 완료 및 판정 후 선발 결과가 표시됩니다.';
+  }
+  const main = detail.competition?.main;
+  $('main-summary').hidden = !detail.competition?.bracketConfirmed;
+  if (main) {
+    $('main-summary-progress').textContent =
+      `전체 ${main.totalGroups}개 조 중 ${main.confirmedGroups}개 조 결과 확정`;
+    $('main-summary-result').textContent = main.reviewRequired
+      ? '공식 경기 결과를 확인하고 있습니다.'
+      : main.completedAt && main.winner
+        ? `우승 · ${main.winner.nickname} · 결승 정규 차전 ${main.winner.score}점`
+        : '';
   }
 }
 async function refresh() {

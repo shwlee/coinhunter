@@ -162,7 +162,7 @@ try {
     const response = await fetch('/api/algorithms?name=BrowserEntry&language=javascript', {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain' },
-      body: "module.exports=class{initialize(){}getName(){return 'browser';}moveNext(){return -1;}}",
+      body: "module.exports=class{initialize(n,c){this.c=c;}getName(){return 'browser';}moveNext(m,p){let t=m.findIndex(v=>v>0);if(t<0)return -1;let x=p%this.c,tx=t%this.c;return x<tx?2:x>tx?0:p<t?3:1;}}",
     });
     if (!response.ok) throw new Error(await response.text());
     return await response.json();
@@ -288,16 +288,19 @@ try {
     ['final', 'tiebreak', 1],
   ];
   await setupMaps(id, mainRequirements);
-  await seedClosedEntrants(id, 8, false);
+  await seedClosedEntrants(id, 8, true);
   await admin.goto(eventUrl);
   await admin.click('#bracket-preview');
   await admin.locator('#bracket-groups article').first().waitFor();
   assert.equal(await admin.locator('#bracket-groups article').count(), 4);
-  const preview = await admin.locator('#bracket-groups').innerText();
+  const preview = await admin.locator('#bracket-groups .bracket-slots').allTextContents();
   admin.once('dialog', (dialog) => dialog.accept());
   await admin.click('#bracket-confirm');
   await admin.getByText('본선 대진을 확정했습니다.', { exact: true }).waitFor();
-  assert.equal(await admin.locator('#bracket-groups').innerText(), preview);
+  assert.deepEqual(
+    await admin.locator('#bracket-groups .bracket-slots').allTextContents(),
+    preview,
+  );
   assert.equal(await admin.locator('#bracket-confirm').isVisible(), false);
   assert.equal(
     await user.evaluate(
@@ -306,6 +309,52 @@ try {
     ),
     403,
   );
+
+  // Run the complete eight-entrant main tournament through the real engine.
+  // The preview, schedule, accepted game results and final champion are read
+  // through their normal API and UI entry points.
+  const mainLimit = Date.now() + 240000;
+  let mainDetail;
+  while (Date.now() < mainLimit) {
+    mainDetail = await admin.evaluate(async (eventApi) => (await fetch(eventApi)).json(), eventApi);
+    if (mainDetail.competition.main.mainCompletedAt) break;
+    if (mainDetail.competition.reviewRequired) throw new Error('Main tournament requires review');
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+  assert.ok(
+    mainDetail.competition.main.mainCompletedAt,
+    'Actual eight-entrant tournament did not finish',
+  );
+  assert.equal(mainDetail.summary.status, 'completed');
+  const mainRecord = JSON.parse(await readFile(eventFile(id), 'utf8'));
+  assert.equal(mainRecord.decisions.length, 4);
+  const mainAccepted = mainRecord.attempts.filter(
+    (attempt) => attempt.state === 'accepted' && attempt.purpose === 'official',
+  );
+  assert.equal(new Set(mainAccepted.map((attempt) => attempt.fixtureId)).size, mainAccepted.length);
+  const fixtureGroup = (fixtureId) =>
+    mainRecord.plan.groups.find(
+      (group) =>
+        group.id === mainRecord.plan.fixtures.find((fixture) => fixture.id === fixtureId).groupId,
+    );
+  const roundOrder = (group) =>
+    mainRecord.plan.rounds.find((round) => round.id === group.roundId).order;
+  for (const attempt of mainAccepted) {
+    const order = roundOrder(fixtureGroup(attempt.fixtureId));
+    const previousDecisions = mainRecord.decisions.filter(
+      (decision) =>
+        roundOrder(mainRecord.plan.groups.find((group) => group.id === decision.groupId)) < order,
+    );
+    assert.ok(
+      previousDecisions.every(
+        (decision) => Date.parse(decision.decidedAt) <= Date.parse(attempt.reservedAt),
+      ),
+    );
+  }
+  await admin.click('#competition-refresh');
+  await admin.getByText('결승 결과가 확정되어 대회가 종료되었습니다.', { exact: true }).waitFor();
+  await user.reload();
+  await user.locator('#main-summary-result').getByText('우승', { exact: false }).waitFor();
 
   // Let the real coordinator launch the first qualifier batch. The full
   // 65-entrant ranking is covered with authoritative receipt fixtures in .NET.
@@ -404,7 +453,7 @@ try {
     assert.ok(afterRestart.attempts.some((current) => current.executionId === attempt.executionId));
   assert.deepEqual(errors, []);
   console.log(
-    'Tournament browser smoke passed: private maps, submission, administrator conflict, bracket preview/confirmation, actual qualification and Operations restart.',
+    'Tournament browser smoke passed: private maps, submission, administrator conflict, completed main tournament, actual qualification and Operations restart.',
   );
 } finally {
   await browser?.close();

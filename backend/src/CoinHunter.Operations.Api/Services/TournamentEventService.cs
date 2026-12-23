@@ -103,7 +103,12 @@ public sealed class TournamentEventService(ITournamentStore store, TournamentCoo
         if (settings.ClosedAt.HasValue || now >= state.Plan.SubmissionDeadline)
         {
             if (state.Plan.Submissions.Length < 8) return "cancelled";
-            if (state.Bracket is not null) return "bracket-confirmed";
+            if (state.Bracket is not null)
+            {
+                if (TournamentMainRounds.RequiresReview(state)) return "main-review";
+                if (state.MainCompletedAt.HasValue) return "completed";
+                return now >= state.Plan.StartsAt ? "main-running" : "bracket-confirmed";
+            }
             if (TournamentCompetition.ReadyForBracket(state)) return "bracket-ready";
             return state.Plan.Submissions.Length > 64 && now >= state.Plan.StartsAt ? "qualifying" : "closed";
         }
@@ -152,8 +157,8 @@ public sealed class TournamentEventService(ITournamentStore store, TournamentCoo
             g.Id, round = groupNames[g.Id].round, g.Order, g.AdvanceCount,
             slots = layout.Slots.Where(s => s.GroupId == g.Id).OrderBy(s => s.StartSlot).Select(s => new
             {
-                s.StartSlot, s.EntryId,
-                nickname = s.EntryId is { } entry ? entries[entry].Nickname : null,
+                s.StartSlot, entryId = state.EntryFor(s),
+                nickname = state.EntryFor(s) is { } entry ? entries[entry].Nickname : null,
                 bot = s.BotId is { } bot ? state.Plan.Bots.Single(b => b.Id == bot).Name : null,
                 from = s.FromGroupId is { } group ? groupNames[group] : null,
                 s.FromRank
@@ -180,8 +185,30 @@ public sealed class TournamentEventService(ITournamentStore store, TournamentCoo
                     r.Rank, r.Score, r.Selected, r.TimingNs, r.SubmissionOrder, r.Result })
             },
             confirmation = state.Bracket,
-            reviewRequired = state.QualificationReviewRequired,
-            groups = state.Bracket is null ? null : BracketView(state, TournamentCompetition.ConfirmedLayout(state))
+            reviewRequired = TournamentMainRounds.RequiresReview(state),
+            groups = state.Bracket is null ? null : BracketView(state, TournamentCompetition.ConfirmedLayout(state)),
+            main = MainDetail(state, entries)
+        };
+    }
+
+    private static object MainDetail(TournamentState state, Dictionary<Guid, TournamentEntry> entries)
+    {
+        var bots = state.Plan.Bots.ToDictionary(b => b.Id);
+        return new
+        {
+            state.MainCompletedAt,
+            conflicts = state.MainResultConflicts,
+            groups = TournamentMainRounds.Progress(state, DateTimeOffset.UtcNow).Select(group => new
+            {
+                group.GroupId, group.Round, group.Order, group.AdvanceCount, group.State, group.RegularCompleted, group.RegularTotal,
+                group.MissingTiming,
+                rankings = group.Rankings.Select(r => new { r.EntryId, nickname = entries[r.EntryId].Nickname, r.Rank, r.Score,
+                    r.TiebreakScore, r.TimingNs, r.SubmissionOrder, r.TiebreakResult }),
+                decision = group.Decision is { } d ? new { d.Basis, d.Results, d.DecidedAt } : null,
+                fixtures = group.Fixtures.Select(f => new { f.FixtureId, f.Kind, f.Leg, f.ExecutionId, f.State, f.Reason, f.Attempts,
+                    f.CanRetry, players = f.Players?.Select(p => new { name = p.EntryId is { } entry ? entries[entry].Nickname : bots[p.BotId!.Value].Name,
+                        p.Score, bot = p.BotId.HasValue }) })
+            })
         };
     }
 
@@ -190,12 +217,23 @@ public sealed class TournamentEventService(ITournamentStore store, TournamentCoo
         var progress = TournamentCompetition.QualificationProgress(state);
         var entry = state.Plan.Entries.SingleOrDefault(e => e.UserId == userId);
         var rank = entry is null ? null : state.Qualification?.Rankings.SingleOrDefault(r => r.EntryId == entry.Id);
+        var mainGroups = state.Plan.Groups.Where(g => state.Plan.Rounds.Single(r => r.Id == g.RoundId).Kind != "qualifier").ToArray();
+        var final = mainGroups.SingleOrDefault(g => state.Plan.Rounds.Single(r => r.Id == g.RoundId).Kind == "final");
+        var winner = final is null ? null : state.Decisions.SingleOrDefault(d => d.GroupId == final.Id)?.Rankings.SingleOrDefault(r => r.Rank == 1);
         return new
         {
             qualification = new { progress.Total, progress.Waiting, progress.Active, progress.Completed, progress.NeedsReview,
                 selectionReady = state.Qualification is not null,
                 mine = rank is null ? null : new { rank.Rank, rank.Score, rank.Selected, rank.TimingNs, rank.SubmissionOrder } },
-            bracketConfirmed = state.Bracket is not null
+            bracketConfirmed = state.Bracket is not null,
+            main = new
+            {
+                totalGroups = mainGroups.Length,
+                confirmedGroups = state.Decisions.Count(d => mainGroups.Any(g => g.Id == d.GroupId)),
+                completedAt = state.MainCompletedAt,
+                reviewRequired = TournamentMainRounds.RequiresReview(state),
+                winner = winner is null ? null : new { nickname = state.Plan.Entries.Single(e => e.Id == winner.EntryId).Nickname, winner.Score }
+            }
         };
     }
 
@@ -224,6 +262,14 @@ public sealed class TournamentEventService(ITournamentStore store, TournamentCoo
         await Get(id, true, token);
         return await store.ChangeAsync(id, state =>
             TournamentCompetition.RetryQualification(state, entryId, StableId(id.ToString(), "qualifier-retry", requestId.ToString()), DateTimeOffset.UtcNow).ExecutionId, token);
+    }
+
+    public async Task<Guid> RetryMain(Guid id, Guid executionId, Guid requestId, CancellationToken token)
+    {
+        Require(executionId != Guid.Empty && requestId != Guid.Empty, "본선 재실행 요청을 확인하세요.");
+        await Get(id, true, token);
+        return await store.ChangeAsync(id, state => TournamentMainRounds.Retry(state, executionId,
+            StableId(id.ToString(), "main-retry", requestId.ToString()), DateTimeOffset.UtcNow).ExecutionId, token);
     }
 
     private static object MapSummary(JsonObject map) => new

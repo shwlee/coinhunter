@@ -18,12 +18,23 @@ const statusNames = {
   qualifying: '예선 진행',
   'bracket-ready': '대진 편성 대기',
   'bracket-confirmed': '본선 대진 확정',
+  'main-running': '본선 진행',
+  'main-review': '본선 관리자 확인 필요',
+  completed: '대회 종료',
   reserved: '준비 대기',
   prepared: '준비 완료',
   running: '진행 중',
   'awaiting-records': '기록 확정 중',
   'test-finished': '종료',
   'needs-review': '관리자 확인 필요',
+  waiting: '대기',
+  'waiting-start': '시작 대기',
+  regular: '정규 차전 진행',
+  tiebreak: '결정전 대기/진행',
+  'timing-missing': '판정 시간 기록 누락',
+  accepted: '결과 확정',
+  confirmed: '조 결과 확정',
+  cancelling: '종료 확인 중',
   invalid: '무효',
 };
 let state,
@@ -401,6 +412,16 @@ function renderDetail() {
 }
 
 const roundLabel = (kind) => rounds.find(([key]) => key === kind)?.[1] || kind;
+const mainReason = (reason) =>
+  ({
+    'timing-incomplete': '유효 호출시간 기록 누락',
+    'frozen-source-unavailable': '확정 출전 코드 읽기 실패',
+    'execution-admission-rejected': '실행 호스트에서 경기 준비 거부',
+    'server-shutdown': '서버 종료로 경기 중단',
+    'recording-unrecoverable': '경기 기록 복구 실패',
+    'resource-cleanup-unconfirmed': '이전 실행 종료 확인 필요',
+    'score-record-unrecoverable': '경기 점수 기록 복구 실패',
+  })[reason] || reason;
 function renderQualificationRanking() {
   const rankings = competition?.qualification.rankings || [];
   $('qualification-ranking').hidden = !rankings.length;
@@ -424,7 +445,73 @@ function renderQualificationRanking() {
   $('qualification-prev').disabled = qualificationPage === 0;
   $('qualification-next').disabled = qualificationPage + 1 >= pages;
 }
-function renderBracket(groups) {
+function renderMainProgress(card, progress) {
+  card.append(
+    node('span', statusNames[progress.state] || progress.state, 'event-chip'),
+    node('p', `정규 차전 ${progress.regularCompleted}/${progress.regularTotal}`),
+  );
+  const basis = {
+    score: '정규 점수',
+    'tiebreak-score': '결정전 점수',
+    'tiebreak-time': '결정전 호출시간 합',
+    'submission-order': '출전본 접수 순번',
+  };
+  if (progress.decision)
+    card.append(node('p', `판정 기준 · ${basis[progress.decision.basis]}`, 'event-muted'));
+  if (progress.rankings.length) {
+    const list = node('ul');
+    for (const rank of progress.rankings) {
+      const fields = [`${rank.rank}위 ${rank.nickname} · ${rank.score}점`];
+      if (rank.tiebreakScore != null) fields.push(`결정전 ${rank.tiebreakScore}점`);
+      if (rank.timingNs != null) fields.push(`${(rank.timingNs / 1000000).toFixed(6)} ms`);
+      if (rank.submissionOrder != null) fields.push(`접수 ${rank.submissionOrder}번`);
+      if (progress.decision && progress.round !== 'final' && rank.rank <= progress.advanceCount)
+        fields.push('진출');
+      if (progress.decision && progress.round === 'final')
+        fields.push(rank.rank === 1 ? '우승' : '준우승');
+      list.append(node('li', fields.join(' · ')));
+    }
+    card.append(list);
+  }
+  for (const fixture of progress.fixtures) {
+    const line = node('div', undefined, 'event-actions');
+    const leg = fixture.kind === 'tiebreak' ? '결정전' : `${fixture.leg}차전`;
+    line.append(node('span', `${leg} · ${statusNames[fixture.state] || fixture.state}`));
+    if (fixture.attempts > 1)
+      line.append(node('span', `실행 ${fixture.attempts}회`, 'event-muted'));
+    if (fixture.canRetry) {
+      const button = node('button', '재실행', 'secondary');
+      button.type = 'button';
+      let requestId;
+      button.onclick = async () => {
+        if (!confirm(`${leg}의 기존 시도를 무효 처리하고 재실행하시겠습니까?`)) return;
+        button.disabled = true;
+        try {
+          requestId ||= crypto.randomUUID();
+          await api(`${path(eventId)}/main/retry`, {
+            method: 'POST',
+            body: JSON.stringify({ executionId: fixture.executionId, requestId }),
+          });
+          await refreshCompetition();
+        } catch (e) {
+          error(e);
+          button.disabled = false;
+        }
+      };
+      line.append(button);
+    }
+    card.append(line);
+    if (fixture.reason && fixture.state !== 'accepted')
+      card.append(node('p', mainReason(fixture.reason), 'event-muted'));
+    if (fixture.players?.length) {
+      const list = node('ul');
+      for (const player of [...fixture.players].sort((a, b) => b.score - a.score))
+        list.append(node('li', `${player.name}${player.bot ? ' (봇)' : ''} · ${player.score}점`));
+      card.append(list);
+    }
+  }
+}
+function renderBracket(groups, progress = []) {
   $('bracket-groups').replaceChildren();
   for (const group of groups || []) {
     const card = node('article', undefined, 'event-card');
@@ -436,7 +523,7 @@ function renderBracket(groups) {
         'event-muted',
       ),
     );
-    const list = node('ol');
+    const list = node('ol', undefined, 'bracket-slots');
     for (const slot of group.slots) {
       const name =
         slot.nickname ||
@@ -445,6 +532,8 @@ function renderBracket(groups) {
       list.append(node('li', `시작 위치 ${slot.startSlot + 1} · ${name}`));
     }
     card.append(list);
+    const groupProgress = progress.find((item) => item.groupId === group.id);
+    if (groupProgress) renderMainProgress(card, groupProgress);
     $('bracket-groups').append(card);
   }
 }
@@ -457,14 +546,30 @@ function renderCompetition(value) {
   const q = value.qualification;
   const mapsComplete = value.requirements.every((r) => r.complete);
   $('competition-status').textContent = value.reviewRequired
-    ? '예선 결과 변경으로 관리자 확인이 필요합니다.'
-    : value.confirmation
-      ? '본선 대진이 확정되었습니다.'
-      : value.readyForBracket
-        ? '본선 대진을 편성할 수 있습니다.'
-        : q.total
-          ? '예선은 접수 마감 및 대회 시작 시각 이후 필요한 맵이 모두 준비되면 자동으로 진행됩니다.'
-          : '참가 접수 마감 후 대진을 편성할 수 있습니다.';
+    ? '공식 결과 변경으로 관리자 확인이 필요합니다.'
+    : value.main.mainCompletedAt
+      ? '결승 결과가 확정되어 대회가 종료되었습니다.'
+      : value.confirmation
+        ? '본선 대진이 확정되었습니다. 각 조의 진행 현황과 결과를 확인할 수 있습니다.'
+        : value.readyForBracket
+          ? '본선 대진을 편성할 수 있습니다.'
+          : q.total
+            ? '예선은 접수 마감 및 대회 시작 시각 이후 필요한 맵이 모두 준비되면 자동으로 진행됩니다.'
+            : '참가 접수 마감 후 대진을 편성할 수 있습니다.';
+  $('main-conflicts').replaceChildren();
+  $('main-conflicts').hidden = !value.main.conflicts.length;
+  for (const conflict of value.main.conflicts) {
+    const group = value.main.groups.find((item) => item.groupId === conflict.groupId);
+    const reason =
+      conflict.reason === 'score-correction' ? '확정 점수 정정' : '판정에 사용한 호출시간 정정';
+    $('main-conflicts').append(
+      node(
+        'p',
+        `${group ? `${roundLabel(group.round)} ${group.order}조` : '본선'} · ${reason} · 결과 v${conflict.adoptedVersion} → v${conflict.offeredVersion}`,
+        'event-muted',
+      ),
+    );
+  }
   $('competition-maps').replaceChildren();
   for (const row of value.requirements) {
     const card = node('article', undefined, 'event-card');
@@ -517,14 +622,15 @@ function renderCompetition(value) {
   $('bracket-preview').textContent = bracketPreview ? '다시 편성' : '대진 미리보기';
   $('bracket-confirm').hidden = !bracketPreview || !!value.confirmation;
   $('bracket-confirm').disabled = !mapsComplete || busy;
-  renderBracket(value.groups || bracketPreview?.groups);
+  renderBracket(value.groups || bracketPreview?.groups, value.main.groups);
 }
-async function refreshCompetition() {
+async function refreshCompetition(force = false) {
   const latest = await api(path(eventId));
   // Refresh progress independently of the settings and schedule edit baseline.
-  renderCompetition(latest.competition);
+  if (force || latest.competition.expectedRevision !== competition?.expectedRevision)
+    renderCompetition(latest.competition);
 }
-$('competition-refresh').onclick = () => refreshCompetition().catch(error);
+$('competition-refresh').onclick = () => refreshCompetition(true).catch(error);
 $('qualification-prev').onclick = () => {
   qualificationPage--;
   renderQualificationRanking();
@@ -758,7 +864,12 @@ try {
     );
     await refreshDetail();
     setInterval(() => {
-      if (competition?.qualification.total && !competition.confirmation && !busy)
+      if (
+        !busy &&
+        competition &&
+        !competition.main.mainCompletedAt &&
+        (competition.qualification.total || competition.confirmation)
+      )
         void refreshCompetition().catch(error);
     }, 3000);
   } else await refreshList();

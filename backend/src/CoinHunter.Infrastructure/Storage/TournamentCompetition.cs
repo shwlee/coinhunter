@@ -16,8 +16,8 @@ public sealed record TournamentQualificationProgress(int Total, int Waiting, int
 public sealed record TournamentBracketConfirmation(uint Seed, DateTimeOffset ConfirmedAt);
 public sealed record TournamentBracketLayout(TournamentGroup[] Groups, TournamentSlot[] Slots, TournamentFixture[] Fixtures);
 
-// Stage 4 owns qualification and the immutable regular bracket. Later stages
-// reserve the regular fixtures and allocate individual decision-match maps.
+// Qualification and the immutable regular bracket are independent of the
+// main-round scheduler and decision-match allocations.
 public static class TournamentCompetition
 {
     private const int QualifierLimit = 64;
@@ -313,8 +313,9 @@ public static class TournamentCompetition
     {
         var groups = state.Plan.Groups.Where(g => !IsQualifier(state, g)).ToArray();
         var ids = groups.Select(g => g.Id).ToHashSet();
-        return new(groups, state.Plan.Slots.Where(s => ids.Contains(s.GroupId)).ToArray(),
-            state.Plan.Fixtures.Where(f => ids.Contains(f.GroupId) && f.Kind == "regular").ToArray());
+        var fixtures = state.Plan.Fixtures.Where(f => ids.Contains(f.GroupId) && f.Kind == "regular").ToArray();
+        var regularSlots = fixtures.SelectMany(f => f.SlotIds).ToHashSet();
+        return new(groups, state.Plan.Slots.Where(s => regularSlots.Contains(s.Id)).ToArray(), fixtures);
     }
 
     // A corrected qualifier result is allowed to invalidate an unplayed draw.
