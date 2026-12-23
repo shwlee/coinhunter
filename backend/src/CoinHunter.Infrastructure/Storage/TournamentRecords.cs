@@ -30,9 +30,11 @@ public sealed record TournamentRank(Guid EntryId, int Rank, long Score, int? Tie
 public sealed record TournamentResultReference(Guid ExecutionId, int Version);
 public sealed record TournamentDecision(Guid GroupId, string Basis, TournamentRank[] Rankings,
     TournamentResultReference[] Results, DateTimeOffset DecidedAt);
-public sealed record TournamentNotice(Guid Id, Guid ExecutionId, int ResultVersion, string Disposition);
+public sealed record TournamentNotice(Guid Id, Guid ExecutionId, int ResultVersion, string Disposition, DateTimeOffset? ReceivedAt = null);
 public sealed record TournamentMainResultConflict(Guid GroupId, Guid ExecutionId, int AdoptedVersion,
     int OfferedVersion, string Reason, DateTimeOffset DetectedAt);
+public sealed record TournamentRecoveryEvent(Guid ExecutionId, string Kind, string? Reason, DateTimeOffset At,
+    Guid? PreviousExecutionId = null, Guid? AdministratorId = null, Guid? RequestId = null);
 public sealed record TournamentTestInputs(ExecutionRequest Request, SourceReference[] Sources, Guid? AlgorithmId = null, int? AlgorithmRevision = null);
 public sealed record TournamentEventSettings(string Description, DateTimeOffset OpensAt, int? Capacity = null,
     bool Published = false, DateTimeOffset? ClosedAt = null);
@@ -42,7 +44,8 @@ public sealed record TournamentAttempt(Guid ExecutionId, Guid RequestId, Guid Fi
     ParticipantRequest[] Participants, string State, DateTimeOffset ReservedAt,
     string? Reason = null, DateTimeOffset? RetryAfter = null, TournamentOfficialResult? Result = null,
     bool CleanupConfirmed = false, TournamentOfficialResult[]? EarlierResults = null, int RecoveryRetries = 0,
-    TournamentTestInputs? TestInputs = null, bool FinalizationComplete = false, string? ReviewReason = null);
+    TournamentTestInputs? TestInputs = null, bool FinalizationComplete = false, string? ReviewReason = null,
+    bool ConnectionRetryPending = false);
 public sealed record TournamentExecutionIndex(Guid TournamentId, Guid FixtureId, Guid ExecutionId, string State,
     DateTimeOffset? RetryAfter);
 public sealed class TournamentState(TournamentPlan plan)
@@ -63,6 +66,7 @@ public sealed class TournamentState(TournamentPlan plan)
     public bool QualificationReviewRequired { get; set; }
     public DateTimeOffset? MainCompletedAt { get; set; }
     public List<TournamentMainResultConflict> MainResultConflicts { get; init; } = [];
+    public List<TournamentRecoveryEvent> RecoveryEvents { get; init; } = [];
 
     public ExecutionRequest Execution(TournamentAttempt attempt)
     {
@@ -125,7 +129,7 @@ internal static class TournamentRecords
             state.Attempts.Any(attempt => attempt is null) || state.Attempts.Select(attempt => attempt.ExecutionId).Distinct().Count() != state.Attempts.Count ||
             state.Plan.Submissions.Any(submission => submission is null) ||
             state.ConfirmedEntries is null || state.SubmissionReceipts is null || state.PrivateMaps is null ||
-            state.Notices is null || state.Decisions is null || state.AssignedEntries is null || state.MainResultConflicts is null)
+            state.Notices is null || state.Decisions is null || state.AssignedEntries is null || state.MainResultConflicts is null || state.RecoveryEvents is null)
             throw new InvalidDataException("Incomplete stored tournament record.");
         return state;
     }

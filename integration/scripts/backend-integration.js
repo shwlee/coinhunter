@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomUUID, randomBytes, createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, writeFile, rm, readdir } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, writeFile, rm, readdir, realpath } from 'node:fs/promises';
 import http from 'node:http';
 import net from 'node:net';
 import { resolve, join } from 'node:path';
@@ -49,10 +49,27 @@ export function request(port, path, { method = 'GET', headers = {}, body } = {})
     req.end(body);
   });
 }
-export async function launchSplit({ browser = false, postgres = '' } = {}) {
+export async function launchSplit({
+  browser = false,
+  postgres = '',
+  gamePostgres = '',
+  testAccounts = [],
+  prepareTestAccounts,
+  executionOverrides = {},
+  resumeDirectory,
+} = {}) {
   const parent = resolve(root, 'artifacts');
   await mkdir(parent, { recursive: true });
-  const directory = await mkdtemp(join(parent, 'backend-integration-'));
+  const directory = resumeDirectory
+    ? await realpath(resumeDirectory)
+    : await mkdtemp(join(parent, 'backend-integration-'));
+  if (resumeDirectory) {
+    const prefix = join(await realpath(parent), 'backend-integration-');
+    assert.ok(
+      directory.startsWith(prefix) && !directory.slice(prefix.length).match(/[/\\]/),
+      'Resume only an isolated integration directory.',
+    );
+  }
   const operationsPort = await freePort(),
     executionPort = await freePort(),
     publicPort = await freePort();
@@ -68,12 +85,24 @@ export async function launchSplit({ browser = false, postgres = '' } = {}) {
     Backend__OperationsStore: postgres ? 'postgresql' : 'file',
     ConnectionStrings__Operations: postgres || undefined,
   };
-  if (!postgres) {
+  const gameStorage = {
+    Backend__GameStore: gamePostgres ? 'postgresql' : 'file',
+    ConnectionStrings__Games: gamePostgres || undefined,
+  };
+  if (!postgres && !resumeDirectory) {
     await mkdir(join(directory, 'operations/accounts'), { recursive: true });
     await writeFile(
       join(directory, 'operations/accounts/store.json'),
       JSON.stringify({
-        users: [{ id: adminId, email: 'admin@company.test', active: true, role: 'admin' }],
+        users: [
+          { id: adminId, email: 'admin@company.test', active: true, role: 'admin' },
+          ...testAccounts.map((email) => ({
+            id: randomUUID(),
+            email,
+            active: true,
+            role: 'admin',
+          })),
+        ],
         identities: [],
         algorithms: [],
         history: [],
@@ -81,17 +110,18 @@ export async function launchSplit({ browser = false, postgres = '' } = {}) {
       }),
     );
   }
-  async function maintenance(args, storageOverride = {}) {
-    const child = spawn(
-      'dotnet',
-      [serviceAssembly('CoinHunter.Operations.Api'), 'maintenance', ...args],
-      {
-        cwd: join(root, 'backend'),
-        windowsHide: true,
-        stdio: ['ignore', 'pipe', 'pipe'],
-        env: serviceEnvironment({ ...storage, ...operationsStorage, ...storageOverride }),
-      },
-    );
+  async function maintenance(args, storageOverride = {}, service = 'CoinHunter.Operations.Api') {
+    const child = spawn('dotnet', [serviceAssembly(service), 'maintenance', ...args], {
+      cwd: join(root, 'backend'),
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: serviceEnvironment({
+        ...storage,
+        ...operationsStorage,
+        ...gameStorage,
+        ...storageOverride,
+      }),
+    });
     let output = '';
     for (const stream of [child.stdout, child.stderr])
       stream.on('data', (chunk) => {
@@ -119,8 +149,9 @@ export async function launchSplit({ browser = false, postgres = '' } = {}) {
         Backend__PublicUrl: `http://127.0.0.1:${publicPort}`,
         Backend__UseStdinControl: 'true',
         ...(name.includes('Operations')
-          ? { ...operationsStorage, Backend__TrustedProxies__0: '127.0.0.1', ...storageOverride }
-          : {}),
+          ? { ...operationsStorage, Backend__TrustedProxies__0: '127.0.0.1' }
+          : { ...gameStorage, ...executionOverrides }),
+        ...storageOverride,
       }),
       stdio: ['pipe', 'pipe', 'pipe'],
     });
@@ -168,7 +199,7 @@ export async function launchSplit({ browser = false, postgres = '' } = {}) {
       await rm(directory, { recursive: true, force: true });
   };
   try {
-    if (postgres) {
+    if (postgres && !resumeDirectory) {
       for (const args of [
         ['postgres-status'],
         ['migrate-postgres'],
@@ -179,6 +210,17 @@ export async function launchSplit({ browser = false, postgres = '' } = {}) {
         const result = await maintenance(args);
         assert.equal(result.code, 0, result.output);
       }
+      if (testAccounts.length) {
+        assert.ok(
+          prepareTestAccounts,
+          'PostgreSQL rehearsal account fixtures require a setup callback',
+        );
+        await prepareTestAccounts(testAccounts);
+      }
+    }
+    if (gamePostgres && !resumeDirectory) {
+      const result = await maintenance(['migrate-games'], {}, 'CoinHunter.Execution.Host');
+      assert.equal(result.code, 0, result.output);
     }
     const execution = await launch('CoinHunter.Execution.Host', executionPort);
     const operations = await launch('CoinHunter.Operations.Api', operationsPort);

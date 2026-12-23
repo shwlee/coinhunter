@@ -187,6 +187,13 @@ internal static class TournamentChecks
             await using (var locked = new FileStream(privateJournal, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
                 Check(await ReplayRejected(), "Locked replay journal was unexpectedly available.");
             var startReplay = await Replay("offset=0");
+            var openingBoard = startReplay.Frames[0].Game;
+            var openingPlayer = openingBoard.Players[0];
+            var confused = JsonSerializer.SerializeToNode(new { player = openingPlayer.Id, turn = 1, facing = (openingPlayer.Facing + 1) % 4,
+                action = new { type = "confused", from = openingPlayer.Position, to = openingPlayer.Position,
+                    startedAt = openingBoard.ServerTime + 1, endsAt = openingBoard.ServerTime + 101 } }, Protocol.JsonOptions)!.AsObject();
+            Check(SpectatorFrames.BeginAction(openingBoard, confused).Players[0].Facing == (openingPlayer.Facing + 1) % 4,
+                "Confused replay action lost the recorded direction.");
             var endReplay = await Replay("atMs=" + startReplay.DurationMs.ToString("R", System.Globalization.CultureInfo.InvariantCulture));
             var midReplay = await Replay("atMs=" + (startReplay.DurationMs / 2).ToString("R", System.Globalization.CultureInfo.InvariantCulture));
             Check(startReplay.Frames[0].TimeMs == 0 && startReplay.TotalFrames >= 2 && startReplay.Frames.Length <= 40 &&

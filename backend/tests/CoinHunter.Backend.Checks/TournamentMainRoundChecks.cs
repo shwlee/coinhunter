@@ -143,6 +143,19 @@ internal static class TournamentMainRoundChecks
                 var previous = state.Attempts.Where(a => a.State == "accepted" && Fixture(state, a).GroupId == final.Id).Select(a => a.ExecutionId).ToArray();
                 var recovery = await store.ChangeAsync(id, s => TournamentTransitions.Invalidate(s, attempt.ExecutionId, "server-shutdown", now, 1, true));
                 Check(recovery is not null && recovery.FixtureId == attempt.FixtureId, "Final third leg was not automatically recovered.");
+                var administrator = Guid.NewGuid(); var recheckId = Guid.NewGuid();
+                await store.ChangeAsync(id, s => { TournamentTransitions.RequestReview(s, recovery!.ExecutionId, "resource-cleanup-unconfirmed", false); return true; });
+                int beforeRecheck = (await Read()).Attempts.Count;
+                await store.ChangeAsync(id, s => { TournamentTransitions.RecheckTermination(s, recovery!.ExecutionId, recheckId, administrator, now); return true; });
+                await store.ChangeAsync(id, s => { TournamentTransitions.RecheckTermination(s, recovery!.ExecutionId, recheckId, administrator, now); return true; });
+                state = await Read();
+                Check(state.Attempts.Count == beforeRecheck && TournamentTransitions.Attempt(state, recovery!.ExecutionId).State == "cancelling" &&
+                    state.RecoveryEvents.Count(e => e.RequestId == recheckId && e.AdministratorId == administrator) == 1,
+                    "Termination recheck did not retain the execution identity or was recorded twice.");
+                bool rejected = false;
+                try { await store.ChangeAsync(id, s => { TournamentTransitions.RecheckTermination(s, previous[0], Guid.NewGuid(), administrator, now); return true; }); }
+                catch (ServiceFault fault) when (fault.Status == 409) { rejected = true; }
+                Check(rejected, "Termination recheck accepted an already completed official game.");
                 // A second failure is operator-retryable after cleanup, without
                 // touching the accepted first and second legs.
                 await store.ChangeAsync(id, s => TournamentTransitions.Invalidate(s, recovery!.ExecutionId, "server-shutdown", now, 1, true));
@@ -150,7 +163,15 @@ internal static class TournamentMainRoundChecks
                 Check(previous.Length == 2 && previous.All(executionId => TournamentTransitions.Attempt(state, executionId).State == "accepted") &&
                     TournamentMainRounds.Progress(state, now).Single(g => g.GroupId == final.Id).Fixtures.Any(f => f.CanRetry),
                     "Final recovery lost completed earlier legs or a recoverable execution.");
-                attempt = await store.ChangeAsync(id, s => TournamentMainRounds.Retry(s, recovery!.ExecutionId, Guid.NewGuid(), now));
+                attempt = await store.ChangeAsync(id, s =>
+                {
+                    var failed = TournamentTransitions.Attempt(s, recovery!.ExecutionId);
+                    var replacement = TournamentMainRounds.Retry(s, failed.ExecutionId, Guid.NewGuid(), now);
+                    TournamentTransitions.RecordReplacement(s, failed, replacement, now, administrator);
+                    return replacement;
+                });
+                Check((await Read()).RecoveryEvents.Any(e => e.ExecutionId == attempt.ExecutionId && e.PreviousExecutionId == recovery!.ExecutionId && e.AdministratorId == administrator),
+                    "Manual recovery did not preserve the original attempt and administrator.");
                 finalThird = attempt.ExecutionId;
             }
             await Complete(attempt.ExecutionId, [10, 10]);

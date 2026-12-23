@@ -106,9 +106,10 @@ public sealed class TournamentCoordinator(ITournamentStore store, ITournamentExe
                     await store.ChangeAsync(item.TournamentId, state =>
                     {
                         var attempt = TournamentTransitions.Attempt(state, item.ExecutionId);
+                        string reason = error is ServiceFault fault ? fault.Code : error.GetType().Name;
                         TournamentTransitions.Observe(state, item.ExecutionId, attempt.State, DateTimeOffset.UtcNow.AddSeconds(3),
-                            error is ServiceFault fault ? fault.Code : error.GetType().Name);
-                        TournamentTransitions.RetryFinalization(state, item.ExecutionId, DateTimeOffset.UtcNow.AddSeconds(3));
+                            reason, connectionFailure: true);
+                        TournamentTransitions.RetryFinalization(state, item.ExecutionId, DateTimeOffset.UtcNow.AddSeconds(3), reason);
                         return true;
                     }, token);
                 }

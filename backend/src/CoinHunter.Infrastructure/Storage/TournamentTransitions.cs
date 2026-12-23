@@ -134,7 +134,8 @@ public static class TournamentTransitions
     private static void Replace(TournamentState state, TournamentAttempt attempt) =>
         state.Attempts[state.Attempts.FindIndex(a => a.ExecutionId == attempt.ExecutionId)] = attempt;
 
-    public static void Observe(TournamentState state, Guid executionId, string status, DateTimeOffset? retryAfter = null, string? reason = null)
+    public static void Observe(TournamentState state, Guid executionId, string status, DateTimeOffset? retryAfter = null,
+        string? reason = null, bool connectionFailure = false)
     {
         var attempt = Attempt(state, executionId);
         if (!TournamentRecords.Pending(attempt)) return;
@@ -143,13 +144,21 @@ public static class TournamentTransitions
         // running or fenced attempt back to admission.
         var order = new[] { "reserved", "prepared", "running", "awaiting-records", "cancelling" };
         if (Array.IndexOf(order, status) < Array.IndexOf(order, attempt.State)) status = attempt.State;
-        Replace(state, attempt with { State = status, RetryAfter = retryAfter, Reason = reason });
+        if (connectionFailure && (!attempt.ConnectionRetryPending || reason != attempt.Reason))
+            state.RecoveryEvents.Add(new(executionId, "connection-retry", reason, DateTimeOffset.UtcNow));
+        else if (!connectionFailure && attempt.ConnectionRetryPending)
+            state.RecoveryEvents.Add(new(executionId, "reconnected", attempt.Reason, DateTimeOffset.UtcNow));
+        if (status == "cancelling" && attempt.State != status)
+            state.RecoveryEvents.Add(new(executionId, "fencing", reason, DateTimeOffset.UtcNow));
+        Replace(state, attempt with { State = status, RetryAfter = retryAfter, Reason = reason, ConnectionRetryPending = connectionFailure });
     }
 
     public static void RequestReview(TournamentState state, Guid executionId, string reason, bool fenceRequired)
     {
         var attempt = Attempt(state, executionId);
         if (!TournamentRecords.Pending(attempt)) return;
+        if (attempt.ReviewReason != reason || attempt.State != (fenceRequired ? "cancelling" : "needs-review"))
+            state.RecoveryEvents.Add(new(executionId, "review", reason, DateTimeOffset.UtcNow));
         Replace(state, attempt with { State = fenceRequired ? "cancelling" : "needs-review", ReviewReason = reason, Reason = reason,
             RetryAfter = null });
     }
@@ -158,13 +167,20 @@ public static class TournamentTransitions
     {
         var attempt = Attempt(state, executionId);
         if (TournamentRecords.PendingFinalization(attempt))
+        {
+            if (attempt.RetryAfter.HasValue) state.RecoveryEvents.Add(new(executionId, "finalization-recovered", null, DateTimeOffset.UtcNow));
             Replace(state, attempt with { FinalizationComplete = true, RetryAfter = null });
+        }
     }
 
-    public static void RetryFinalization(TournamentState state, Guid executionId, DateTimeOffset retryAfter)
+    public static void RetryFinalization(TournamentState state, Guid executionId, DateTimeOffset retryAfter, string? reason = null)
     {
         var attempt = Attempt(state, executionId);
-        if (TournamentRecords.PendingFinalization(attempt)) Replace(state, attempt with { RetryAfter = retryAfter });
+        if (TournamentRecords.PendingFinalization(attempt))
+        {
+            if (!attempt.RetryAfter.HasValue) state.RecoveryEvents.Add(new(executionId, "finalization-retry", reason, DateTimeOffset.UtcNow));
+            Replace(state, attempt with { RetryAfter = retryAfter });
+        }
     }
 
     public static void RequireRecordIdentity(TournamentState state, TournamentAttempt attempt, GameRecordHeader record)
@@ -197,7 +213,7 @@ public static class TournamentTransitions
         }
         string Disposition(string value)
         {
-            if (notice is not null) state.Notices.Add(new(notice.NotificationId, executionId, notice.ResultVersion, value));
+            if (notice is not null) state.Notices.Add(new(notice.NotificationId, executionId, notice.ResultVersion, value, now));
             return value;
         }
         if (notice is not null && stored.Result.ResultVersion > notice.ResultVersion)
@@ -271,8 +287,9 @@ public static class TournamentTransitions
         }
         TournamentRecords.Require(!state.Attempts.Any(a => a.ExecutionId != executionId && a.FixtureId == attempt.FixtureId &&
             a.Purpose == "official" && a.State == "accepted"), "이미 다른 실행이 공식 차전으로 확정되었습니다.");
+        if (attempt.ConnectionRetryPending) state.RecoveryEvents.Add(new(executionId, "reconnected", attempt.Reason, now));
         Replace(state, attempt with { State = "accepted", Result = result, CleanupConfirmed = true, RetryAfter = null,
-            Reason = completeTiming ? null : "timing-incomplete" });
+            Reason = completeTiming ? null : "timing-incomplete", ConnectionRetryPending = false });
         if (fixture.Kind == "qualifier") TournamentCompetition.RefreshQualification(state);
         TournamentMainRounds.TryDecide(state, fixture.GroupId, now);
         return Disposition("accepted");
@@ -296,7 +313,37 @@ public static class TournamentTransitions
         bool retry = attempt.Purpose == "official" && !mainReview && attempt.ReviewReason is null && attempt.RecoveryRetries < maxAutomaticRetries;
         Replace(state, attempt with { State = retry ? "invalid" : attempt.Purpose == "test" && attempt.ReviewReason is null ? "test-finished" : "needs-review",
             CleanupConfirmed = true, Reason = attempt.ReviewReason ?? reason, RetryAfter = null });
-        return retry ? Reserve(state, attempt.FixtureId, Guid.NewGuid(), "official", now, attempt.RecoveryRetries + 1) : null;
+        state.RecoveryEvents.Add(new(executionId, "invalidated", attempt.ReviewReason ?? reason, now));
+        if (!retry) return null;
+        var replacement = Reserve(state, attempt.FixtureId, Guid.NewGuid(), "official", now, attempt.RecoveryRetries + 1);
+        RecordReplacement(state, attempt with { Reason = attempt.ReviewReason ?? reason }, replacement, now, null);
+        return replacement;
+    }
+
+    public static void RecheckTermination(TournamentState state, Guid executionId, Guid requestId, Guid administratorId, DateTimeOffset now)
+    {
+        if (state.RecoveryEvents.SingleOrDefault(e => e.RequestId == requestId) is { } previous)
+        {
+            TournamentRecords.Require(previous.Kind == "termination-recheck" && previous.ExecutionId == executionId &&
+                previous.AdministratorId == administratorId, "종료 재확인 요청 ID가 충돌합니다.");
+            return;
+        }
+        var attempt = Attempt(state, executionId);
+        TournamentRecords.Require(requestId != Guid.Empty && administratorId != Guid.Empty && attempt.Purpose == "official" &&
+            attempt.State == "needs-review" && !attempt.CleanupConfirmed && attempt.Result is null,
+            "종료 확인이 필요한 공식 경기만 다시 확인할 수 있습니다.");
+        // Reconcile the original, immutable execution identity. This never reserves a replacement.
+        Replace(state, attempt with { State = "cancelling", RetryAfter = null });
+        state.RecoveryEvents.Add(new(executionId, "termination-recheck", attempt.ReviewReason ?? attempt.Reason, now,
+            AdministratorId: administratorId, RequestId: requestId));
+    }
+
+    public static void RecordReplacement(TournamentState state, TournamentAttempt previous, TournamentAttempt replacement,
+        DateTimeOffset now, Guid? administratorId)
+    {
+        if (state.RecoveryEvents.Any(e => e.Kind == "replacement" && e.ExecutionId == replacement.ExecutionId)) return;
+        state.RecoveryEvents.Add(new(replacement.ExecutionId, "replacement", previous.ReviewReason ?? previous.Reason ??
+            (previous.Result is not null ? "timing-replay" : null), now, previous.ExecutionId, administratorId));
     }
 
     // A ranking stage calls this only when missing time observations actually

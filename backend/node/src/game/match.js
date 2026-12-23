@@ -366,7 +366,12 @@ export class Match extends EventEmitter {
     if (this.stopping) return;
     if (player.effect?.type === 3) {
       this.state.beginAction(id, { status: 'ok', value: 0 }, this.clock.now());
-      this.record('action-started', { player: id, turn, action: player.action });
+      this.record('action-started', {
+        player: id,
+        turn,
+        action: player.action,
+        facing: player.facing,
+      });
       if (!this.stopping) this.publish();
       return;
     }
@@ -499,7 +504,12 @@ export class Match extends EventEmitter {
     this.state.recordAlgorithmResult(id, actionResult);
     if (id !== 1 || this.options.mode !== 'public-duel') this.output.appendDebug(id, turn, result);
     this.state.beginAction(id, actionResult, this.clock.now());
-    this.record('action-started', { player: id, turn, action: player.action });
+    this.record('action-started', {
+      player: id,
+      turn,
+      action: player.action,
+      facing: player.facing,
+    });
     if (!this.stopping) this.publish();
   }
 

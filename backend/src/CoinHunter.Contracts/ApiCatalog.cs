@@ -66,6 +66,8 @@ public static class ApiCatalog
         new("GET", "/api/admin/tournaments", "admin", 9, "none", "event list and home banner"),
         new("POST", "/api/admin/tournaments", "admin", 9, "event settings", "created draft event"),
         new("GET", "/api/admin/tournaments/{id}", "admin", 9, "none", "event setup, private maps, assignments, entries and trials"),
+        new("GET", "/api/admin/tournaments/{id}/operations", "admin", 9, "section=attempts|history,state,page", "official execution queue, recovery audit and result history"),
+        new("POST", "/api/admin/tournaments/{id}/operations/recheck", "admin", 9, "executionId,requestId", "idempotent termination recheck of the original execution"),
         new("PUT", "/api/admin/tournaments/{id}/settings", "admin", 9, "settings and expectedRevision", "event setup"),
         new("PUT", "/api/admin/tournaments/{id}/publication", "admin", 9, "published,expectedRevision", "event setup"),
         new("PUT", "/api/admin/tournaments/banner", "admin", 9, "tournamentId,title,imageData", "home banner"),

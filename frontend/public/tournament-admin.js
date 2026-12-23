@@ -49,6 +49,8 @@ let state,
   testRequest,
   competition,
   bracketPreview,
+  operationPage = 1,
+  operationRequest,
   qualificationPage = 0;
 const date = (value) => new Date(value).toLocaleString('ko-KR');
 const local = (value) => {
@@ -421,7 +423,152 @@ const mainReason = (reason) =>
     'recording-unrecoverable': '경기 기록 복구 실패',
     'resource-cleanup-unconfirmed': '이전 실행 종료 확인 필요',
     'score-record-unrecoverable': '경기 점수 기록 복구 실패',
+    'administrator-retry': '관리자가 재실행 요청',
+    'timing-replay': '판정에 필요한 호출시간 재계측',
+    'score-correction': '점수 정정',
+    'timing-correction': '호출시간 정정',
+    ignored: '미채택',
+    duplicate: '이전과 동일한 통지',
   })[reason] || reason;
+
+function operationName(attempt) {
+  if (!attempt) return '—';
+  const leg = attempt.kind === 'tiebreak' ? '결정전' : `${attempt.leg}차전`;
+  return `${roundLabel(attempt.round)} ${attempt.order}조 · ${leg}${attempt.entrant ? ` · ${attempt.entrant}` : ''}`;
+}
+
+const recoveryNames = {
+  'connection-retry': '연결 재시도',
+  reconnected: '연결 복구',
+  fencing: '실행 종료 확인',
+  review: '관리자 확인',
+  'finalization-retry': '종료 정리 재시도',
+  'finalization-recovered': '종료 정리 완료',
+  invalidated: '시도 무효',
+  replacement: '대체 실행',
+  'result-adopted': '결과 채택',
+  'result-conflict': '결과 변경 확인',
+  'result-notice': '결과 통지 처리',
+  'termination-recheck': '종료 재확인 요청',
+};
+
+async function refreshOperations() {
+  if (!$('operation-panel').open || !eventId) return;
+  operationRequest?.abort();
+  const controller = new AbortController();
+  operationRequest = controller;
+  const section = $('operation-section').value;
+  try {
+    const query = new URLSearchParams({
+      section,
+      state: $('operation-filter').value,
+      page: String(operationPage),
+    });
+    const data = await api(`${path(eventId)}/operations?${query}`, { signal: controller.signal });
+    if (operationRequest !== controller) return;
+    const s = data.summary;
+    $('operation-summary').textContent =
+      `대기 ${s.queued} · 준비 ${s.prepared} · 실행 ${s.running} · 기록 확정 ${s.recording} · 종료 확인 ${s.fencing} · 재연결 ${s.reconnecting} · 관리자 확인 ${s.review} · 계측 누락 ${s.timingMissing} · 완료 ${s.finalized} · 정리 대기 ${s.cleanupPending}`;
+    $('operation-last').textContent = s.lastCompleted
+      ? `마지막 완료 · ${operationName(s.lastCompleted)} · ${date(s.lastCompleted.adoptedAt)}`
+      : '완료된 공식 차전이 없습니다.';
+    const pages = Math.max(1, Math.ceil(data.total / data.pageSize));
+    if (operationPage > pages) {
+      operationPage = pages;
+      return refreshOperations();
+    }
+    $('operation-page').textContent = `${operationPage} / ${pages} · ${data.total}건`;
+    $('operation-prev').disabled = operationPage <= 1;
+    $('operation-next').disabled = operationPage >= pages;
+    const columns =
+      section === 'attempts'
+        ? ['경기', '시도', '상태', '사유', '예약/다음 확인', '결과']
+        : ['경기', '기록', '시각', '사유', '관리자', '이전/현재 실행'];
+    const header = node('tr');
+    for (const column of columns) header.append(node('th', column));
+    $('operation-head').replaceChildren(header);
+    $('operation-rows').replaceChildren();
+    for (const item of data.items) {
+      const tr = node('tr');
+      const values =
+        section === 'attempts'
+          ? [
+              operationName(item),
+              item.number,
+              `${statusNames[item.state] || item.state}${item.connectionRetryPending ? ' · 재연결 대기' : ''}`,
+              mainReason(item.reviewReason || item.reason) || '—',
+              `${date(item.reservedAt)}${item.retryAfter ? ` / ${date(item.retryAfter)}` : ''}`,
+              item.resultVersion == null
+                ? '—'
+                : `v${item.resultVersion} · 계측 누락 ${item.timingMissing ?? 0}명`,
+            ]
+          : [
+              operationName(item.attempt),
+              `${recoveryNames[item.kind] || item.kind}${item.resultVersion != null ? ` v${item.resultVersion}` : ''}`,
+              date(item.at),
+              mainReason(item.reason) || '—',
+              item.administratorId || '—',
+              `${item.previousExecutionId ? `${item.previousExecutionId} → ` : ''}${item.attempt?.executionId || '—'}`,
+            ];
+      for (const value of values) tr.append(node('td', String(value)));
+      if (
+        section === 'attempts' &&
+        item.state === 'accepted' &&
+        item.resultVersion != null &&
+        state?.published
+      )
+        tr.lastElementChild.append(
+          document.createElement('br'),
+          anchor('관전/기록', `/events/${eventId}/games/${item.executionId}`),
+        );
+      if (section === 'attempts' && item.canRecheck) {
+        const recheck = node('button', '종료 재확인', 'secondary');
+        recheck.type = 'button';
+        let requestId;
+        recheck.onclick = async () => {
+          recheck.disabled = true;
+          try {
+            requestId ||= crypto.randomUUID();
+            await api(`${path(eventId)}/operations/recheck`, {
+              method: 'POST',
+              body: JSON.stringify({ executionId: item.executionId, requestId }),
+            });
+            await refreshCompetition(true);
+          } catch (e) {
+            error(e);
+            recheck.disabled = false;
+          }
+        };
+        tr.lastElementChild.append(document.createElement('br'), recheck);
+      }
+      $('operation-rows').append(tr);
+    }
+  } catch (e) {
+    if (e.name !== 'AbortError' && operationRequest === controller) error(e);
+  }
+}
+$('operation-panel').ontoggle = () => {
+  if ($('operation-panel').open) void refreshOperations();
+  else operationRequest?.abort();
+};
+$('operation-section').onchange = () => {
+  $('operation-filter-label').hidden = $('operation-section').value === 'history';
+  operationPage = 1;
+  void refreshOperations();
+};
+$('operation-filter').onchange = () => {
+  operationPage = 1;
+  void refreshOperations();
+};
+$('operation-refresh').onclick = () => refreshOperations();
+$('operation-prev').onclick = () => {
+  operationPage--;
+  void refreshOperations();
+};
+$('operation-next').onclick = () => {
+  operationPage++;
+  void refreshOperations();
+};
 function renderQualificationRanking() {
   const rankings = competition?.qualification.rankings || [];
   $('qualification-ranking').hidden = !rankings.length;
@@ -623,6 +770,7 @@ function renderCompetition(value) {
   $('bracket-confirm').hidden = !bracketPreview || !!value.confirmation;
   $('bracket-confirm').disabled = !mapsComplete || busy;
   renderBracket(value.groups || bracketPreview?.groups, value.main.groups);
+  void refreshOperations();
 }
 async function refreshCompetition(force = false) {
   const latest = await api(path(eventId));

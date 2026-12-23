@@ -82,6 +82,23 @@ public sealed class TournamentsController(SessionService sessions, TournamentEve
         return Ok(TournamentEventService.AdminDetail(await events.Get(id, true, Token)));
     }
 
+    [HttpGet("/api/admin/tournaments/{id:guid}/operations")]
+    public async Task<IActionResult> Operations(Guid id, [FromQuery] string section = "attempts",
+        [FromQuery] string state = "all", [FromQuery] int page = 1)
+    {
+        await Admin();
+        return Ok(await events.Operations(id, section, state, page, Token));
+    }
+
+    [HttpPost("/api/admin/tournaments/{id:guid}/operations/recheck")]
+    public async Task<IActionResult> RecheckTermination(Guid id)
+    {
+        var administrator = await Admin();
+        var input = await ReadInput<MainRetryRequest>();
+        await events.RecheckTermination(id, input.ExecutionId, input.RequestId, administrator, Token);
+        return Accepted(new { executionId = input.ExecutionId });
+    }
+
     [HttpGet("/api/admin/tournaments/{id:guid}/bracket/preview")]
     public async Task<IActionResult> PreviewBracket(Guid id, [FromQuery] uint seed)
     { await Admin(); return Ok(await events.PreviewBracket(id, seed, Token)); }
@@ -99,18 +116,18 @@ public sealed class TournamentsController(SessionService sessions, TournamentEve
     [HttpPost("/api/admin/tournaments/{id:guid}/qualification/retry")]
     public async Task<IActionResult> RetryQualifier(Guid id)
     {
-        await Admin();
+        var admin = await Admin();
         var input = await ReadInput<QualifierRetryRequest>();
-        return StatusCode(202, new { executionId = await events.RetryQualifier(id, input.EntryId, input.RequestId, Token) });
+        return StatusCode(202, new { executionId = await events.RetryQualifier(id, input.EntryId, input.RequestId, admin, Token) });
     }
 
     public sealed record MainRetryRequest(Guid ExecutionId, Guid RequestId);
     [HttpPost("/api/admin/tournaments/{id:guid}/main/retry")]
     public async Task<IActionResult> RetryMain(Guid id)
     {
-        await Admin();
+        var admin = await Admin();
         var input = await ReadInput<MainRetryRequest>();
-        return StatusCode(202, new { executionId = await events.RetryMain(id, input.ExecutionId, input.RequestId, Token) });
+        return StatusCode(202, new { executionId = await events.RetryMain(id, input.ExecutionId, input.RequestId, admin, Token) });
     }
 
     [HttpPut("/api/admin/tournaments/{id:guid}/settings")]

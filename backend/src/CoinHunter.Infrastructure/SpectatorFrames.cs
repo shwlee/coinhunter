@@ -95,6 +95,8 @@ public static class SpectatorFrames
         if (!game.Players.Any(p => p.Id == id) || action.StartedAt < game.ServerTime)
             throw new InvalidDataException("Invalid recorded action identity or time.");
         int offset = action.To - action.From;
+        int? facing = payload["facing"] is { } direction ? Integer(direction) : null;
+        if (facing is < 0 or > 3) throw new InvalidDataException("Invalid recorded facing.");
         return game with
         {
             ServerTime = action.StartedAt,
@@ -102,7 +104,7 @@ public static class SpectatorFrames
             Players = game.Players.Select(p => p.Id == id ? p with
             {
                 Action = action, Turn = Integer(payload["turn"]),
-                Facing = action.Type is "move" or "break" ? offset == -1 ? 0 : offset == -game.Columns ? 1 : offset == 1 ? 2 : 3 : p.Facing
+                Facing = facing ?? (action.Type is "move" or "break" ? offset == -1 ? 0 : offset == -game.Columns ? 1 : offset == 1 ? 2 : 3 : p.Facing)
             } : p).ToArray()
         };
     }

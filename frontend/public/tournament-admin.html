@@ -126,6 +126,39 @@
           </div>
           <p id="competition-status" role="status"></p>
           <div id="main-conflicts" hidden></div>
+          <details id="operation-panel" class="event-card">
+            <summary>경기 운영 현황 및 복구 이력</summary>
+            <p id="operation-summary" role="status"></p>
+            <p id="operation-last" class="event-muted"></p>
+            <div class="event-actions">
+              <label
+                >보기<select id="operation-section">
+                  <option value="attempts">경기 실행</option>
+                  <option value="history">복구·결과 이력</option>
+                </select></label
+              >
+              <label id="operation-filter-label"
+                >상태<select id="operation-filter">
+                  <option value="all">전체</option>
+                  <option value="active">진행·대기</option>
+                  <option value="review">확인·계측</option>
+                  <option value="finished">종료</option>
+                </select></label
+              >
+              <button id="operation-refresh" class="secondary" type="button">새로고침</button>
+            </div>
+            <div class="event-table-wrap">
+              <table class="event-table">
+                <thead id="operation-head"></thead>
+                <tbody id="operation-rows"></tbody>
+              </table>
+            </div>
+            <div class="event-actions">
+              <button id="operation-prev" class="secondary" type="button">이전</button>
+              <span id="operation-page"></span>
+              <button id="operation-next" class="secondary" type="button">다음</button>
+            </div>
+          </details>
           <h3>차전별 필요 맵</h3>
           <div id="competition-maps" class="event-grid"></div>
           <div id="qualification-panel" hidden>

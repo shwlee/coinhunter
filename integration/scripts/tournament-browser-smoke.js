@@ -466,6 +466,22 @@ try {
     'Actual eight-entrant tournament did not finish',
   );
   assert.equal(mainDetail.summary.status, 'completed');
+  await admin.locator('#operation-panel summary').click();
+  await admin.locator('#operation-rows tr').first().waitFor();
+  assert.match(await admin.locator('#operation-summary').innerText(), /완료/);
+  await admin.selectOption('#operation-section', 'history');
+  await admin
+    .locator('#operation-rows')
+    .getByText(/결과 채택/)
+    .first()
+    .waitFor();
+  assert.equal(
+    await user.evaluate(
+      async (eventId) => (await fetch(`/api/admin/tournaments/${eventId}/operations`)).status,
+      id,
+    ),
+    403,
+  );
   const mainRecord = JSON.parse(await readFile(eventFile(id), 'utf8'));
   assert.equal(mainRecord.decisions.length, 4);
   const mainAccepted = mainRecord.attempts.filter(
@@ -514,6 +530,20 @@ try {
         .executionId === attempt.executionId,
   );
   assert.ok(lastGame, 'Final decision game was not recorded');
+  const recheckStatus = async (page) =>
+    page.evaluate(
+      async ({ eventId, executionId }) => {
+        const response = await fetch(`/api/admin/tournaments/${eventId}/operations/recheck`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ executionId, requestId: crypto.randomUUID() }),
+        });
+        return response.status;
+      },
+      { eventId: id, executionId: lastGame.executionId },
+    );
+  assert.equal(await recheckStatus(user), 403);
+  assert.equal(await recheckStatus(admin), 409);
   const replayUrl = base + `/events/${id}/games/${lastGame.executionId}`;
   await user.goto(replayUrl);
   await user.locator('#watch-board').waitFor({ state: 'visible', timeout: 20000 });

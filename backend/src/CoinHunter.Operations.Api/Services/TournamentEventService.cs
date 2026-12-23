@@ -256,20 +256,114 @@ public sealed class TournamentEventService(ITournamentStore store, TournamentCoo
         return AdminDetail(await Get(id, true, token));
     }
 
-    public async Task<Guid> RetryQualifier(Guid id, Guid entryId, Guid requestId, CancellationToken token)
+    public async Task<Guid> RetryQualifier(Guid id, Guid entryId, Guid requestId, Guid administratorId, CancellationToken token)
     {
         Require(entryId != Guid.Empty && requestId != Guid.Empty, "예선 재실행 요청을 확인하세요.");
         await Get(id, true, token);
         return await store.ChangeAsync(id, state =>
-            TournamentCompetition.RetryQualification(state, entryId, StableId(id.ToString(), "qualifier-retry", requestId.ToString()), DateTimeOffset.UtcNow).ExecutionId, token);
+        {
+            var before = state.Attempts.ToArray();
+            var now = DateTimeOffset.UtcNow;
+            var retry = TournamentCompetition.RetryQualification(state, entryId, StableId(id.ToString(), "qualifier-retry", requestId.ToString()), now);
+            if (before.All(a => a.ExecutionId != retry.ExecutionId))
+                TournamentTransitions.RecordReplacement(state, before.Single(a => a.Purpose == "official" && a.FixtureId == retry.FixtureId && a.Number == retry.Number - 1), retry, now, administratorId);
+            return retry.ExecutionId;
+        }, token);
     }
 
-    public async Task<Guid> RetryMain(Guid id, Guid executionId, Guid requestId, CancellationToken token)
+    public async Task<Guid> RetryMain(Guid id, Guid executionId, Guid requestId, Guid administratorId, CancellationToken token)
     {
         Require(executionId != Guid.Empty && requestId != Guid.Empty, "본선 재실행 요청을 확인하세요.");
         await Get(id, true, token);
-        return await store.ChangeAsync(id, state => TournamentMainRounds.Retry(state, executionId,
-            StableId(id.ToString(), "main-retry", requestId.ToString()), DateTimeOffset.UtcNow).ExecutionId, token);
+        return await store.ChangeAsync(id, state =>
+        {
+            var previous = TournamentTransitions.Attempt(state, executionId);
+            var now = DateTimeOffset.UtcNow;
+            var key = StableId(id.ToString(), "main-retry", requestId.ToString());
+            bool repeated = state.Attempts.Any(a => a.RequestId == key);
+            var retry = TournamentMainRounds.Retry(state, executionId, key, now);
+            if (!repeated) TournamentTransitions.RecordReplacement(state, previous, retry, now, administratorId);
+            return retry.ExecutionId;
+        }, token);
+    }
+
+    private sealed record OperationHistory(Guid ExecutionId, string Kind, string? Reason, DateTimeOffset At,
+        Guid? PreviousExecutionId = null, Guid? AdministratorId = null, int? ResultVersion = null);
+
+    public async Task RecheckTermination(Guid id, Guid executionId, Guid requestId, Guid administratorId, CancellationToken token)
+    {
+        Require(executionId != Guid.Empty && requestId != Guid.Empty, "종료 확인 요청을 확인하세요.");
+        await Get(id, true, token);
+        await store.ChangeAsync(id, state =>
+        {
+            TournamentTransitions.RecheckTermination(state, executionId, requestId, administratorId, DateTimeOffset.UtcNow);
+            return true;
+        }, token);
+    }
+
+    public async Task<object> Operations(Guid id, string section, string filter, int page, CancellationToken token)
+    {
+        const int pageSize = 10;
+        Require(section is "attempts" or "history" && filter is "all" or "active" or "review" or "finished" &&
+            page >= 1 && page <= int.MaxValue / pageSize, "운영 기록 조회 조건을 확인하세요.");
+        var state = await Get(id, true, token);
+        var attempts = state.Attempts.Where(a => a.Purpose == "official").ToArray();
+        var fixtures = state.Plan.Fixtures.ToDictionary(f => f.Id);
+        var groups = state.Plan.Groups.ToDictionary(g => g.Id);
+        var rounds = state.Plan.Rounds.ToDictionary(r => r.Id);
+        var entries = state.Plan.Entries.ToDictionary(e => e.Id);
+        var submissions = state.Plan.Submissions.ToDictionary(s => s.Id);
+        var byExecution = attempts.ToDictionary(a => a.ExecutionId);
+        var conflicts = state.MainResultConflicts.Select(c => c.ExecutionId).ToHashSet();
+        bool Active(TournamentAttempt a) => a.State is "reserved" or "prepared" or "running" or "awaiting-records" or "cancelling";
+        bool Review(TournamentAttempt a) => a.State == "needs-review" || conflicts.Contains(a.ExecutionId);
+        bool TimingMissing(TournamentAttempt a) => a.State == "accepted" && a.Reason == "timing-incomplete";
+        object Describe(TournamentAttempt a)
+        {
+            var fixture = fixtures[a.FixtureId];
+            var group = groups[fixture.GroupId];
+            return new { a.ExecutionId, fixtureId = fixture.Id, round = rounds[group.RoundId].Kind, group.Order, fixture.Kind, fixture.Leg,
+                entrant = fixture.Kind == "qualifier" ? a.Participants.Select(p => p.Tournament?.SubmissionId)
+                    .Where(s => s.HasValue).Select(s => entries[submissions[s!.Value].EntryId].Nickname).FirstOrDefault() : null,
+                a.Number, a.State, a.Reason, a.ReviewReason, a.ReservedAt, a.RetryAfter, a.ConnectionRetryPending,
+                a.CleanupConfirmed, a.FinalizationComplete, canRecheck = a.State == "needs-review" && !a.CleanupConfirmed && a.Result is null,
+                resultVersion = a.Result?.ResultVersion, adoptedAt = a.Result?.AdoptedAt,
+                timingMissing = a.Result?.Players.Count(p => p.EntryId.HasValue && p.Timing?.TotalNs is null) };
+        }
+        var last = attempts.Where(a => a.State == "accepted" && a.Result is not null).MaxBy(a => a.Result!.AdoptedAt);
+        var summary = new { queued = attempts.Count(a => a.State == "reserved"), prepared = attempts.Count(a => a.State == "prepared"),
+            running = attempts.Count(a => a.State == "running"), recording = attempts.Count(a => a.State == "awaiting-records"),
+            fencing = attempts.Count(a => a.State == "cancelling"), reconnecting = attempts.Count(a => a.ConnectionRetryPending),
+            review = attempts.Count(Review), timingMissing = attempts.Count(TimingMissing), finalized = attempts.Count(a => a.State == "accepted"),
+            cleanupPending = attempts.Count(a => a.CleanupConfirmed && !a.FinalizationComplete), lastCompleted = last is null ? null : Describe(last) };
+        if (section == "attempts")
+        {
+            var rows = attempts.Where(a => filter switch { "active" => Active(a), "review" => Review(a) || TimingMissing(a) || a.ConnectionRetryPending, "finished" => !Active(a), _ => true })
+                .OrderBy(a => Active(a) ? 0 : Review(a) ? 1 : 2).ThenByDescending(a => a.ReservedAt).ThenBy(a => a.ExecutionId).ToArray();
+            return new { summary, page, pageSize, total = rows.Length, items = rows.Skip((page - 1) * pageSize).Take(pageSize).Select(Describe) };
+        }
+        var history = state.RecoveryEvents.Where(e => byExecution.ContainsKey(e.ExecutionId))
+            .Select(e => new OperationHistory(e.ExecutionId, e.Kind, e.Reason, e.At, e.PreviousExecutionId, e.AdministratorId)).ToList();
+        var replacements = history.Where(e => e.Kind == "replacement").Select(e => e.ExecutionId).ToHashSet();
+        var byNumber = attempts.ToDictionary(a => (a.FixtureId, a.Number));
+        foreach (var attempt in attempts)
+        {
+            if (attempt.Number > 1 && !replacements.Contains(attempt.ExecutionId))
+            {
+                var previous = byNumber.GetValueOrDefault((attempt.FixtureId, attempt.Number - 1));
+                history.Add(new(attempt.ExecutionId, "replacement", previous?.Reason, attempt.ReservedAt, previous?.ExecutionId));
+            }
+            foreach (var result in (attempt.EarlierResults ?? []).Concat(attempt.Result is { } current ? [current] : []))
+                history.Add(new(attempt.ExecutionId, "result-adopted", result.TimingVerified ? null : "timing-incomplete", result.AdoptedAt, ResultVersion: result.ResultVersion));
+        }
+        history.AddRange(state.MainResultConflicts.Select(c => new OperationHistory(c.ExecutionId, "result-conflict", c.Reason,
+            c.DetectedAt, ResultVersion: c.OfferedVersion)));
+        history.AddRange(state.Notices.Where(n => n.ReceivedAt.HasValue && byExecution.ContainsKey(n.ExecutionId) && n.Disposition != "accepted")
+            .Select(n => new OperationHistory(n.ExecutionId, "result-notice", n.Disposition, n.ReceivedAt!.Value, ResultVersion: n.ResultVersion)));
+        var ordered = history.OrderByDescending(e => e.At).ThenBy(e => e.ExecutionId).ThenBy(e => e.Kind, StringComparer.Ordinal).ToArray();
+        return new { summary, page, pageSize, total = ordered.Length, items = ordered.Skip((page - 1) * pageSize).Take(pageSize)
+            .Select(e => new { e.Kind, e.Reason, e.At, e.PreviousExecutionId, e.AdministratorId, e.ResultVersion,
+                attempt = byExecution.TryGetValue(e.ExecutionId, out var attempt) ? Describe(attempt) : null }) };
     }
 
     private static object MapSummary(JsonObject map) => new
