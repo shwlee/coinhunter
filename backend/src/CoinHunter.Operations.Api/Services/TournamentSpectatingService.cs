@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json.Nodes;
 using CoinHunter.Infrastructure;
@@ -8,16 +9,52 @@ namespace CoinHunter.Operations.Api.Services;
 public sealed record TournamentPublicPlayer(int? PlayerId, int StartSlot, string CharacterId, string Nickname,
     string? AlgorithmName, string Language, bool Bot, bool Mine, int? Score);
 public sealed record TournamentPublicGame(Guid ExecutionId, Guid GroupId, string Round, int GroupOrder, string Kind,
-    int Leg, string State, bool ReplayAvailable, TournamentPublicPlayer[] Players);
+    int Leg, string State, bool ReplayAvailable, TournamentPublicPlayer[] Players, int? ResultVersion, bool ReviewRequired);
 public sealed record TournamentSpectatorUpdate(string State, SpectatorSnapshot? Snapshot, bool Terminal);
 public sealed record TournamentSpectatorBinding(TournamentState State, TournamentAttempt Attempt, TournamentPublicGame Game);
 
 // Read-only tournament projections. Public viewers never receive execution
 // registration, arbitrary algorithm names returned by runners, raw journals,
 // map identifiers or any of the private administrator trial data.
-public sealed class TournamentSpectatingService(TournamentEventService events, ExecutionClient execution, ITournamentExecutionGateway gateway)
+public sealed class TournamentSpectatingService(TournamentEventService events, ExecutionClient execution)
 {
     private const int PageSize = 10;
+    private readonly object feedsGate = new();
+    private readonly Dictionary<Guid, LiveFeed> feeds = [];
+
+    private sealed class LiveFeed
+    {
+        public readonly SemaphoreSlim Gate = new(1);
+        public int Viewers;
+        public long UpdatedAt;
+        public TournamentSpectatorUpdate? Latest;
+    }
+
+    private sealed class Subscription(Action release) : IDisposable
+    {
+        private Action? cleanup = release;
+        public void Dispose() => Interlocked.Exchange(ref cleanup, null)?.Invoke();
+    }
+
+    public IDisposable Subscribe(Guid executionId)
+    {
+        lock (feedsGate)
+        {
+            if (!feeds.TryGetValue(executionId, out var feed)) feeds.Add(executionId, feed = new());
+            feed.Viewers++;
+            return new Subscription(() =>
+            {
+                lock (feedsGate)
+                {
+                    if (--feed.Viewers == 0)
+                    {
+                        feeds.Remove(executionId);
+                        feed.Gate.Dispose();
+                    }
+                }
+            });
+        }
+    }
 
     private static bool Viewable(TournamentAttempt attempt) => attempt.Purpose == "official" &&
         (attempt.State == "accepted" && attempt.Result is not null || attempt.State is "reserved" or "prepared" or "running" or "awaiting-records" or "cancelling");
@@ -41,15 +78,16 @@ public sealed class TournamentSpectatingService(TournamentEventService events, E
         var fixture = state.Plan.Fixtures.Single(f => f.Id == attempt.FixtureId);
         var group = state.Plan.Groups.Single(g => g.Id == fixture.GroupId);
         var round = state.Plan.Rounds.Single(r => r.Id == group.RoundId);
+        bool reviewRequired = state.MainResultConflicts.Any(conflict => conflict.ExecutionId == attempt.ExecutionId);
         return new(attempt.ExecutionId, group.Id, round.Kind, group.Order, fixture.Kind, fixture.Leg, attempt.State,
-            attempt.State == "accepted" && attempt.Result is not null,
+            attempt.State == "accepted" && attempt.Result is not null && !reviewRequired,
             attempt.Participants.OrderBy(p => p.PlayerId).Select(p =>
             {
                 var binding = p.Tournament!;
                 var entry = binding.SubmissionId is { } submission ? state.Plan.Submissions.Single(s => s.Id == submission).EntryId : (Guid?)null;
                 var score = attempt.State == "accepted" ? attempt.Result?.Players.Single(r => r.PlayerId == p.PlayerId).Score : null;
                 return Player(state, user, p.PlayerId, p.StartSlot, p.CharacterId, entry, binding.BotId, score);
-            }).ToArray());
+            }).ToArray(), attempt.State == "accepted" ? attempt.Result?.ResultVersion : null, reviewRequired);
     }
 
     private static object Page<T>(IEnumerable<T> source, int page)
@@ -155,7 +193,28 @@ public sealed class TournamentSpectatingService(TournamentEventService events, E
         return new(state, attempt, Describe(state, attempt, user));
     }
 
-    public async Task<TournamentSpectatorUpdate> Live(TournamentSpectatorBinding binding, int afterSequence, bool hasStarted, CancellationToken token)
+    public async Task<TournamentSpectatorUpdate> Live(TournamentSpectatorBinding binding, int afterSequence, CancellationToken token)
+    {
+        if (binding.Attempt.State == "accepted") return new("accepted", null, true);
+        LiveFeed feed;
+        lock (feedsGate) feed = feeds[binding.Attempt.ExecutionId];
+        await feed.Gate.WaitAsync(token);
+        try
+        {
+            var latest = feed.Latest;
+            if (latest is null || !latest.Terminal && Stopwatch.GetElapsedTime(feed.UpdatedAt) >= TimeSpan.FromMilliseconds(100))
+            {
+                var update = await PollLive(binding, latest?.Snapshot?.Sequence ?? -1, latest?.Snapshot is not null, token);
+                latest = update with { Snapshot = update.Snapshot ?? latest?.Snapshot };
+                feed.Latest = latest;
+                feed.UpdatedAt = Stopwatch.GetTimestamp();
+            }
+            return latest.Snapshot?.Sequence > afterSequence ? latest : latest with { Snapshot = null };
+        }
+        finally { feed.Gate.Release(); }
+    }
+
+    private async Task<TournamentSpectatorUpdate> PollLive(TournamentSpectatorBinding binding, int afterSequence, bool hasStarted, CancellationToken token)
     {
         var attempt = binding.Attempt;
         if (attempt.State == "accepted") return new("accepted", null, true);
@@ -163,7 +222,7 @@ public sealed class TournamentSpectatingService(TournamentEventService events, E
         try
         {
             view = await execution.Call(HttpMethod.Get, $"/internal/v1/matches/{attempt.ExecutionId}?afterSequence={afterSequence}",
-                token: token, waitForSnapshot: true);
+                token: token, clientName: "execution-spectators");
         }
         catch (ServiceFault fault) when (fault.Status == 404)
         { return new(binding.Game.State, null, false); }
@@ -176,7 +235,7 @@ public sealed class TournamentSpectatingService(TournamentEventService events, E
             bool started = game.Text("status") is "playing" or "hurryup" or "finished";
             if (started && !hasStarted)
             {
-                if (await gateway.Record(attempt.ExecutionId, token) is { } record)
+                if (await execution.ReadGameRecord(attempt.ExecutionId, token, "execution-spectators") is { } record)
                 {
                     TournamentTransitions.RequireRecordIdentity(binding.State, attempt, record);
                     started = game.Text("status") != "finished" || record.Progress.StartedEventMs.HasValue;
@@ -193,15 +252,17 @@ public sealed class TournamentSpectatingService(TournamentEventService events, E
     public async Task<ReplayPage> Replay(TournamentSpectatorBinding binding, int? offset, double? atMs, CancellationToken token)
     {
         var attempt = binding.Attempt;
+        if (binding.Game.ReviewRequired)
+            throw new ServiceFault(409, "공식 경기 결과를 확인하고 있습니다.", "replay_changed");
         if (attempt.State != "accepted" || attempt.Result is not { } official)
             throw new ServiceFault(409, "확정된 공식 경기만 재생할 수 있습니다.");
         if (offset < 0 || atMs is { } time && (!double.IsFinite(time) || time < 0) || offset.HasValue && atMs.HasValue)
             throw new ServiceFault(400, "재생 위치를 확인하세요.");
-        var record = await gateway.Record(attempt.ExecutionId, token) ?? throw new ServiceFault(404, "게임 기록을 찾을 수 없습니다.");
+        var record = await execution.ReadGameRecord(attempt.ExecutionId, token, "execution-replays") ?? throw new ServiceFault(404, "게임 기록을 찾을 수 없습니다.");
         TournamentTransitions.RequireRecordIdentity(binding.State, attempt, record);
         var query = $"version={official.ResultVersion}" + (offset.HasValue ? $"&offset={offset.Value}" :
             atMs.HasValue ? "&atMs=" + atMs.Value.ToString("R", CultureInfo.InvariantCulture) : "");
-        var page = await execution.Read<ReplayPage>($"/internal/v1/game-records/{attempt.ExecutionId}/replay?{query}", token);
+        var page = await execution.Read<ReplayPage>($"/internal/v1/game-records/{attempt.ExecutionId}/replay?{query}", token, "execution-replays");
         if (page.ExecutionId != attempt.ExecutionId || page.TournamentId != binding.State.Plan.Id || page.FixtureId != attempt.FixtureId ||
             page.ResultVersion != official.ResultVersion || !page.FinalScores.Select(s => (s.PlayerId, s.Score))
                 .SequenceEqual(official.Players.OrderBy(p => p.PlayerId).Select(p => (p.PlayerId, p.Score))))

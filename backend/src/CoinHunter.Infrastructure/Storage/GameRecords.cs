@@ -43,6 +43,7 @@ public interface IGameRecordStore : IAsyncDisposable
     Task<GameRecordHeader?> GetAsync(Guid executionId, CancellationToken token = default);
     Task<GameRecordSummary[]> ListAsync(string? state, int offset = 0, int limit = 100, CancellationToken token = default);
     Task ApplyAsync(Guid executionId, GameRecordBatch batch, CancellationToken token = default);
+    IAsyncEnumerable<GameJournalEntry> ReadJournalAsync(Guid executionId, CancellationToken token = default);
     Task<GameTurn[]> TurnsAsync(Guid executionId, int playerId, int afterTurn = 0, int limit = 100, CancellationToken token = default);
     Task<GameMoveCall[]> CallsAsync(Guid executionId, int playerId, long afterCall = 0, int limit = 100, CancellationToken token = default);
     Task<GameStoredResult?> ResultAsync(Guid executionId, int version, CancellationToken token = default);

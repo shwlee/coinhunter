@@ -29,12 +29,27 @@ public sealed class TournamentSpectatingController(SessionService sessions, Tour
         Ok((await spectators.Require(id, executionId, await UserId(), Token)).Game);
 
     [HttpGet("games/{executionId:guid}/replay")]
-    public async Task<IActionResult> Replay(Guid id, Guid executionId, [FromQuery] int? offset = null, [FromQuery] double? atMs = null)
+    public async Task Replay(Guid id, Guid executionId, [FromQuery] int? offset = null, [FromQuery] double? atMs = null)
     {
         var user = await UserId();
+        using var lease = streams.EnterReplay("user" + user);
         var binding = await spectators.Require(id, executionId, user, Token);
-        using var lease = streams.Enter("user" + user);
-        return Ok(await spectators.Replay(binding, offset, atMs, Token));
+        var page = await spectators.Replay(binding, offset, atMs, Token);
+        if (await UserId() != user) throw new ServiceFault(401, "로그인이 필요합니다.");
+        var current = await spectators.Require(id, executionId, user, Token);
+        if (!current.Game.ReplayAvailable || current.Game.ReviewRequired || current.Game.ResultVersion != page.ResultVersion)
+            throw new ServiceFault(409, "공식 경기 결과가 변경되었습니다.", "replay_changed");
+
+        // Keep the replay lease through serialization and response flushing.
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        deadline.CancelAfter(TimeSpan.FromSeconds(40));
+        try
+        {
+            Response.ContentType = "application/json; charset=utf-8";
+            await JsonSerializer.SerializeAsync(Response.Body, page, Protocol.JsonOptions, deadline.Token);
+            await Response.Body.FlushAsync(deadline.Token);
+        }
+        catch (Exception error) when (error is OperationCanceledException or IOException) { HttpContext.Abort(); }
     }
 
     private async Task Send(string name, object payload)
@@ -49,12 +64,12 @@ public sealed class TournamentSpectatingController(SessionService sessions, Tour
     public async Task Events(Guid id, Guid executionId)
     {
         var user = await UserId();
+        using var lease = streams.EnterSpectator("user" + user);
         var binding = await spectators.Require(id, executionId, user, Token);
-        using var lease = streams.Enter("user" + user);
+        using var subscription = spectators.Subscribe(executionId);
         Response.ContentType = "text/event-stream";
         Response.Headers["X-Accel-Buffering"] = "no";
         int sequence = -1;
-        bool started = false;
         string previous = "";
         var nextCheck = DateTimeOffset.UtcNow;
         var heartbeat = nextCheck;
@@ -77,7 +92,7 @@ public sealed class TournamentSpectatingController(SessionService sessions, Tour
                     }
                     nextCheck = DateTimeOffset.UtcNow.AddSeconds(1);
                 }
-                var update = await spectators.Live(binding, sequence, started, Token);
+                var update = await spectators.Live(binding, sequence, Token);
                 // A long-poll can cross the authorization refresh boundary.
                 // Re-check before publishing any frame after that boundary.
                 if (DateTimeOffset.UtcNow >= nextCheck)
@@ -100,7 +115,6 @@ public sealed class TournamentSpectatingController(SessionService sessions, Tour
                 if (update.Snapshot is { } snapshot)
                 {
                     sequence = snapshot.Sequence;
-                    started = true;
                     await Send("snapshot", snapshot);
                     heartbeat = DateTimeOffset.UtcNow;
                 }

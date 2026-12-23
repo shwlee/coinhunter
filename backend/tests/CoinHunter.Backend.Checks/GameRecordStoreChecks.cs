@@ -232,6 +232,7 @@ internal static class GameRecordStoreChecks
             await inner.ApplyAsync(id, batch, token);
             if (loseFirstCommitReply && !failed) { failed = true; throw new ServiceFault(503, "Simulated connection lost after commit."); }
         }
+        public IAsyncEnumerable<GameJournalEntry> ReadJournalAsync(Guid id, CancellationToken token = default) => inner.ReadJournalAsync(id, token);
         public Task<GameTurn[]> TurnsAsync(Guid id, int playerId, int afterTurn = 0, int limit = 100, CancellationToken token = default) => inner.TurnsAsync(id, playerId, afterTurn, limit, token);
         public Task<GameMoveCall[]> CallsAsync(Guid id, int playerId, long afterCall = 0, int limit = 100, CancellationToken token = default) => inner.CallsAsync(id, playerId, afterCall, limit, token);
         public Task<GameStoredResult?> ResultAsync(Guid id, int version, CancellationToken token = default) => inner.ResultAsync(id, version, token);

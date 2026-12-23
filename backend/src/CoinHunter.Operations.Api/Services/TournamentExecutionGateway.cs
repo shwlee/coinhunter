@@ -20,18 +20,7 @@ public interface ITournamentExecutionGateway
 
 public sealed class TournamentExecutionGateway(ExecutionClient execution) : ITournamentExecutionGateway
 {
-    public async Task<GameRecordHeader?> Record(Guid executionId, CancellationToken token)
-    {
-        try
-        {
-            var response = await execution.Call(HttpMethod.Get, $"/internal/v1/game-records/{executionId}", token: token);
-            var record = response["record"]?.Deserialize<GameRecordHeader>(Protocol.JsonOptions)
-                ?? throw new InvalidDataException("Missing game record.");
-            var ingestion = response["ingestionDetail"]?.Deserialize<GameIngestionState>(Protocol.JsonOptions);
-            return record with { Ingestion = ingestion ?? record.Ingestion };
-        }
-        catch (ServiceFault fault) when (fault.Status == 404) { return null; }
-    }
+    public Task<GameRecordHeader?> Record(Guid executionId, CancellationToken token) => execution.ReadGameRecord(executionId, token);
     public async Task<GameStoredResult?> Result(Guid executionId, int version, CancellationToken token)
     {
         try { return await execution.Read<GameStoredResult>($"/internal/v1/game-records/{executionId}/results?version={version}", token); }

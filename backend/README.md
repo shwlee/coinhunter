@@ -94,6 +94,8 @@ npm start
 | `Backend__Root` | BE 패키지 절대 경로. 실행 도구가 설정 |
 | `Backend__DataRoot` / `ExchangeRoot` / `ExecutionRoot`            | 위 세 저장 영역의 절대 경로 변경                                                |
 | `Backend__NodeExecutable`                                         | Node 실행 파일, 기본 `node`                                                     |
+| `Backend__ReplayIndexCacheBytes`                                  | 검증된 리플레이 인덱스 캐시 메모리 목표값, 기본 134217728바이트(128 MiB)          |
+| `Backend__ReplayIndexBuildConcurrency`                            | 서로 다른 경기의 리플레이 인덱스 동시 생성 수, 기본 3                              |
 | `Backend__TrustedProxies__0`                                      | 명시한 신뢰 proxy IP. 웹 실행 도구는 운영 API에만 `127.0.0.1` 설정              |
 | `AUTH_MODE`                                                       | 로컬 Development의 기본 `mock`; `google`, `disabled` 지원. 운영 환경 mock 금지  |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI` | Google 모드. callback은 공개 origin의 `/api/auth/google/callback`과 일치해야 함 |
@@ -142,6 +144,8 @@ Execution.Host의 서비스 인증이 필요한 내부 조회 API는 다음과 �
 | `/internal/v1/game-records/notifications?tournamentOnly=true` | 수신 확인이 없는 결과 통지. tournamentOnly 생략 시 전체 경기 |
 
 운영 서비스의 `TournamentCoordinator`는 대회 경기 통지를 조회하고, 정확한 결과 버전·실행 요청을 대조하여 운영 DB에 채택한 후 `POST /internal/v1/game-records/notifications/ack`에 조회한 통지 객체를 보내 수신을 확인한다. 동일한 확인을 재전송해도 결과 및 통지 ID는 보존된다. 시간이 누락되더라도 영속 종료 이벤트와 턴 기록으로 점수가 검증된 경기에는 `ScoreVerified`를 기록한다.
+
+공식 리플레이는 게임 DB에 적재한 이벤트별 SHA-256과 `private-journals`의 원본 기록을 대조한 후 제한된 공개 프레임을 제공한다. 인덱스는 메모리 사용량을 기준으로 관리하고 경기별로 공유하며, 일시적인 읽기 오류가 발생하면 후속 요청에서 재생성을 시도한다. 공식 리플레이를 제공하는 기간에는 게임 DB와 비공개 저널을 함께 보관해야 한다. 일반 플레이, 실시간 관전, 리플레이는 각각 독립된 HTTP 연결 한도를 사용하며 같은 경기의 실시간 관전 상태는 관전자 간에 공유한다.
 
 대회 운영 스키마 v7은 `tournaments`, `tournament_execution_refs`, `tournament_notice_receipts`를 추가한다. v8은 `finalization_pending`과 조회 인덱스를 추가하여 이전에 종료된 실행의 종료 확인 및 임시 코드 정리를 복구한다. `npm --prefix backend run maintenance -- migrate-postgres`로 적용하며 게임 DB 스키마는 v3이다. 고정 출전 파일은 운영 데이터 경로 아래 `tournament-sources`에서 관리하므로 운영 DB와 원문 보관 경로를 함께 백업한다. 대회별 메모리·CPU·프로세스 그룹은 `Backend:Tournaments:GameMemoryMiB`(4096), `GameCpuRate`(10000), `GameProcesses`(Windows 5/Linux 640) 설정을 적용한다. `Backend:Tournaments:AutomaticRecoveryRetries`의 기본값은 1이다.
 

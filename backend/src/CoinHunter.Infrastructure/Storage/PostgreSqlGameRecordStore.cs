@@ -1,4 +1,5 @@
 using System.Data;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using CoinHunter.Contracts;
 using Npgsql;
@@ -247,6 +248,25 @@ public sealed class PostgreSqlGameRecordStore : IGameRecordStore
                 $"UPDATE {Schema}.journal_checkpoints SET last_seq=$2 WHERE execution_id=$1", executionId, batch.Entries[^1].Sequence);
             return true;
         }, token);
+
+    public async IAsyncEnumerable<GameJournalEntry> ReadJournalAsync(Guid executionId, [EnumeratorCancellation] CancellationToken token = default)
+    {
+        long after = 0;
+        while (true)
+        {
+            var batch = await Transaction(false, (connection, transaction) => Read<GameJournalEntry>(connection, transaction, token, $"""
+                SELECT jsonb_build_object('sequence',seq,'digest',digest,'eventType',event_type)::text
+                FROM {Schema}.journal_entries WHERE execution_id=$1 AND seq>$2 ORDER BY seq LIMIT 1024
+                """, executionId, after), token);
+            foreach (var entry in batch)
+            {
+                token.ThrowIfCancellationRequested();
+                yield return entry;
+                after = entry.Sequence;
+            }
+            if (batch.Length < 1024) yield break;
+        }
+    }
 
     public Task<GameTurn[]> TurnsAsync(Guid executionId, int playerId, int afterTurn = 0, int limit = 100, CancellationToken token = default)
     {

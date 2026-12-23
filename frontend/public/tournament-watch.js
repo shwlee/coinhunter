@@ -29,6 +29,9 @@ const states = {
 let game,
   stream,
   retryTimer,
+  replayCheckTimer,
+  replayCheck,
+  replayCheckController,
   replay,
   mode = 'live',
   lastScores = '',
@@ -104,8 +107,19 @@ function closeStream() {
 }
 function unavailable(message) {
   closeStream();
+  clearTimeout(replayCheckTimer);
+  replayCheckController?.abort();
   replay?.dispose();
+  replay = null;
+  mode = 'unavailable';
+  game = null;
   $('watch-state').textContent = '관전 종료';
+  $('watch-result').hidden = true;
+  for (const id of ['watch-scores', 'watch-final-scores']) {
+    $(id).replaceChildren();
+    delete $(id).dataset.scores;
+  }
+  $('watch-clock').textContent = '';
   $('watch-board').hidden = true;
   $('replay-controls').hidden = true;
   $('board-waiting').hidden = false;
@@ -113,8 +127,12 @@ function unavailable(message) {
   presentation.reset();
 }
 function handleError(error) {
-  if (error.status === 401) signin();
-  else if (error.status === 404) unavailable('이 경기는 종료되거나 공식 실행이 교체되었습니다.');
+  if (error.status === 401) {
+    unavailable('로그인이 필요합니다.');
+    signin();
+  } else if (error.status === 404) unavailable('이 경기는 종료되거나 공식 실행이 교체되었습니다.');
+  else if (error.code === 'replay_changed')
+    unavailable('경기 결과가 변경되었습니다. 대회 페이지에서 다시 확인하세요.');
   else feedback(error.message);
 }
 function reconnect() {
@@ -175,19 +193,67 @@ function replayState(value) {
   $('replay-play').disabled = value.loading;
 }
 async function loadReplayPage(query, signal) {
+  let retryDelay = 800;
   while (!signal.aborted) {
     try {
       const page = await api(path + '/replay?' + new URLSearchParams(query), { signal });
+      if (mode !== 'replay' || page.resultVersion !== game?.resultVersion)
+        throw Object.assign(new Error('공식 경기 결과가 변경되었습니다.'), {
+          code: 'replay_changed',
+        });
       feedback('');
       return page;
     } catch (error) {
       if (error.code !== 'replay_preparing') throw error;
       feedback('리플레이 기록을 준비하고 있습니다.');
-      await new Promise((resolve) => setTimeout(resolve, 800));
+      await new Promise((resolve) => setTimeout(resolve, retryDelay + Math.random() * 200));
+      retryDelay = Math.min(retryDelay * 2, 3000);
     }
   }
   throw new DOMException('Replay request cancelled', 'AbortError');
 }
+
+async function checkReplay() {
+  if (disposed || mode !== 'replay') return false;
+  if (replayCheck) return replayCheck;
+  const controller = new AbortController();
+  replayCheckController = controller;
+  replayCheck = (async () => {
+    try {
+      const current = await api(path, { cache: 'no-store', signal: controller.signal });
+      if (disposed || mode !== 'replay') return false;
+      if (
+        !current.replayAvailable ||
+        current.reviewRequired ||
+        current.resultVersion !== game.resultVersion
+      ) {
+        unavailable('경기 결과를 다시 확인해야 합니다. 대회 페이지에서 최신 결과를 확인하세요.');
+        return false;
+      }
+      return true;
+    } catch (error) {
+      if (error.name !== 'AbortError') {
+        replay?.pause();
+        handleError(error);
+      }
+      return false;
+    } finally {
+      replayCheck = null;
+      replayCheckController = null;
+    }
+  })();
+  return replayCheck;
+}
+
+function monitorReplay() {
+  clearTimeout(replayCheckTimer);
+  if (disposed || mode !== 'replay') return;
+  replayCheckTimer = setTimeout(async () => {
+    await checkReplay();
+    monitorReplay();
+  }, 3000);
+}
+
 async function startReplay() {
   closeStream();
   mode = 'replay';
@@ -201,6 +267,7 @@ async function startReplay() {
   lastScores = '';
   if (!replay) {
     replay = new ReplayPlayer(loadReplayPage, board, replayState, handleError);
+    monitorReplay();
     await replay.seek(0);
   }
 }
@@ -210,30 +277,36 @@ async function refresh() {
     `${labels[game.round]} ${game.groupOrder}조 · ${game.kind === 'tiebreak' ? '결정전' : game.kind === 'qualifier' ? '예선' : game.leg + '차전'}`;
   $('watch-state').textContent = states[game.state] || game.state;
   renderScores($('watch-scores'));
-  if (game.replayAvailable) await startReplay();
+  if (game.reviewRequired) unavailable('공식 경기 결과를 확인하고 있습니다.');
+  else if (game.replayAvailable) await startReplay();
   else connect();
 }
-$('replay-play').onclick = () => {
-  if (!replay) return;
+$('replay-play').onclick = async () => {
+  if (replay?.playing) {
+    replay.pause();
+    return;
+  }
+  if (!replay || !(await checkReplay()) || !replay) return;
   if (!replay.frames.length) {
     void replay.seek(0);
     return;
   }
-  replay.playing ? replay.pause() : replay.play();
+  replay.play();
 };
-$('replay-start').onclick = () => {
-  if (replay) void replay.seek(0, replay.playing);
+$('replay-start').onclick = async () => {
+  if (replay && (await checkReplay()) && replay) void replay.seek(0, replay.playing);
 };
-$('replay-end').onclick = () => {
-  if (replay) void replay.seek(replay.duration);
+$('replay-end').onclick = async () => {
+  if (replay && (await checkReplay()) && replay) void replay.seek(replay.duration);
 };
 $('replay-timeline').oninput = () => {
   dragging = true;
   $('replay-current').textContent = format(Number($('replay-timeline').value));
 };
-$('replay-timeline').onchange = () => {
+$('replay-timeline').onchange = async () => {
   dragging = false;
-  if (replay) void replay.seek(Number($('replay-timeline').value), replay.playing);
+  const time = Number($('replay-timeline').value);
+  if (replay && (await checkReplay()) && replay) void replay.seek(time, replay.playing);
 };
 function render(now) {
   if (disposed) return;
@@ -246,6 +319,8 @@ function render(now) {
 window.addEventListener('pagehide', () => {
   disposed = true;
   closeStream();
+  clearTimeout(replayCheckTimer);
+  replayCheckController?.abort();
   replay?.dispose();
 });
 window.addEventListener('pageshow', (event) => {

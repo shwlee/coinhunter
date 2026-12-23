@@ -177,6 +177,15 @@ internal static class TournamentChecks
                     catch (ServiceFault fault) when (fault.Code == "replay_preparing") { await Task.Delay(100, deadline.Token); }
                 }
             }
+            async Task<bool> ReplayRejected()
+            {
+                try { await Replay("offset=0"); return false; }
+                catch (ServiceFault fault) when (fault.Status == 409 && fault.Code == "replay_unavailable") { return true; }
+            }
+            var privateJournal = Path.Combine(settings.ExecutionRoot, "private-journals", a.ExecutionId + ".jsonl");
+            // A failed initial scan must recover without a metadata change or restart.
+            await using (var locked = new FileStream(privateJournal, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                Check(await ReplayRejected(), "Locked replay journal was unexpectedly available.");
             var startReplay = await Replay("offset=0");
             var endReplay = await Replay("atMs=" + startReplay.DurationMs.ToString("R", System.Globalization.CultureInfo.InvariantCulture));
             var midReplay = await Replay("atMs=" + (startReplay.DurationMs / 2).ToString("R", System.Globalization.CultureInfo.InvariantCulture));
@@ -185,6 +194,27 @@ internal static class TournamentChecks
                 endReplay.Frames[^1].Game.Status == "finished" &&
                 endReplay.Frames[^1].Game.Players.Select(p => (p.Id, p.Score)).SequenceEqual(result.Players.OrderBy(p => p.PlayerId).Select(p => (p.PlayerId, p.Score))),
                 "Replay start, middle or final board did not match the actual mixed-language game.");
+            // The cache must verify the actual frame bytes even if length and mtime match.
+            var originalJournal = await File.ReadAllTextAsync(privateJournal);
+            var originalWriteTime = File.GetLastWriteTimeUtc(privateJournal);
+            int startEvent = originalJournal.IndexOf("\"type\":\"started\"", StringComparison.Ordinal);
+            int score = originalJournal.IndexOf("\"score\":0", startEvent, StringComparison.Ordinal) + "\"score\":".Length;
+            Check(startEvent >= 0 && score >= startEvent && originalJournal[score] == '0', "Cannot locate the starting score in the test journal.");
+            var changed = originalJournal[..score] + "9" + originalJournal[(score + 1)..];
+            try
+            {
+                await File.WriteAllTextAsync(privateJournal, changed);
+                File.SetLastWriteTimeUtc(privateJournal, originalWriteTime);
+                Check(await ReplayRejected(), "Cached replay returned a modified frame with unchanged metadata.");
+                File.SetLastWriteTimeUtc(privateJournal, originalWriteTime.AddSeconds(1));
+                Check(await ReplayRejected(), "A rebuilt replay index accepted a modified journal.");
+            }
+            finally
+            {
+                await File.WriteAllTextAsync(privateJournal, originalJournal);
+                File.SetLastWriteTimeUtc(privateJournal, originalWriteTime);
+            }
+            Check((await Replay("offset=0")).Frames[0].Game.Players.All(p => p.Score == 0), "Restored replay failed after corruption was repaired.");
             var replayJson = JsonSerializer.Serialize(startReplay, Protocol.JsonOptions);
             Check(!replayJson.Contains("\"logs\"") && !replayJson.Contains("\"mapId\"") && !replayJson.Contains("\"sourceKey\"") &&
                 !replayJson.Contains("\"stats\"") && !replayJson.Contains("\"runId\""), "Private execution data leaked into a replay frame.");

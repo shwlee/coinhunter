@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using CoinHunter.Contracts;
@@ -7,21 +8,29 @@ using CoinHunter.Infrastructure.Storage;
 
 namespace CoinHunter.Execution.Host.Services;
 
-// A small in-process offset index points into the existing immutable journal.
-// Replay pages read only the needed frames; the whole journal is never sent
-// to the viewer or loaded into browser memory.
-public sealed class GameReplayReader(StorageSettings settings, IGameRecordStore games, IHostApplicationLifetime lifetime)
+// An offset index is built from the private journal and the committed DB digests.
+// Each projected frame is checked again when a page is read.
+public sealed class GameReplayReader(StorageSettings settings, IGameRecordStore games, IHostApplicationLifetime lifetime,
+    IConfiguration configuration)
 {
     private const int PageSize = 40;
     private const int MaxRecordBytes = 8 * 1024 * 1024; // Collector queue bound.
-    private readonly SemaphoreSlim indexGate = new(1);
+    private readonly int buildConcurrency = Math.Max(1, configuration.GetValue("Backend:ReplayIndexBuildConcurrency", 3));
+    private readonly long cacheBudget = Math.Max(1, configuration.GetValue("Backend:ReplayIndexCacheBytes", 128L * 1024 * 1024));
     private readonly object cacheGate = new();
-    private readonly Dictionary<Guid, CachedIndex> cache = [];
+    private readonly Dictionary<Guid, ReplayIndex> cache = [];
+    private readonly Dictionary<Guid, Task<ReplayIndex>> builds = [];
     private readonly LinkedList<Guid> cacheOrder = [];
-    private readonly record struct Pointer(long Offset, int BaseIndex, double TimeMs);
-    private sealed record ReplayIndex(string Path, long Length, DateTime LastWriteUtc, Pointer[] Frames,
-        ParticipantScore[] Scores);
-    private sealed record CachedIndex(string Path, long Length, DateTime LastWriteUtc, Task<ReplayIndex> Build);
+    private long cacheBytes;
+    private readonly record struct Pointer(long Offset, int BaseIndex, double TimeMs, byte[] Digest);
+    private sealed record ReplayIndex(string Path, long Length, DateTime LastWriteUtc, long Checkpoint, Pointer[] Frames,
+        ParticipantScore[] Scores)
+    {
+        // Pointer storage plus its SHA-256 byte array and allocation overhead.
+        public long EstimatedBytes => 512L + Frames.LongLength * 96;
+        public bool Matches(FileInfo file, long checkpoint) => Path == file.FullName && Length == file.Length &&
+            LastWriteUtc == file.LastWriteTimeUtc && Checkpoint == checkpoint;
+    }
 
     private static FileStream Open(string path) => new(path, FileMode.Open, FileAccess.Read, FileShare.Read,
         65536, FileOptions.Asynchronous | FileOptions.SequentialScan);
@@ -69,7 +78,7 @@ public sealed class GameReplayReader(StorageSettings settings, IGameRecordStore 
             ? SpectatorFrames.BeginAction(previous, payload) : null;
     }
 
-    private static async Task<ReplayIndex> BuildIndex(FileInfo file, ExecutionRequest request, CancellationToken token)
+    private async Task<ReplayIndex> BuildIndex(FileInfo file, ExecutionRequest request, long checkpoint, CancellationToken token)
     {
         var length = file.Length;
         var written = file.LastWriteTimeUtc;
@@ -80,11 +89,17 @@ public sealed class GameReplayReader(StorageSettings settings, IGameRecordStore 
         bool finished = false;
         long sequence = 0;
         await using var stream = Open(file.FullName);
+        await using var committed = games.ReadJournalAsync(request.MatchId, token).GetAsyncEnumerator(token);
         await foreach (var (offset, data) in Lines(stream, token))
         {
             var entry = Entry(data);
             if (entry["seq"] is not JsonValue value || !value.TryGetValue<long>(out long seq) || seq != ++sequence)
                 throw new InvalidDataException("Journal sequence discontinuity.");
+            var digest = SHA256.HashData(data);
+            if (!await committed.MoveNextAsync() || committed.Current.Sequence != seq ||
+                committed.Current.EventType != entry.Text("type") ||
+                !digest.AsSpan().SequenceEqual(Convert.FromHexString(committed.Current.Digest)))
+                throw new InvalidDataException("Journal differs from committed game records.");
             if (finished) continue;
             var next = Frame(entry, request, current);
             if (next is null) continue;
@@ -92,68 +107,95 @@ public sealed class GameReplayReader(StorageSettings settings, IGameRecordStore 
             if (current is null)
             {
                 if (type != "started") throw new InvalidDataException("Replay has no start event.");
+                int[] starts = [0, next.Columns - 1, next.Columns * (next.Rows - 1), next.Tiles.Length - 1];
+                if (!next.Tiles.SequenceEqual(request.Map.Tiles) || next.Players.Any(p => p.Score != 0 || p.Turn != 0 ||
+                    p.Position != starts[request.Participants.Single(participant => participant.PlayerId == p.Id).StartSlot]))
+                    throw new InvalidDataException("Replay start differs from registered game.");
                 start = next.ServerTime;
             }
             double elapsed = next.ServerTime - start;
             if (elapsed < last || type == "started" && current is not null)
                 throw new InvalidDataException("Invalid replay timeline.");
             if (type != "action-started") baseIndex = pointers.Count;
-            pointers.Add(new(offset, baseIndex, elapsed));
+            pointers.Add(new(offset, baseIndex, elapsed, digest));
             current = next;
             last = elapsed;
             finished = type == "finished";
         }
         file.Refresh();
-        if (!finished || current is null || current.Status != "finished" || pointers.Count == 0 ||
+        if (sequence != checkpoint || await committed.MoveNextAsync() || !finished || current is null || current.Status != "finished" || pointers.Count == 0 ||
             file.Length != length || file.LastWriteTimeUtc != written)
             throw new InvalidDataException("Replay journal has no stable terminal board.");
-        return new(file.FullName, length, written, pointers.ToArray(),
+        return new(file.FullName, length, written, checkpoint, pointers.ToArray(),
             current.Players.Select(p => new ParticipantScore(p.Id, p.Score)).ToArray());
     }
 
-    private async Task<ReplayIndex> Index(Guid id, FileInfo file, ExecutionRequest request, CancellationToken token)
+    private void RemoveCached(Guid id)
+    {
+        if (cache.Remove(id, out var removed)) cacheBytes -= removed.EstimatedBytes;
+        cacheOrder.Remove(id);
+    }
+
+    private async Task<ReplayIndex> Index(Guid id, FileInfo file, ExecutionRequest request, long checkpoint, CancellationToken token)
     {
         Task<ReplayIndex> build;
         lock (cacheGate)
         {
             file.Refresh();
             if (!file.Exists) throw new ServiceFault(404, "경기 재생 기록을 찾을 수 없습니다.");
-            if (cache.TryGetValue(id, out var existing) && existing.Path == file.FullName &&
-                existing.Length == file.Length && existing.LastWriteUtc == file.LastWriteTimeUtc)
+            if (cache.TryGetValue(id, out var existing) && existing.Matches(file, checkpoint))
             {
                 cacheOrder.Remove(id);
                 cacheOrder.AddLast(id);
-                build = existing.Build;
+                return existing;
             }
             else
             {
-                cache.Remove(id);
-                cacheOrder.Remove(id);
-                while (cache.Count >= 8)
+                RemoveCached(id);
+                if (!builds.TryGetValue(id, out build!))
                 {
-                    var evict = cacheOrder.FirstOrDefault(key => cache[key].Build.IsCompleted);
-                    if (evict == Guid.Empty) throw Preparing();
-                    cache.Remove(evict);
-                    cacheOrder.Remove(evict);
+                    if (builds.Count >= buildConcurrency) throw Preparing();
+                    // Shared by all viewers of this execution. Independent games can
+                    // build concurrently, with no unbounded queue of background scans.
+                    build = Task.Run(() => BuildInBackground(id, file, request, checkpoint));
+                    builds[id] = build;
+                    _ = build.ContinueWith(task => _ = task.Exception, TaskContinuationOptions.OnlyOnFaulted);
                 }
-                // An accepted journal may be lengthy. Build its index under
-                // the host lifetime, so browser disconnects and request
-                // timeouts do not repeatedly restart the scan.
-                build = BuildInBackground(file, request);
-                cache[id] = new(file.FullName, file.Length, file.LastWriteTimeUtc, build);
-                cacheOrder.AddLast(id);
             }
         }
-        try { return await build.WaitAsync(TimeSpan.FromSeconds(1), token); }
+        try
+        {
+            var index = await build.WaitAsync(TimeSpan.FromSeconds(1), token);
+            file.Refresh();
+            if (!file.Exists || !index.Matches(file, checkpoint)) throw Preparing();
+            return index;
+        }
         catch (TimeoutException) { throw Preparing(); }
     }
 
-    private async Task<ReplayIndex> BuildInBackground(FileInfo file, ExecutionRequest request)
+    private async Task<ReplayIndex> BuildInBackground(Guid id, FileInfo file, ExecutionRequest request, long checkpoint)
     {
-        var token = lifetime.ApplicationStopping;
-        await indexGate.WaitAsync(token);
-        try { return await BuildIndex(file, request, token); }
-        finally { indexGate.Release(); }
+        try
+        {
+            var index = await BuildIndex(file, request, checkpoint, lifetime.ApplicationStopping);
+            lock (cacheGate)
+            {
+                RemoveCached(id);
+                while (cacheOrder.First is { } oldest && cacheBytes + index.EstimatedBytes > cacheBudget)
+                    RemoveCached(oldest.Value);
+                // Keep a single large index usable even when it exceeds the configured budget.
+                cache[id] = index;
+                cacheOrder.AddLast(id);
+                cacheBytes += index.EstimatedBytes;
+            }
+            return index;
+        }
+        finally
+        {
+            // A failed scan is never retained. A later request can recover after
+            // a transient file or DB failure, even when file metadata is unchanged.
+            lock (cacheGate) builds.Remove(id);
+        }
     }
 
     private static ServiceFault Preparing() => new(503, "리플레이 기록을 준비하고 있습니다.", "replay_preparing");
@@ -182,6 +224,8 @@ public sealed class GameReplayReader(StorageSettings settings, IGameRecordStore 
         await foreach (var (offset, data) in Lines(stream, token))
         {
             if (offset != pointers[cursor].Offset) continue;
+            if (!SHA256.HashData(data).AsSpan().SequenceEqual(pointers[cursor].Digest))
+                throw new InvalidDataException("Replay frame differs from committed game records.");
             var entry = Entry(data);
             // A seek begins at a full board, including a settled snapshot in
             // the middle of the game, then applies recorded action starts.
@@ -209,12 +253,12 @@ public sealed class GameReplayReader(StorageSettings settings, IGameRecordStore 
             request.MatchId != id || record.Progress.StartedEventMs is null ||
             !(stored.Verification == "verified" || stored.Ingestion?.ScoreVerified == true || record.Ingestion?.ScoreVerified == true))
             throw new ServiceFault(409, "완료된 공식 경기 기록이 필요합니다.");
-        var root = Path.Combine(settings.ExecutionRoot, "journals");
+        var root = Path.Combine(settings.ExecutionRoot, GameRecordIngestion.JournalDirectory);
         var path = Path.Combine(root, id + ".jsonl");
         if (!File.Exists(path)) path = Path.Combine(root, id + ".partial.jsonl");
         try
         {
-            var index = await Index(id, new FileInfo(path), request, token);
+            var index = await Index(id, new FileInfo(path), request, record.Checkpoint, token);
             if (!index.Scores.SequenceEqual(stored.Result.Scores.OrderBy(s => s.PlayerId)))
                 throw new InvalidDataException("Replay final score differs from the stored result.");
             int first = atMs.HasValue ? At(index.Frames, atMs.Value) : offset ?? 0;
@@ -223,7 +267,7 @@ public sealed class GameReplayReader(StorageSettings settings, IGameRecordStore 
             return new(id, tournament.TournamentId, tournament.FixtureId, version, index.Frames.Length,
                 index.Frames[^1].TimeMs, index.Scores, frames);
         }
-        catch (Exception error) when (error is JsonException or InvalidDataException or IOException or UnauthorizedAccessException)
+        catch (Exception error) when (error is JsonException or InvalidDataException or IOException or UnauthorizedAccessException or FormatException)
         {
             throw new ServiceFault(409, "경기 기록을 검증할 수 없어 리플레이를 제공할 수 없습니다.", "replay_unavailable");
         }

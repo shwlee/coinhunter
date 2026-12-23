@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using CoinHunter.Contracts;
 
@@ -150,6 +151,16 @@ public sealed class FileGameRecordStore : IGameRecordStore
             await Save(document);
             return true;
         }, token);
+
+    public async IAsyncEnumerable<GameJournalEntry> ReadJournalAsync(Guid executionId, [EnumeratorCancellation] CancellationToken token = default)
+    {
+        var document = await Locked(() => Require(executionId), token);
+        foreach (var entry in document.Entries)
+        {
+            token.ThrowIfCancellationRequested();
+            yield return entry;
+        }
+    }
 
     public Task<GameTurn[]> TurnsAsync(Guid executionId, int playerId, int afterTurn = 0, int limit = 100, CancellationToken token = default)
     {

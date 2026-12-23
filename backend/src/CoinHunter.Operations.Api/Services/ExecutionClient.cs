@@ -20,21 +20,34 @@ public sealed class ExecutionClient(IHttpClientFactory clients, BackendSettings 
         await using var stream = await response.Content.ReadAsStreamAsync(token);
         await stream.CopyToAsync(output.Body, token);
     }
-    public async Task<JsonObject> Call(HttpMethod method, string path, object? body = null, CancellationToken token = default, bool waitForSnapshot = false,bool candidateValidation=false)
-        => (await CallNode(method, path, body, token, waitForSnapshot, candidateValidation)).AsObject();
+    public async Task<JsonObject> Call(HttpMethod method, string path, object? body = null, CancellationToken token = default, bool waitForSnapshot = false,bool candidateValidation=false, string? clientName = null)
+        => (await CallNode(method, path, body, token, waitForSnapshot, candidateValidation, clientName)).AsObject();
 
-    public async Task<T> Read<T>(string path, CancellationToken token = default) =>
-        (await CallNode(HttpMethod.Get, path, token: token)).Deserialize<T>(Protocol.JsonOptions)
+    public async Task<T> Read<T>(string path, CancellationToken token = default, string? clientName = null) =>
+        (await CallNode(HttpMethod.Get, path, token: token, clientName: clientName)).Deserialize<T>(Protocol.JsonOptions)
         ?? throw new InvalidDataException("Missing execution response.");
 
-    private async Task<JsonNode> CallNode(HttpMethod method, string path, object? body = null, CancellationToken token = default, bool waitForSnapshot = false, bool candidateValidation = false)
+    public async Task<GameRecordHeader?> ReadGameRecord(Guid executionId, CancellationToken token, string? clientName = null)
+    {
+        try
+        {
+            var response = await Call(HttpMethod.Get, $"/internal/v1/game-records/{executionId}", token: token, clientName: clientName);
+            var record = response["record"]?.Deserialize<GameRecordHeader>(Protocol.JsonOptions)
+                ?? throw new InvalidDataException("Missing game record.");
+            var ingestion = response["ingestionDetail"]?.Deserialize<GameIngestionState>(Protocol.JsonOptions);
+            return record with { Ingestion = ingestion ?? record.Ingestion };
+        }
+        catch (ServiceFault fault) when (fault.Status == 404) { return null; }
+    }
+
+    private async Task<JsonNode> CallNode(HttpMethod method, string path, object? body = null, CancellationToken token = default, bool waitForSnapshot = false, bool candidateValidation = false, string? clientName = null)
     {
         using var request = new HttpRequestMessage(method, new Uri(settings.ExecutionUrl, path));
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", settings.InternalServiceKey);
         if (body is not null) request.Content = JsonContent.Create(body, options: Protocol.JsonOptions);
         try
         {
-            using var response = await clients.CreateClient(candidateValidation?"execution-candidate-validation":waitForSnapshot ? "execution-updates" : "execution").SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
+            using var response = await clients.CreateClient(clientName ?? (candidateValidation?"execution-candidate-validation":waitForSnapshot ? "execution-updates" : "execution")).SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
             await using var stream = await response.Content.ReadAsStreamAsync(token);
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token); deadline.CancelAfter(TimeSpan.FromSeconds(40));
             using var output = new MemoryStream(); var buffer = new byte[65536];

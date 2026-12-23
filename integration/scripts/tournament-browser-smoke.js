@@ -299,6 +299,44 @@ try {
   await admin.locator('#bracket-groups article').first().waitFor();
   assert.equal(await admin.locator('#bracket-groups article').count(), 4);
   const preview = await admin.locator('#bracket-groups .bracket-slots').allTextContents();
+  // Separate player and spectator capacity under real HTTP connections.
+  const accountFile = join(app.directory, 'operations', 'accounts', 'store.json');
+  const accounts = JSON.parse(await readFile(accountFile, 'utf8'));
+  const spectatorEmails = Array.from({ length: 8 }, (_, i) => `spectator-${i}@company.test`);
+  for (const email of spectatorEmails)
+    accounts.users.push({ id: randomUUID(), email, role: 'admin', active: true });
+  await writeFile(accountFile + '.fixture', JSON.stringify(accounts));
+  await rename(accountFile + '.fixture', accountFile);
+  async function sessionCookie(client, email) {
+    const login = await client('/api/auth/mock', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email }),
+    });
+    assert.equal(login.status, 200);
+    return login.headers['set-cookie'].map((cookie) => cookie.split(';')[0]).join('; ');
+  }
+  const spectatorCookies = [];
+  for (const email of spectatorEmails)
+    spectatorCookies.push(await sessionCookie(app.client(), email));
+  const ordinary = app.client();
+  const ordinaryCookie = await sessionCookie(ordinary, 'tester@company.test');
+  const ordinaryMaps = await ordinary('/api/maps');
+  const ordinaryMatch = await ordinary('/api/matches', {
+    method: 'POST',
+    headers: {
+      'content-type': 'text/plain',
+      'x-coinhunter-options': JSON.stringify({
+        mapId: ordinaryMaps.body.maps[0].id,
+        dummyCount: 0,
+        blackMatter: false,
+        destroyWalls: false,
+      }),
+      'idempotency-key': randomUUID(),
+    },
+    body: "module.exports=class Player { initialize(){} getName(){return 'Capacity check';} moveNext(){return -1;} }",
+  });
+  assert.equal(ordinaryMatch.status, 201);
   admin.once('dialog', (dialog) => dialog.accept());
   await admin.click('#bracket-confirm');
   await admin.getByText('본선 대진을 확정했습니다.', { exact: true }).waitFor();
@@ -345,6 +383,31 @@ try {
   assert.ok(
     !JSON.stringify(liveGame).includes('mapId') && !JSON.stringify(liveGame).includes('sourceKey'),
   );
+  const connections = [];
+  try {
+    async function stream(path, cookie) {
+      const controller = new AbortController();
+      connections.push(controller);
+      return fetch(base + path, { headers: { cookie }, signal: controller.signal });
+    }
+    const spectatorPath = `/api/tournaments/${id}/games/${liveGame.executionId}/events`;
+    const viewers = await Promise.all(
+      spectatorCookies.flatMap((cookie) =>
+        Array.from({ length: 4 }, () => stream(spectatorPath, cookie)),
+      ),
+    );
+    assert.ok(
+      viewers.every((response) => response.status === 200),
+      'Could not fill the spectator connection pool',
+    );
+    const extraViewer = await stream(spectatorPath, ordinaryCookie);
+    assert.equal(extraViewer.status, 429);
+    const player = await stream(`/api/matches/${ordinaryMatch.body.id}/events`, ordinaryCookie);
+    assert.equal(player.status, 200, 'Spectator capacity blocked an unrelated game');
+  } finally {
+    for (const controller of connections) controller.abort();
+    await ordinary(`/api/matches/${ordinaryMatch.body.id}`, { method: 'DELETE' });
+  }
   const liveUrl = base + `/events/${id}/games/${liveGame.executionId}`;
   await user.goto(liveUrl);
   await user.locator('#watch-board').waitFor({ state: 'visible', timeout: 20000 });
@@ -511,6 +574,31 @@ try {
   await direct.click('#authenticate');
   await direct.waitForURL(replayUrl);
   await direct.locator('#watch-board').waitFor({ state: 'visible', timeout: 20000 });
+  // A previously loaded replay must clear its board and official result when publication is revoked.
+  async function publish(published) {
+    await admin.evaluate(
+      async ({ eventId, published }) => {
+        const path = `/api/admin/tournaments/${eventId}`;
+        const detail = await (await fetch(path)).json();
+        const response = await fetch(path + '/publication', {
+          method: 'PUT',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ published, expectedRevision: detail.revision }),
+        });
+        if (!response.ok) throw new Error(await response.text());
+      },
+      { eventId: id, published },
+    );
+  }
+  await publish(false);
+  try {
+    await direct.locator('#watch-board').waitFor({ state: 'hidden', timeout: 10000 });
+    assert.equal(await direct.locator('#watch-result').isVisible(), false);
+    assert.equal(await direct.locator('#replay-controls').isVisible(), false);
+    assert.equal(await direct.locator('#watch-final-scores .watch-player').count(), 0);
+  } finally {
+    await publish(true);
+  }
   await direct.close();
 
   // Let the real coordinator launch the first qualifier batch. The full
