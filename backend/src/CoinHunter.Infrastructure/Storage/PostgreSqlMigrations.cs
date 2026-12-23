@@ -315,7 +315,9 @@ internal static class PostgreSqlMigrations
                 ('tournament_notice_receipts','notification_id','uuid','NO',7),('tournament_notice_receipts','execution_id','uuid','NO',7),
                 ('tournament_notice_receipts','result_version','integer','NO',7),('tournament_notice_receipts','disposition','text','NO',7),
                 ('tournament_home_banner','singleton','boolean','NO',9),('tournament_home_banner','tournament_id','uuid','NO',9),
-                ('tournament_home_banner','payload','jsonb','NO',9)
+                ('tournament_home_banner','payload','jsonb','NO',9),
+                ('tournament_submission_aliases','tournament_id','uuid','NO',10),('tournament_submission_aliases','user_id','uuid','NO',10),
+                ('tournament_submission_aliases','request_id','uuid','NO',10),('tournament_submission_aliases','submission_id','uuid','NO',10)
             ), expected_keys(table_name,kind,columns,ref_table,ref_columns) AS (VALUES
                 ('tournaments','p',ARRAY['id'],NULL::text,NULL::text[]),
                 ('tournament_execution_refs','p',ARRAY['execution_id'],NULL,NULL),
@@ -325,7 +327,9 @@ internal static class PostgreSqlMigrations
                 ('tournament_notice_receipts','u',ARRAY['execution_id','result_version'],NULL,NULL),
                 ('tournament_notice_receipts','f',ARRAY['execution_id'],'tournament_execution_refs',ARRAY['execution_id']),
                 ('tournament_home_banner','p',ARRAY['singleton'],NULL,NULL),
-                ('tournament_home_banner','f',ARRAY['tournament_id'],'tournaments',ARRAY['id'])
+                ('tournament_home_banner','f',ARRAY['tournament_id'],'tournaments',ARRAY['id']),
+                ('tournament_submission_aliases','p',ARRAY['tournament_id','user_id','request_id'],NULL,NULL),
+                ('tournament_submission_aliases','f',ARRAY['tournament_id'],'tournaments',ARRAY['id'])
             ), expected_checks(table_name,expression) AS (VALUES
                 ('tournaments','(revision > 0)'),('tournament_execution_refs','(attempt_number > 0)'),
                 ('tournament_execution_refs','(purpose = ANY (ARRAY[''official''::text, ''test''::text]))'),
@@ -337,7 +341,8 @@ internal static class PostgreSqlMigrations
             SELECT NOT EXISTS (SELECT FROM expected_columns e WHERE e.since<=$1 AND NOT EXISTS (
                 SELECT FROM information_schema.columns c WHERE c.table_schema='{Schema}' AND c.table_name=e.table_name
                     AND c.column_name=e.column_name AND c.data_type=e.data_type AND c.is_nullable=e.nullable
-            )) AND NOT EXISTS (SELECT FROM expected_keys e WHERE (e.table_name<>'tournament_home_banner' OR $1>=9) AND NOT EXISTS (
+            )) AND NOT EXISTS (SELECT FROM expected_keys e WHERE (e.table_name<>'tournament_home_banner' OR $1>=9)
+                AND (e.table_name<>'tournament_submission_aliases' OR $1>=10) AND NOT EXISTS (
                 SELECT FROM pg_catalog.pg_constraint c
                 WHERE c.conrelid=to_regclass(format('%I.%I','{Schema}',e.table_name)) AND c.contype::text=e.kind
                     AND c.convalidated AND NOT c.condeferrable AND e.columns=ARRAY(

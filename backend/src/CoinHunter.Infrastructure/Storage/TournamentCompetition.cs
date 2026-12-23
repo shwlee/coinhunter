@@ -129,7 +129,8 @@ public static class TournamentCompetition
         RefreshQualification(state);
     }
 
-    public static TournamentQualificationProgress QualificationProgress(TournamentState state)
+    public static TournamentQualificationProgress QualificationProgress(TournamentState state,
+        IReadOnlyDictionary<Guid, TournamentOfficialResult>? corrections = null)
     {
         int total = state.Plan.Submissions.Length;
         if (total <= QualifierLimit) return new(0, 0, 0, 0, 0, [], [], null);
@@ -143,10 +144,11 @@ public static class TournamentCompetition
             .Select(a => fixtures[a.FixtureId].GroupId).ToHashSet();
         var results = accepted.Select(a =>
         {
-            var player = a.Result!.Players.Single(p => p.EntryId.HasValue);
+            var result = corrections?.GetValueOrDefault(a.ExecutionId) ?? a.Result!;
+            var player = result.Players.Single(p => p.EntryId.HasValue);
             var entry = player.EntryId!.Value;
-            return new QualifierResult(entry, player.Score, a.Result.TimingVerified ? player.Timing?.TotalNs : null,
-                submissions[entry].SubmissionOrder, new(a.ExecutionId, a.Result.ResultVersion));
+            return new QualifierResult(entry, player.Score, result.TimingVerified ? player.Timing?.TotalNs : null,
+                submissions[entry].SubmissionOrder, new(a.ExecutionId, result.ResultVersion));
         }).ToArray();
         var missing = Array.Empty<Guid>();
         TournamentQualificationSelection? selection = null;
@@ -200,7 +202,6 @@ public static class TournamentCompetition
 
     public static TournamentAttempt RetryQualification(TournamentState state, Guid entryId, Guid requestId, DateTimeOffset now)
     {
-        TournamentRecords.Require(state.Bracket is null && state.Event?.ClosedAt is not null, "확정된 대진의 예선 기록을 변경할 수 없습니다.");
         if (state.Attempts.SingleOrDefault(a => a.RequestId == requestId) is { } existing)
         {
             var group = state.Plan.Fixtures.Single(f => f.Id == existing.FixtureId).GroupId;
@@ -208,6 +209,7 @@ public static class TournamentCompetition
                 state.Plan.Fixtures.Any(f => f.Id == existing.FixtureId && f.Kind == "qualifier"), "예선 재실행 요청 ID가 충돌합니다.");
             return existing;
         }
+        TournamentRecords.Require(state.Bracket is null && state.Event?.ClosedAt is not null, "확정된 대진의 예선 기록을 변경할 수 없습니다.");
         var progress = QualificationProgress(state);
         if (progress.RetryableEntries.Contains(entryId))
         {
@@ -320,13 +322,23 @@ public static class TournamentCompetition
 
     // A corrected qualifier result is allowed to invalidate an unplayed draw.
     // Once a main-round execution exists, preserve its immutable input evidence.
-    public static bool ReopenForCorrection(TournamentState state)
+    public static bool ReopenForCorrection(TournamentState state, TournamentOfficialResult offered)
     {
         if (state.Bracket is null) return true;
-        var mainFixtures = ConfirmedLayout(state).Fixtures.Select(f => f.Id).ToHashSet();
-        if (state.Attempts.Any(a => a.Purpose == "official" && mainFixtures.Contains(a.FixtureId)))
+        var proposed = QualificationProgress(state, new Dictionary<Guid, TournamentOfficialResult> { [offered.ExecutionId] = offered }).Selection;
+        if (proposed is not null && state.Qualification is { } previous &&
+            previous.Rankings.Where(r => r.Selected).Select(r => r.EntryId).ToHashSet()
+                .SetEquals(proposed.Rankings.Where(r => r.Selected).Select(r => r.EntryId)))
+        {
+            state.Qualification = proposed;
+            return true;
+        }
+        if (MainAttempts(state).Any())
         {
             state.QualificationReviewRequired = true;
+            if (!state.QualificationConflicts.Any(c => c.ExecutionId == offered.ExecutionId && c.Offered.ResultVersion == offered.ResultVersion))
+                state.QualificationConflicts.Add(new(offered.ExecutionId,
+                    TournamentTransitions.Attempt(state, offered.ExecutionId).Result!.ResultVersion, offered));
             return false;
         }
         var groups = state.Plan.Groups.Where(g => IsQualifier(state, g)).ToArray();
@@ -337,5 +349,91 @@ public static class TournamentCompetition
         state.Qualification = null;
         state.EventRevision++;
         return true;
+    }
+
+    private static IEnumerable<TournamentAttempt> MainAttempts(TournamentState state)
+    {
+        var mainFixtures = state.Plan.Fixtures.Where(f => f.Kind != "qualifier").Select(f => f.Id).ToHashSet();
+        return state.Attempts.Where(a => a.Purpose == "official" && mainFixtures.Contains(a.FixtureId));
+    }
+
+    public static void ResolveReview(TournamentState state, Guid requestId, Guid administratorId, long expectedRevision,
+        string action, string reason, DateTimeOffset now)
+    {
+        if (state.ReviewResolutions.SingleOrDefault(r => r.RequestId == requestId) is { } previous)
+        {
+            TournamentRecords.Require(previous.AdministratorId == administratorId && previous.Action == action && previous.Reason == reason,
+                "판정 확인 요청 ID가 충돌합니다.");
+            return;
+        }
+        TournamentRecords.Require(requestId != Guid.Empty && administratorId != Guid.Empty && state.Revision == expectedRevision &&
+            TournamentMainRounds.RequiresReview(state) && !string.IsNullOrWhiteSpace(reason) && reason.Length <= 2000,
+            "판정 확인 내용 또는 최신 대회 기록을 확인하세요.");
+        var qualificationConflicts = state.QualificationConflicts.ToArray();
+        var mainConflicts = state.MainResultConflicts.ToArray();
+        var resolution = new TournamentReviewResolution(requestId, administratorId, action, reason, now,
+            state.QualificationReviewRequired, qualificationConflicts, mainConflicts);
+        if (action is "fence-main" or "rebuild-qualification")
+        {
+            TournamentRecords.Require(state.QualificationReviewRequired && qualificationConflicts.Length > 0 &&
+                mainConflicts.Length == 0 && state.Bracket is not null, "재편성할 예선 정정 기록을 확인하세요.");
+            var attempts = MainAttempts(state).ToArray();
+            TournamentRecords.Require(attempts.All(a => a.Result is null) && state.Decisions.Count == 0,
+                "완료된 본선 경기가 있어 자동 재편성할 수 없습니다.");
+            if (action == "fence-main")
+            {
+                foreach (var attempt in attempts.Where(a => !a.CleanupConfirmed))
+                {
+                    state.Attempts[state.Attempts.IndexOf(attempt)] = attempt with
+                    {
+                        State = "cancelling", Reason = "qualification-correction", ReviewReason = "qualification-correction",
+                        RetryAfter = null, ConnectionRetryPending = false
+                    };
+                    state.RecoveryEvents.Add(new(attempt.ExecutionId, "qualification-fence", reason, now, AdministratorId: administratorId));
+                }
+                state.ReviewResolutions.Add(resolution);
+                return;
+            }
+            TournamentRecords.Require(attempts.All(a => a.CleanupConfirmed && a.FinalizationComplete),
+                "기존 본선 실행의 종료와 정리를 먼저 완료하세요.");
+            var corrections = qualificationConflicts.GroupBy(c => c.ExecutionId)
+                .ToDictionary(g => g.Key, g => g.MaxBy(c => c.Offered.ResultVersion)!.Offered);
+            var selection = QualificationProgress(state, corrections).Selection;
+            TournamentRecords.Require(selection is not null, "정정된 기록으로 예선 진출자를 확정할 수 없습니다.");
+            foreach (var correction in corrections.Values)
+            {
+                var attempt = TournamentTransitions.Attempt(state, correction.ExecutionId);
+                state.Attempts[state.Attempts.IndexOf(attempt)] = attempt with
+                {
+                    EarlierResults = [.. attempt.EarlierResults ?? [], attempt.Result!], Result = correction,
+                    Reason = correction.Players.Where(p => p.EntryId.HasValue).All(p => p.Timing?.TotalNs.HasValue == true)
+                        ? null : "timing-incomplete"
+                };
+            }
+            state.Qualification = selection;
+            var seed = state.Bracket!.Seed;
+            var groups = state.Plan.Groups.Where(g => IsQualifier(state, g)).ToArray();
+            var groupIds = groups.Select(g => g.Id).ToHashSet();
+            var bracket = BuildBracket(state, seed);
+            TournamentRecords.Require(attempts.All(a => bracket.Fixtures.Any(f => f.Id == a.FixtureId)),
+                "재편성 대진에서 기존 경기 기록의 식별자를 보존할 수 없습니다.");
+            state.Plan = state.Plan with
+            {
+                Groups = [.. groups, .. bracket.Groups],
+                Slots = [.. state.Plan.Slots.Where(s => groupIds.Contains(s.GroupId)), .. bracket.Slots],
+                Fixtures = [.. state.Plan.Fixtures.Where(f => groupIds.Contains(f.GroupId)), .. bracket.Fixtures]
+            };
+            TournamentRecords.Validate(state.Plan);
+            foreach (var attempt in attempts)
+                state.Attempts[state.Attempts.IndexOf(attempt)] = attempt with
+                { State = "invalid", Reason = "qualification-correction", ReviewReason = null, RetryAfter = null, ConnectionRetryPending = false };
+            state.Bracket = new(seed, now);
+            state.EventRevision++;
+        }
+        else TournamentRecords.Require(action == "retain-confirmed", "판정 확인 방식을 확인하세요.");
+        state.QualificationReviewRequired = false;
+        state.QualificationConflicts.Clear();
+        state.MainResultConflicts.Clear();
+        state.ReviewResolutions.Add(resolution);
     }
 }

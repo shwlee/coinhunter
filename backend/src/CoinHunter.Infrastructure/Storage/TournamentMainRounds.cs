@@ -217,9 +217,13 @@ public static class TournamentMainRounds
             var nextLeg = regular.FirstOrDefault(f => Accepted(state, f.Id) is null);
             if (nextLeg is not null)
             {
-                if (available > 0 && !state.Attempts.Any(a => a.FixtureId == nextLeg.Id && a.Purpose == "official"))
+                var previous = state.Attempts.Where(a => a.FixtureId == nextLeg.Id && a.Purpose == "official")
+                    .MaxBy(a => a.Number);
+                if (available > 0 && (previous is null || previous is { State: "invalid", CleanupConfirmed: true, Reason: "qualification-correction" }))
                 {
-                    TournamentTransitions.Reserve(state, nextLeg.Id, Id(nextLeg.Id, "initial-request"), "official", now);
+                    var requestId = Id(nextLeg.Id, previous is null ? "initial-request" : $"qualification-correction/{previous.Number + 1}");
+                    var replacement = TournamentTransitions.Reserve(state, nextLeg.Id, requestId, "official", now, previous?.RecoveryRetries ?? 0);
+                    if (previous is not null) TournamentTransitions.RecordReplacement(state, previous, replacement, now, null);
                     available--;
                 }
                 continue;

@@ -163,6 +163,18 @@ public static class TournamentTransitions
             RetryAfter = null });
     }
 
+    public static void CancelTest(TournamentState state, Guid executionId, Guid administratorId, DateTimeOffset now)
+    {
+        var attempt = state.Attempts.SingleOrDefault(a => a.ExecutionId == executionId && a.Purpose == "test")
+            ?? throw new ServiceFault(404, "시험 경기를 찾을 수 없습니다.");
+        if (attempt.CleanupConfirmed || attempt.State == "cancelling") return;
+        TournamentRecords.Require(TournamentRecords.Pending(attempt) || attempt.State == "needs-review",
+            "종료된 시험 경기는 취소할 수 없습니다.");
+        Replace(state, attempt with { State = "cancelling", Reason = "test-cancelled", ReviewReason = null,
+            RetryAfter = null, ConnectionRetryPending = false });
+        state.RecoveryEvents.Add(new(executionId, "test-cancelled", null, now, AdministratorId: administratorId));
+    }
+
     public static void Finalized(TournamentState state, Guid executionId)
     {
         var attempt = Attempt(state, executionId);
@@ -282,7 +294,7 @@ public static class TournamentTransitions
             if ((existing.ResultVersion == result.ResultVersion && (existing.TimingVerified || !result.TimingVerified)) ||
                 decision is not null || existing.TimingVerified && !result.TimingVerified)
                 return Disposition("duplicate");
-            if (qualifierCorrection && !TournamentCompetition.ReopenForCorrection(state)) return Disposition("ignored");
+            if (qualifierCorrection && !TournamentCompetition.ReopenForCorrection(state, result)) return Disposition("ignored");
             attempt = attempt with { EarlierResults = [.. attempt.EarlierResults ?? [], existing] };
         }
         TournamentRecords.Require(!state.Attempts.Any(a => a.ExecutionId != executionId && a.FixtureId == attempt.FixtureId &&
@@ -299,7 +311,7 @@ public static class TournamentTransitions
         TournamentOfficialResult offered, string reason, DateTimeOffset now)
     {
         if (!state.MainResultConflicts.Any(c => c.ExecutionId == offered.ExecutionId && c.OfferedVersion == offered.ResultVersion && c.Reason == reason))
-            state.MainResultConflicts.Add(new(groupId, offered.ExecutionId, existing.ResultVersion, offered.ResultVersion, reason, now));
+            state.MainResultConflicts.Add(new(groupId, offered.ExecutionId, existing.ResultVersion, offered.ResultVersion, reason, now, offered));
     }
 
     public static TournamentAttempt? Invalidate(TournamentState state, Guid executionId, string reason,

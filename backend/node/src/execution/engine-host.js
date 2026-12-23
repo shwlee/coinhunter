@@ -89,9 +89,13 @@ async function finish(reason = 'manager-disconnected') {
   const outcome =
     finalReason === 'coins-collected'
       ? 'finished'
-      : ['user-stopped', 'account-ended', 'server-shutdown', 'prepare-expired'].includes(
-            finalReason,
-          )
+      : [
+            'user-stopped',
+            'account-ended',
+            'server-shutdown',
+            'prepare-expired',
+            'tournament-priority',
+          ].includes(finalReason)
         ? 'aborted'
         : 'failed';
   const payload = {

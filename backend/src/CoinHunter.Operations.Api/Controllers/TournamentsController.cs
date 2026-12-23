@@ -99,6 +99,16 @@ public sealed class TournamentsController(SessionService sessions, TournamentEve
         return Accepted(new { executionId = input.ExecutionId });
     }
 
+    public sealed record ReviewRequest(Guid RequestId, long ExpectedRevision, string Action, string Reason);
+    [HttpPost("/api/admin/tournaments/{id:guid}/operations/resolve-review")]
+    public async Task<IActionResult> ResolveReview(Guid id)
+    {
+        var administrator = await Admin();
+        var input = await ReadInput<ReviewRequest>();
+        await events.ResolveReview(id, input.RequestId, administrator, input.ExpectedRevision, input.Action, input.Reason, Token);
+        return Ok(TournamentEventService.AdminDetail(await events.Get(id, true, Token)));
+    }
+
     [HttpGet("/api/admin/tournaments/{id:guid}/bracket/preview")]
     public async Task<IActionResult> PreviewBracket(Guid id, [FromQuery] uint seed)
     { await Admin(); return Ok(await events.PreviewBracket(id, seed, Token)); }
@@ -197,6 +207,14 @@ public sealed class TournamentsController(SessionService sessions, TournamentEve
     [HttpGet("/api/admin/tournaments/{id:guid}/tests/{executionId:guid}")]
     public async Task<IActionResult> TestStatus(Guid id, Guid executionId)
     { await Admin(); return Ok(await events.TestStatus(id, executionId, Token)); }
+
+    [HttpDelete("/api/admin/tournaments/{id:guid}/tests/{executionId:guid}")]
+    public async Task<IActionResult> CancelTest(Guid id, Guid executionId)
+    {
+        var administrator = await Admin();
+        await events.CancelTest(id, executionId, administrator, Token);
+        return Accepted(new { executionId });
+    }
 
     [HttpGet("/api/admin/tournaments/{id:guid}/tests/{executionId:guid}/recording")]
     public async Task Recording(Guid id, Guid executionId)

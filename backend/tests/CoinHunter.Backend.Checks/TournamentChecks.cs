@@ -148,6 +148,15 @@ internal static class TournamentChecks
                 [.. firstSlots, .. secondSlots, .. finalSlots], [assignment], [fixtureA, fixtureB]);
             await coordinator.Create(plan);
             await coordinator.Create(plan);
+            var longSettings = content.Defaults;
+            longSettings["actionMs"] = 10000;
+            longSettings["runningTimeMs"] = 180000;
+            longSettings["itemFirstMs"] = 180000;
+            var trialPlan = plan with { Id = Guid.NewGuid(), Name = "Priority trial", Maps = [
+                assignment with { Map = mapSnapshot with { Settings = JsonSerializer.SerializeToElement(longSettings, Protocol.JsonOptions) } }] };
+            await coordinator.Create(trialPlan);
+            var priorityTrial = await coordinator.Queue(trialPlan.Id, fixtureB.Id, Guid.NewGuid(), "test");
+            await Until(async () => TournamentTransitions.Attempt(await Read(trialPlan.Id), priorityTrial.ExecutionId).State == "running");
             var key = Guid.NewGuid();
             var a = await coordinator.Queue(plan.Id, fixtureA.Id, key, "official");
             Check((await coordinator.Queue(plan.Id, fixtureA.Id, key, "official")).ExecutionId == a.ExecutionId, "Reservation retry created another execution.");
@@ -161,6 +170,9 @@ internal static class TournamentChecks
             await Until(async () => (await Read(plan.Id)).Decisions.Any(d => d.GroupId == first.Id) &&
                 (await games.PendingNotificationsAsync(tournamentOnly: true)).Length == 0);
             var completed = TournamentTransitions.Attempt(await Read(plan.Id), a.ExecutionId);
+            var stoppedTrial = TournamentTransitions.Attempt(await Read(trialPlan.Id), priorityTrial.ExecutionId);
+            Check(stoppedTrial.State == "test-finished" && stoppedTrial.Reason == "tournament-priority" &&
+                stoppedTrial.CleanupConfirmed, "A long private trial prevented official execution or did not report priority cancellation.");
             var result = completed.Result!;
             var gameRecord = (await games.GetAsync(a.ExecutionId))!;
             Check(completed.State == "accepted" && result.Players.Length == 4 &&
@@ -237,7 +249,16 @@ internal static class TournamentChecks
                 "Preparation did not return independently or execution acknowledgement/source cleanup was lost after a retry.");
 
             var b = await coordinator.Queue(plan.Id, fixtureB.Id, Guid.NewGuid(), "official");
-            await coordinator.Reconcile(default);
+            using (resources.Reserve(limits.TournamentGame))
+            {
+                await coordinator.Reconcile(default);
+                var waiting = TournamentTransitions.Attempt(await Read(plan.Id), b.ExecutionId);
+                Check(waiting.State == "reserved" && waiting.Reason == "resource-waiting" && !waiting.ConnectionRetryPending,
+                    "An official admission wait was reported as a connection failure.");
+                await Reject(() => engine.Validate(new ValidationRequest(Guid.NewGuid(),
+                    new ExecutionScope { Kind = "user", SubjectId = Guid.NewGuid() }, idle, "javascript"), default));
+            }
+            await Until(async () => await gateway.View(b.ExecutionId, default) is not null);
             await engine.Stop(engine.Get(b.ExecutionId), "server-shutdown");
             await Until(async () => (await Read(plan.Id)).Attempts.Any(a => a.FixtureId == fixtureB.Id && a.Number == 2));
             var restarted = (await Read(plan.Id)).Attempts.Single(a => a.FixtureId == fixtureB.Id && a.Number == 2);
@@ -482,7 +503,7 @@ internal static class TournamentChecks
             return result;
         }
         public Task Start(ExecutionRequest request, CancellationToken token) => inner.Start(request, token);
-        public Task Fence(ExecutionRequest request, CancellationToken token) => inner.Fence(request, token);
+        public Task Fence(ExecutionRequest request, CancellationToken token, string reason = "server-shutdown") => inner.Fence(request, token, reason);
         public Task AcknowledgeExecution(ExecutionRequest request, CancellationToken token)
         {
             var count = ExecutionAcks.GetValueOrDefault(request.MatchId) + 1;
@@ -507,6 +528,9 @@ internal static class TournamentChecks
         public Task<TournamentExecutionIndex[]> PendingAsync(int limit = 32, CancellationToken token = default, Guid[]? excludedTournaments = null) =>
             inner.PendingAsync(limit, token, excludedTournaments);
         public Task<bool> HasExecutionsAsync(CancellationToken token = default) => inner.HasExecutionsAsync(token);
+        public Task<(TournamentState State, TournamentSubmissionReceipt? Receipt)> ChangeSubmissionAsync(Guid id, Guid userId,
+            Guid requestId, Func<TournamentState, TournamentSubmissionReceipt?, TournamentSubmissionReceipt?> change, CancellationToken token = default) =>
+            inner.ChangeSubmissionAsync(id, userId, requestId, change, token);
         public async Task<T> ChangeAsync<T>(Guid id, Func<TournamentState, T> change, CancellationToken token = default)
         {
             bool adopted = false;

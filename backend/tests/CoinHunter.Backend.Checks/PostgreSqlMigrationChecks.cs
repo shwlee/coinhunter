@@ -92,7 +92,7 @@ internal static class PostgreSqlMigrationChecks
         if (target >= 8)
         {
             await Execute(database, """
-                DROP TABLE IF EXISTS coinhunter_operations.tournament_home_banner;
+                DROP TABLE IF EXISTS coinhunter_operations.tournament_submission_aliases, coinhunter_operations.tournament_home_banner;
                 DROP INDEX coinhunter_operations.tournament_pending_finalization;
                 ALTER TABLE coinhunter_operations.tournament_execution_refs DROP COLUMN finalization_pending;
                 DELETE FROM coinhunter_operations.schema_version WHERE version >= 8;
@@ -107,6 +107,25 @@ internal static class PostgreSqlMigrationChecks
                 await Scalar<bool>(database, "SELECT finalization_pending FROM coinhunter_operations.tournament_execution_refs"),
                 "v8 did not recover the pending finalization of a v7 completed attempt.");
             await Execute(database, "DELETE FROM coinhunter_operations.tournament_execution_refs; DELETE FROM coinhunter_operations.tournaments;");
+        }
+        if (target >= 10)
+        {
+            await Execute(database, """
+                DROP TABLE coinhunter_operations.tournament_submission_aliases;
+                DELETE FROM coinhunter_operations.schema_version WHERE version = 10;
+                INSERT INTO coinhunter_operations.tournaments(id,revision,payload) VALUES
+                    ('10000000-0000-0000-0000-000000000010',1,'{"submissionReceipts":[
+                        {"userId":"10000000-0000-0000-0000-000000000011","requestId":"10000000-0000-0000-0000-000000000012","submission":{"id":"10000000-0000-0000-0000-000000000013","submissionOrder":1}},
+                        {"userId":"10000000-0000-0000-0000-000000000011","requestId":"10000000-0000-0000-0000-000000000014","submission":{"id":"10000000-0000-0000-0000-000000000013","submissionOrder":1}},
+                        {"userId":"10000000-0000-0000-0000-000000000011","requestId":"10000000-0000-0000-0000-000000000015","submission":{"id":"10000000-0000-0000-0000-000000000016","submissionOrder":2}}
+                    ]}');
+                """);
+            Require((await PostgreSqlAccountStore.GetSchemaStatus(connectionString)).CurrentVersion == 9 &&
+                (await PostgreSqlAccountStore.Migrate(connectionString)).IsCurrent &&
+                await Scalar<int>(database, "SELECT jsonb_array_length(payload->'submissionReceipts') FROM coinhunter_operations.tournaments") == 2 &&
+                await Scalar<Guid>(database, "SELECT submission_id FROM coinhunter_operations.tournament_submission_aliases WHERE request_id='10000000-0000-0000-0000-000000000014'") ==
+                    Guid.Parse("10000000-0000-0000-0000-000000000013"), "v10 did not preserve canonical submissions and legacy retry IDs.");
+            await Execute(database, "DELETE FROM coinhunter_operations.tournament_submission_aliases; DELETE FROM coinhunter_operations.tournaments;");
         }
         if (target >= 7)
         {
@@ -130,7 +149,7 @@ internal static class PostgreSqlMigrationChecks
             await Execute(database, "ALTER INDEX coinhunter_operations.tournament_pending_executions RENAME TO tournament_pending_test");
             await ExpectFault(() => PostgreSqlAccountStore.GetSchemaStatus(connectionString), "operations_database_schema");
             await Execute(database, """
-                DROP TABLE IF EXISTS coinhunter_operations.tournament_home_banner, coinhunter_operations.tournament_notice_receipts, coinhunter_operations.tournament_execution_refs, coinhunter_operations.tournaments;
+                DROP TABLE IF EXISTS coinhunter_operations.tournament_submission_aliases, coinhunter_operations.tournament_home_banner, coinhunter_operations.tournament_notice_receipts, coinhunter_operations.tournament_execution_refs, coinhunter_operations.tournaments;
                 DELETE FROM coinhunter_operations.schema_version WHERE version >= 7;
                 """);
             Require((await PostgreSqlAccountStore.GetSchemaStatus(connectionString)) is { CurrentVersion: 6, IsCurrent: false },
@@ -144,7 +163,7 @@ internal static class PostgreSqlMigrationChecks
             await ExpectFault(() => PostgreSqlAccountStore.GetSchemaStatus(connectionString), "operations_database_schema");
             await Execute(database, """
                 DROP INDEX coinhunter_operations.algorithms_publication_test;
-                DROP TABLE IF EXISTS coinhunter_operations.tournament_home_banner, coinhunter_operations.tournament_notice_receipts, coinhunter_operations.tournament_execution_refs, coinhunter_operations.tournaments;
+                DROP TABLE IF EXISTS coinhunter_operations.tournament_submission_aliases, coinhunter_operations.tournament_home_banner, coinhunter_operations.tournament_notice_receipts, coinhunter_operations.tournament_execution_refs, coinhunter_operations.tournaments;
                 DELETE FROM coinhunter_operations.schema_version WHERE version >= 6;
                 """);
             Require((await PostgreSqlAccountStore.GetSchemaStatus(connectionString)) is { CurrentVersion: 5, IsCurrent: false },
@@ -154,7 +173,7 @@ internal static class PostgreSqlMigrationChecks
             await Execute(database, """
                 DROP INDEX coinhunter_operations.algorithms_active_publication_id;
                 DROP INDEX coinhunter_operations.algorithms_active_owner_ordinal;
-                DROP TABLE IF EXISTS coinhunter_operations.tournament_home_banner, coinhunter_operations.tournament_notice_receipts, coinhunter_operations.tournament_execution_refs, coinhunter_operations.tournaments;
+                DROP TABLE IF EXISTS coinhunter_operations.tournament_submission_aliases, coinhunter_operations.tournament_home_banner, coinhunter_operations.tournament_notice_receipts, coinhunter_operations.tournament_execution_refs, coinhunter_operations.tournaments;
                 DELETE FROM coinhunter_operations.schema_version WHERE version >= 5;
                 """);
             Require((await PostgreSqlAccountStore.GetSchemaStatus(connectionString)) is { CurrentVersion: 4, IsCurrent: false },
@@ -165,7 +184,7 @@ internal static class PostgreSqlMigrationChecks
                 DROP TABLE coinhunter_operations.map_display_order, coinhunter_operations.maps, coinhunter_operations.map_revisions;
                 DROP INDEX coinhunter_operations.algorithms_active_publication_id;
                 DROP INDEX coinhunter_operations.algorithms_active_owner_ordinal;
-                DROP TABLE IF EXISTS coinhunter_operations.tournament_home_banner, coinhunter_operations.tournament_notice_receipts, coinhunter_operations.tournament_execution_refs, coinhunter_operations.tournaments;
+                DROP TABLE IF EXISTS coinhunter_operations.tournament_submission_aliases, coinhunter_operations.tournament_home_banner, coinhunter_operations.tournament_notice_receipts, coinhunter_operations.tournament_execution_refs, coinhunter_operations.tournaments;
                 DELETE FROM coinhunter_operations.schema_version WHERE version >= 4;
                 """);
             Require((await PostgreSqlAccountStore.GetSchemaStatus(connectionString)) is { CurrentVersion: 3, IsCurrent: false },

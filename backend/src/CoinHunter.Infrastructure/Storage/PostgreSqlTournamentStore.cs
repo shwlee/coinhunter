@@ -193,7 +193,8 @@ public sealed class PostgreSqlTournamentStore(PostgreSqlAccountStore database, I
                 WHERE (state IN ('reserved','prepared','running','awaiting-records','cancelling') OR finalization_pending)
                 AND (retry_after IS NULL OR retry_after<=now())
                 AND NOT (tournament_id = ANY($2))
-                ORDER BY retry_after NULLS FIRST,reserved_at,execution_id LIMIT $1
+                ORDER BY CASE WHEN state='reserved' AND purpose='test' THEN 1 ELSE 0 END,
+                    retry_after NULLS FIRST,reserved_at,execution_id LIMIT $1
                 """, Math.Clamp(limit, 1, 200), excludedTournaments ?? Array.Empty<Guid>());
             await using var reader = await cmd.ExecuteReaderAsync(token);
             var result = new List<TournamentExecutionIndex>();
@@ -206,6 +207,42 @@ public sealed class PostgreSqlTournamentStore(PostgreSqlAccountStore database, I
         {
             await using var cmd = Cmd(connection, tx, $"SELECT EXISTS(SELECT FROM {Schema}.tournament_execution_refs)");
             return await cmd.ExecuteScalarAsync(token) is true;
+        });
+
+    public Task<(TournamentState State, TournamentSubmissionReceipt? Receipt)> ChangeSubmissionAsync(Guid tournamentId, Guid userId,
+        Guid requestId, Func<TournamentState, TournamentSubmissionReceipt?, TournamentSubmissionReceipt?> change, CancellationToken token = default) =>
+        database.WriteTransaction(async (connection, tx) =>
+        {
+            var state = await Load(connection, tx, tournamentId, token) ?? throw new ServiceFault(404, "대회를 찾을 수 없습니다.");
+            var previous = state.SubmissionReceipts.SingleOrDefault(r => r.UserId == userId && r.RequestId == requestId);
+            if (previous is null)
+            {
+                await using var lookup = Cmd(connection, tx, $"""
+                    SELECT submission_id FROM {Schema}.tournament_submission_aliases
+                    WHERE tournament_id=$1 AND user_id=$2 AND request_id=$3
+                    """, tournamentId, userId, requestId);
+                if (await lookup.ExecuteScalarAsync(token) is Guid submissionId)
+                    previous = state.SubmissionReceipts.Single(r => r.UserId == userId && r.Submission.Id == submissionId)
+                        with { RequestId = requestId };
+            }
+            int count = state.SubmissionReceipts.Count;
+            var receipt = change(state, previous);
+            if (state.SubmissionReceipts.Count != count)
+            {
+                state.Revision++;
+                await using var save = Cmd(connection, tx, $"UPDATE {Schema}.tournaments SET revision=$2,payload=$3::jsonb WHERE id=$1",
+                    tournamentId, state.Revision, TournamentRecords.Json(state));
+                await save.ExecuteNonQueryAsync(token);
+            }
+            else if (receipt is not null && previous is null)
+            {
+                await using var insert = Cmd(connection, tx, $"""
+                    INSERT INTO {Schema}.tournament_submission_aliases(tournament_id,user_id,request_id,submission_id)
+                    VALUES($1,$2,$3,$4)
+                    """, tournamentId, userId, requestId, receipt.Submission.Id);
+                await insert.ExecuteNonQueryAsync(token);
+            }
+            return (state, receipt);
         });
 
     public Task<T> ChangeAsync<T>(Guid tournamentId, Func<TournamentState, T> change, CancellationToken token = default) =>

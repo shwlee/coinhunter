@@ -126,6 +126,31 @@
           </div>
           <p id="competition-status" role="status"></p>
           <div id="main-conflicts" hidden></div>
+          <form id="review-form" hidden>
+            <label
+              >판정 확인 사유<textarea
+                id="review-reason"
+                required
+                maxlength="2000"
+                rows="2"
+              ></textarea>
+            </label>
+            <div class="event-actions">
+              <button id="review-fence" value="fence-main" type="submit" hidden>
+                기존 본선 실행 종료
+              </button>
+              <button id="review-rebuild" value="rebuild-qualification" type="submit" hidden>
+                예선 정정 반영 및 재편성
+              </button>
+              <button value="retain-confirmed" type="submit" class="secondary">
+                기존 공식 판정 유지
+              </button>
+            </div>
+          </form>
+          <details id="review-history" hidden>
+            <summary>판정 확인 이력</summary>
+            <div id="review-history-list"></div>
+          </details>
           <details id="operation-panel" class="event-card">
             <summary>경기 운영 현황 및 복구 이력</summary>
             <p id="operation-summary" role="status"></p>
@@ -236,6 +261,7 @@
           >
           <div class="event-actions">
             <button id="test-refresh" class="secondary" type="button">기록 새로고침</button
+            ><button id="test-cancel" type="button" class="secondary" hidden>시험 경기 취소</button
             ><a id="test-log" class="event-button-link" hidden>로그 다운로드</a
             ><button id="test-replay" type="button" class="secondary" hidden>기록 재생</button>
             <button id="test-play-pause" type="button" class="secondary" hidden>재생</button>

@@ -49,10 +49,16 @@ public static class TournamentEventTransitions
     }
 
     public static TournamentSubmissionReceipt? ReuseSubmission(TournamentState state, Guid userId, Guid requestId,
-        string algorithmId, int revision, DateTimeOffset now)
+        string algorithmId, int revision, DateTimeOffset now, TournamentSubmissionReceipt? previous = null)
     {
-        var previous = Receipt(state, userId, requestId, algorithmId, revision);
-        if (previous is not null) return previous;
+        previous ??= Receipt(state, userId, requestId, algorithmId, revision);
+        if (previous is not null)
+        {
+            TournamentRecords.Require(previous.UserId == userId && previous.RequestId == requestId &&
+                previous.Submission.AlgorithmId == algorithmId && previous.Submission.Revision == revision,
+                "동일한 제출 요청 ID에 다른 코드가 지정되었습니다.");
+            return previous;
+        }
         RequireSubmissionOpen(state, userId, now);
         var entry = state.Plan.Entries.SingleOrDefault(e => e.UserId == userId);
         var current = entry is null ? null : state.Plan.Submissions.SingleOrDefault(s => s.EntryId == entry.Id);
@@ -61,14 +67,16 @@ public static class TournamentEventTransitions
         // Bind the new request ID to the existing receipt. A later retry must
         // still refer to this version even if the user has since replaced it.
         var receipt = new TournamentSubmissionReceipt(requestId, userId, current);
-        state.SubmissionReceipts.Add(receipt);
+        if (!state.SubmissionReceipts.Any(r => r.UserId == userId && r.Submission.Id == current.Id))
+            state.SubmissionReceipts.Add(receipt);
         return receipt;
     }
 
     public static TournamentSubmissionReceipt Submit(TournamentState state, Guid userId, string nickname, Guid requestId,
-        Guid submissionId, string algorithmId, int revision, string name, string language, CoinHunter.Contracts.SourceReference source, DateTimeOffset now)
+        Guid submissionId, string algorithmId, int revision, string name, string language, CoinHunter.Contracts.SourceReference source, DateTimeOffset now,
+        TournamentSubmissionReceipt? previousReceipt = null)
     {
-        var previous = ReuseSubmission(state, userId, requestId, algorithmId, revision, now);
+        var previous = ReuseSubmission(state, userId, requestId, algorithmId, revision, now, previousReceipt);
         if (previous is not null) return previous;
         var entry = state.Plan.Entries.SingleOrDefault(e => e.UserId == userId) ?? new(Guid.NewGuid(), userId, nickname);
         var order = state.SubmissionReceipts.Select(r => r.Submission.SubmissionOrder)

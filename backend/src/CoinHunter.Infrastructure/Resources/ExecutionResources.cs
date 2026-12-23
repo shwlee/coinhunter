@@ -74,6 +74,11 @@ public sealed class ExecutionResources(ExecutionResourceSettings settings)
         if (OperatingSystem.IsLinux()) LinuxCgroupResourceGroup.Recover(settings.CgroupRoot, settings.ScopeKey);
     }
     public object Status { get { lock (gate) return new { adapter = OperatingSystem.IsWindows() ? "windows-job-v1" : OperatingSystem.IsLinux() ? "linux-cgroup-v2" : "unsupported", processLimitUnit = OperatingSystem.IsLinux() ? "tasks-including-threads" : "processes", reservedMemoryBytes = memory, reservedProcesses = processes, totalMemoryBytes = settings.TotalMemoryBytes, totalProcesses = settings.TotalProcesses }; } }
+    public bool CanReserve(ResourceProfile profile)
+    {
+        lock (gate)
+            return profile.MemoryBytes <= settings.TotalMemoryBytes - memory && profile.ProcessCount <= settings.TotalProcesses - processes;
+    }
     public IExecutionResourceGroup Reserve(ResourceProfile profile)
     {
         profile.Validate();

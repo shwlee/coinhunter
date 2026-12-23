@@ -88,6 +88,9 @@ public sealed class ExecutionManager : IHostedService, IDisposable
     public object ResourceStatus => resources.Status;
     private readonly ConcurrentDictionary<Guid, ExecutionRecord> records = new();
     private readonly SemaphoreSlim admission = new(1);
+    // An official request refreshes its admission lease on every capacity retry.
+    // Expiry releases the priority gate if Operations stops sending requests.
+    private readonly Dictionary<Guid, DateTimeOffset> waitingOfficialAdmissions = [];
     private readonly SemaphoreSlim validations = new(2);
     private readonly ConcurrentDictionary<string, byte> validating = new();
     private readonly FileStream lease;
@@ -257,10 +260,17 @@ public sealed class ExecutionManager : IHostedService, IDisposable
         }
     }
     private static string Fingerprint(ExecutionRequest request) => Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(request, Protocol.JsonOptions)));
+    private bool HasWaitingOfficialAdmission()
+    {
+        foreach (var expired in waitingOfficialAdmissions.Where(pair => pair.Value <= DateTimeOffset.UtcNow).Select(pair => pair.Key).ToArray())
+            waitingOfficialAdmissions.Remove(expired);
+        return waitingOfficialAdmissions.Count > 0;
+    }
     public async Task<ExecutionRecord> Accept(ExecutionRequest request, CancellationToken cancellationToken, bool candidate = false)
     {
         await admission.WaitAsync(cancellationToken);
         ExecutionRecord record;
+        bool official = request.Tournament?.Purpose == "official";
         try
         {
             if (quarantined.ContainsKey(request.MatchId))
@@ -270,6 +280,7 @@ public sealed class ExecutionManager : IHostedService, IDisposable
             if (records.TryGetValue(request.MatchId, out var found))
             {
                 if (found.Fingerprint != Fingerprint(request)) throw new ServiceFault(409, "경기 ID와 요청 내용이 충돌합니다.");
+                waitingOfficialAdmissions.Remove(request.MatchId);
                 return found;
             }
             if (stopping) throw new ServiceFault(503, "실행 서비스 종료 중입니다.");
@@ -305,8 +316,27 @@ public sealed class ExecutionManager : IHostedService, IDisposable
             var map = JsonSerializer.SerializeToNode(request.Map, Protocol.JsonOptions)!.AsObject(); map["schemaVersion"] = 1; map["name"] = "Execution snapshot"; map["description"] = "";
             MapRules.Validate(map, content, true);
             if (records.Values.Any(value => value.Request.RequestId == request.RequestId)) throw new ServiceFault(409, "실행 요청 ID가 이미 사용되었습니다.");
-            if (records.Values.Count(value => !value.Closed.Task.IsCompleted) >= Protocol.MaxConcurrentGames) throw new ServiceFault(429, "동시 경기 한도에 도달했습니다.");
             if (records.Count >= 10000) throw new ServiceFault(request.Tournament is null ? 503 : 409, "실행 기록 보존 한도입니다. 오프라인 보관 정리가 필요합니다.");
+            if (HasWaitingOfficialAdmission() && !official)
+                throw new ServiceFault(429, "공식 대회 경기가 실행 자원을 기다리고 있습니다.");
+            if (official)
+            {
+                // Keep running ordinary games and other official games intact.
+                // Administrator trials yield their reservations when necessary.
+                foreach (var trial in records.Values.Where(r => r.Request.Tournament?.Purpose == "test" && !r.Closed.Task.IsCompleted)
+                    .OrderBy(r => r.CreatedAt))
+                {
+                    if (resources.CanReserve(limits) && records.Values.Count(r => !r.Closed.Task.IsCompleted) < Protocol.MaxConcurrentGames)
+                        break;
+                    try { await Stop(trial, "tournament-priority"); }
+                    catch (TimeoutException)
+                    {
+                        logger?.LogWarning("Tournament trial {Id} cleanup is still pending.", trial.Request.MatchId);
+                        throw new ServiceFault(429, "시험 경기의 실행 자원 정리를 기다리고 있습니다.");
+                    }
+                }
+            }
+            if (records.Values.Count(value => !value.Closed.Task.IsCompleted) >= Protocol.MaxConcurrentGames) throw new ServiceFault(429, "동시 경기 한도에 도달했습니다.");
             record = new ExecutionRecord { Request = request, Fingerprint = Fingerprint(request), Candidate = candidate, Limits = limits,ResetPolicy=reset };
             if (candidate && request.Tournament is null) record.Preparation.CancelAfter(TimeSpan.FromSeconds(120));
             record.ResourceGroup = resources.Reserve(limits);
@@ -320,12 +350,22 @@ public sealed class ExecutionManager : IHostedService, IDisposable
             }
             catch { record.Preparation.Dispose(); record.ResourceGroup.Dispose(); throw; }
             records[request.MatchId] = record;
+            waitingOfficialAdmissions.Remove(request.MatchId);
             ingestion?.Track(request, record.CreatedAt);
         }
         // Only failures before registration carry the definitive rejection code.
         // Preparation/start failures and lost replies remain potentially accepted.
-        catch (ServiceFault fault) { throw new ServiceFault(fault.Status, fault.Message, Protocol.AdmissionRejectedCode); }
-        catch (InvalidDataException fault) { throw new ServiceFault(400, fault.Message, Protocol.AdmissionRejectedCode); }
+        catch (ServiceFault fault)
+        {
+            if (official && fault.Status == 429) waitingOfficialAdmissions[request.MatchId] = DateTimeOffset.UtcNow.AddSeconds(30);
+            else if (official) waitingOfficialAdmissions.Remove(request.MatchId);
+            throw new ServiceFault(fault.Status, fault.Message, Protocol.AdmissionRejectedCode);
+        }
+        catch (InvalidDataException fault)
+        {
+            if (official) waitingOfficialAdmissions.Remove(request.MatchId);
+            throw new ServiceFault(400, fault.Message, Protocol.AdmissionRejectedCode);
+        }
         finally { admission.Release(); }
         _ = Run(record);
         // Tournament admission is durable at this point. The coordinator polls
@@ -615,8 +655,10 @@ public sealed class ExecutionManager : IHostedService, IDisposable
                 ingestion?.Terminal(request.MatchId, record.Result);
                 if (!await PersistTerminal(record))
                     throw new ServiceFault(503, "종료 상태 저장을 재시도하고 있습니다.");
+                waitingOfficialAdmissions.Remove(request.MatchId);
                 return record;
             }
+            waitingOfficialAdmissions.Remove(request.MatchId);
         }
         finally { admission.Release(); }
         await Stop(record, reason);
@@ -731,6 +773,12 @@ public sealed class ExecutionManager : IHostedService, IDisposable
         if (request.Language is not ("javascript" or "csharp") || request.Source.SourceKey == Guid.Empty || request.Source.ByteLength < 0 || !CSharpArtifactKeys.Valid(request.Source.Sha256)) throw new ServiceFault(400, "검사 언어·코드 참조를 확인하세요.");
         if (request.Language == "javascript") languages.Require(request.Language, request.Scope.Kind == "user");
         if (request.Language == "csharp" && (csharp is null || request.Scope.Kind != "user")) throw new ServiceFault(503, "C# 후보 검사가 활성화되지 않았습니다.");
+        await admission.WaitAsync(token);
+        try
+        {
+            if (HasWaitingOfficialAdmission()) throw new ServiceFault(429, "공식 대회 경기가 실행 자원을 기다리고 있습니다.");
+        }
+        finally { admission.Release(); }
         var owner = request.Scope.Kind + request.Scope.SubjectId;
         if (!validating.TryAdd(owner, 0)) throw new ServiceFault(429, "코드 검사가 진행 중입니다.");
         try { if (!await validations.WaitAsync(0, token)) throw new ServiceFault(429, "검사 한도에 도달했습니다."); }

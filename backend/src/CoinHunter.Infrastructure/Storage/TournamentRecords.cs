@@ -32,7 +32,11 @@ public sealed record TournamentDecision(Guid GroupId, string Basis, TournamentRa
     TournamentResultReference[] Results, DateTimeOffset DecidedAt);
 public sealed record TournamentNotice(Guid Id, Guid ExecutionId, int ResultVersion, string Disposition, DateTimeOffset? ReceivedAt = null);
 public sealed record TournamentMainResultConflict(Guid GroupId, Guid ExecutionId, int AdoptedVersion,
-    int OfferedVersion, string Reason, DateTimeOffset DetectedAt);
+    int OfferedVersion, string Reason, DateTimeOffset DetectedAt, TournamentOfficialResult? Offered = null);
+public sealed record TournamentQualificationConflict(Guid ExecutionId, int AdoptedVersion, TournamentOfficialResult Offered);
+public sealed record TournamentReviewResolution(Guid RequestId, Guid AdministratorId, string Action, string Reason, DateTimeOffset At,
+    bool QualificationReviewRequired, TournamentQualificationConflict[] QualificationConflicts,
+    TournamentMainResultConflict[] MainConflicts);
 public sealed record TournamentRecoveryEvent(Guid ExecutionId, string Kind, string? Reason, DateTimeOffset At,
     Guid? PreviousExecutionId = null, Guid? AdministratorId = null, Guid? RequestId = null);
 public sealed record TournamentTestInputs(ExecutionRequest Request, SourceReference[] Sources, Guid? AlgorithmId = null, int? AlgorithmRevision = null);
@@ -64,6 +68,8 @@ public sealed class TournamentState(TournamentPlan plan)
     public TournamentQualificationSelection? Qualification { get; set; }
     public TournamentBracketConfirmation? Bracket { get; set; }
     public bool QualificationReviewRequired { get; set; }
+    public List<TournamentQualificationConflict> QualificationConflicts { get; init; } = [];
+    public List<TournamentReviewResolution> ReviewResolutions { get; init; } = [];
     public DateTimeOffset? MainCompletedAt { get; set; }
     public List<TournamentMainResultConflict> MainResultConflicts { get; init; } = [];
     public List<TournamentRecoveryEvent> RecoveryEvents { get; init; } = [];
@@ -106,6 +112,8 @@ public interface ITournamentStore
     Task<TournamentExecutionIndex?> FindExecutionAsync(Guid executionId, CancellationToken token = default);
     Task<bool> HasExecutionsAsync(CancellationToken token = default);
     Task<TournamentExecutionIndex[]> PendingAsync(int limit = 32, CancellationToken token = default, Guid[]? excludedTournaments = null);
+    Task<(TournamentState State, TournamentSubmissionReceipt? Receipt)> ChangeSubmissionAsync(Guid tournamentId, Guid userId,
+        Guid requestId, Func<TournamentState, TournamentSubmissionReceipt?, TournamentSubmissionReceipt?> change, CancellationToken token = default);
     // Mutations are synchronous and confined to a single tournament transaction.
     // All execution I/O and source copying occur outside that transaction.
     Task<T> ChangeAsync<T>(Guid tournamentId, Func<TournamentState, T> change, CancellationToken token = default);
@@ -129,7 +137,8 @@ internal static class TournamentRecords
             state.Attempts.Any(attempt => attempt is null) || state.Attempts.Select(attempt => attempt.ExecutionId).Distinct().Count() != state.Attempts.Count ||
             state.Plan.Submissions.Any(submission => submission is null) ||
             state.ConfirmedEntries is null || state.SubmissionReceipts is null || state.PrivateMaps is null ||
-            state.Notices is null || state.Decisions is null || state.AssignedEntries is null || state.MainResultConflicts is null || state.RecoveryEvents is null)
+            state.Notices is null || state.Decisions is null || state.AssignedEntries is null || state.MainResultConflicts is null ||
+            state.QualificationConflicts is null || state.ReviewResolutions is null || state.RecoveryEvents is null)
             throw new InvalidDataException("Incomplete stored tournament record.");
         return state;
     }

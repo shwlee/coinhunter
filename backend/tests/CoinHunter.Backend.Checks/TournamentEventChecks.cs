@@ -101,6 +101,7 @@ internal static class TournamentEventChecks
             foreach (var endpoint in new[] {
                 (HttpMethod.Post, "/api/admin/tournaments"), (HttpMethod.Put, adminPath + "/settings"),
                 (HttpMethod.Put, adminPath + "/publication"), (HttpMethod.Put, adminPath + "/schedule"),
+                (HttpMethod.Post, adminPath + "/operations/resolve-review"),
                 (HttpMethod.Post, adminPath + "/tests"), (HttpMethod.Put, "/api/admin/tournaments/banner"),
                 (HttpMethod.Post, adminPath + "/maps") })
             {
@@ -156,8 +157,16 @@ internal static class TournamentEventChecks
             TournamentSubmitRequest Submission(JsonObject code) => new(Guid.NewGuid(), Guid.Parse(code.Text("id")), code.Int("revision"));
             var a = Submission(firstCode); var b = Submission(secondCode);
             await Send(second, HttpMethod.Post, publicPath + "/submissions", a, HttpStatusCode.NotFound);
-            var receipts = await Task.WhenAll(Send(first, HttpMethod.Post, publicPath + "/submissions", a), Send(second, HttpMethod.Post, publicPath + "/submissions", b));
-            var aReceipt = receipts[0]["submission"]!; var bReceipt = receipts[1]["submission"]!;
+            var beforeInitial = Directory.GetFiles(Path.Combine(settings.DataRoot, "tournament-sources")).Length;
+            var initialRequests = new[] { a }.Concat(Enumerable.Range(0, 23).Select(_ => a with { RequestId = Guid.NewGuid() })).ToArray();
+            // All requests intentionally race before there is a current submission.
+            var receipts = await Task.WhenAll(initialRequests.Select(request => Send(first, HttpMethod.Post, publicPath + "/submissions", request))
+                .Append(Send(second, HttpMethod.Post, publicPath + "/submissions", b)));
+            var aReceipt = receipts[0]["submission"]!; var bReceipt = receipts[^1]["submission"]!;
+            Check(receipts.Take(24).All(reply => JsonNode.DeepEquals(reply["submission"], aReceipt)) &&
+                Directory.GetFiles(Path.Combine(settings.DataRoot, "tournament-sources")).Length == beforeInitial + 2 &&
+                (await store.GetAsync(id))!.SubmissionReceipts.Count == 2,
+                "Concurrent first submissions duplicated frozen sources or aggregate receipts.");
             Check(aReceipt["submissionOrder"]!.GetValue<long>() != bReceipt["submissionOrder"]!.GetValue<long>() && bReceipt.Text("language") == "csharp", "Concurrent submissions lost their receipt order or C# metadata.");
             var duplicate = a with { RequestId = Guid.NewGuid() };
             var frozenCount = Directory.GetFiles(Path.Combine(settings.DataRoot, "tournament-sources")).Length;
@@ -166,6 +175,11 @@ internal static class TournamentEventChecks
             Check(duplicates.All(reply => JsonNode.DeepEquals(reply["submission"], aReceipt)) &&
                 Directory.GetFiles(Path.Combine(settings.DataRoot, "tournament-sources")).Length == frozenCount,
                 "Same-version submissions changed their receipt or copied the code again.");
+            var beforeAliases = (await store.GetAsync(id))!.Revision;
+            for (int i = 0; i < 200; ++i)
+                await Send(first, HttpMethod.Post, publicPath + "/submissions", a with { RequestId = Guid.NewGuid() });
+            Check((await store.GetAsync(id)) is { SubmissionReceipts.Count: 2 } unchanged && unchanged.Revision == beforeAliases,
+                "Repeated request IDs enlarged the tournament aggregate.");
             var replacement = Submission(replacementCode);
             var changed = (await Send(first, HttpMethod.Post, publicPath + "/submissions", replacement))["submission"]!;
             var old = (await Send(first, HttpMethod.Post, publicPath + "/submissions", a))["submission"]!;
@@ -231,6 +245,17 @@ internal static class TournamentEventChecks
                     "The trial did not retain the assigned map revision after a private draft edit.");
                 using var recording = await owner.GetAsync(adminPath + $"/tests/{executionId}/recording");
                 Check(recording.IsSuccessStatusCode && (await recording.Content.ReadAsStringAsync()).Contains("finished"), "Administrator could not retrieve the trial replay record.");
+                var cancelId = Guid.Parse((await Send(owner, HttpMethod.Post, adminPath + "/tests",
+                    trial with { RequestId = Guid.NewGuid() }, HttpStatusCode.Accepted)).Text("executionId"));
+                await Send(first, HttpMethod.Delete, adminPath + $"/tests/{cancelId}", expected: HttpStatusCode.Forbidden);
+                await Send(owner, HttpMethod.Delete, adminPath + $"/tests/{cancelId}", expected: HttpStatusCode.Accepted);
+                await Send(owner, HttpMethod.Delete, adminPath + $"/tests/{cancelId}", expected: HttpStatusCode.Accepted);
+                using (var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30)))
+                    while (!(await store.GetAsync(id))!.Attempts.Any(t => t.ExecutionId == cancelId && t.State == "test-finished" && t.FinalizationComplete))
+                    { await coordinator.Reconcile(deadline.Token); await Task.Delay(150, deadline.Token); }
+                Check((await gateway.Record(cancelId, default))?.Result?.Result.Outcome == "aborted" &&
+                    !(await Send(owner, HttpMethod.Get, adminPath + $"/tests/{cancelId}")).Bool("canCancel"),
+                    "Cancelling a reserved private trial did not durably fence the original execution.");
 
                 await store.ChangeAsync(id, s => { s.Plan = s.Plan with { SubmissionDeadline = DateTimeOffset.UtcNow.AddMilliseconds(200) }; return true; });
                 using (var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5)))

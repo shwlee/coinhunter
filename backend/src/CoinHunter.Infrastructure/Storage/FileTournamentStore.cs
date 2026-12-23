@@ -109,13 +109,13 @@ public sealed class FileTournamentStore : ITournamentStore, IDisposable
     public Task<TournamentExecutionIndex[]> PendingAsync(int limit = 32, CancellationToken token = default, Guid[]? excludedTournaments = null) =>
         Locked(async () =>
         {
-            var pending = new List<(TournamentExecutionIndex Index, DateTimeOffset Reserved)>();
+            var pending = new List<(TournamentExecutionIndex Index, DateTimeOffset Reserved, bool WaitingTest)>();
             foreach (var id in Ids())
                 if (excludedTournaments?.Contains(id) != true && await LoadForScan(id, token) is { } state)
                     pending.AddRange(state.Attempts.Where(a => (TournamentRecords.Pending(a) || TournamentRecords.PendingFinalization(a)) &&
                         (a.RetryAfter is null || a.RetryAfter <= DateTimeOffset.UtcNow))
-                        .Select(a => (TournamentRecords.Index(id, a), a.ReservedAt)));
-            return pending.OrderBy(p => p.Index.RetryAfter).ThenBy(p => p.Reserved).ThenBy(p => p.Index.ExecutionId)
+                        .Select(a => (TournamentRecords.Index(id, a), a.ReservedAt, a.Purpose == "test" && a.State == "reserved")));
+            return pending.OrderBy(p => p.WaitingTest).ThenBy(p => p.Index.RetryAfter).ThenBy(p => p.Reserved).ThenBy(p => p.Index.ExecutionId)
                 .Take(Math.Clamp(limit, 1, 200)).Select(p => p.Index).ToArray();
         }, token);
 
@@ -125,6 +125,41 @@ public sealed class FileTournamentStore : ITournamentStore, IDisposable
             if ((await LoadForScan(id, token))?.Attempts.Count > 0) return true;
         return false;
     }, token);
+
+    public Task<(TournamentState State, TournamentSubmissionReceipt? Receipt)> ChangeSubmissionAsync(Guid tournamentId, Guid userId,
+        Guid requestId, Func<TournamentState, TournamentSubmissionReceipt?, TournamentSubmissionReceipt?> change, CancellationToken token = default) =>
+        Locked(async () =>
+        {
+            var state = await Load(tournamentId, token) ?? throw new ServiceFault(404, "대회를 찾을 수 없습니다.");
+            var aliasPath = Path.Combine(root, "submission-aliases", tournamentId.ToString("N"), userId.ToString("N") + ".json");
+            var aliases = File.Exists(aliasPath)
+                ? TournamentRecords.Read<Dictionary<Guid, Guid>>(await File.ReadAllTextAsync(aliasPath, token)) : [];
+            // Legacy records carried the same submission for every retry. Move
+            // redundant IDs first; a crash before aggregate compaction is safe.
+            var duplicates = state.SubmissionReceipts.Where(r => r.UserId == userId)
+                .GroupBy(r => r.Submission.Id).SelectMany(g => g.Skip(1)).ToArray();
+            foreach (var duplicate in duplicates) aliases[duplicate.RequestId] = duplicate.Submission.Id;
+            foreach (var duplicate in duplicates) state.SubmissionReceipts.Remove(duplicate);
+            var previous = state.SubmissionReceipts.SingleOrDefault(r => r.UserId == userId && r.RequestId == requestId);
+            if (previous is null && aliases.TryGetValue(requestId, out var submissionId))
+            {
+                var canonical = state.SubmissionReceipts.Single(r => r.UserId == userId && r.Submission.Id == submissionId);
+                previous = canonical with { RequestId = requestId };
+            }
+            int count = state.SubmissionReceipts.Count;
+            var receipt = change(state, previous);
+            bool newSubmission = state.SubmissionReceipts.Count != count;
+            bool newAlias = receipt is not null && previous is null && !newSubmission;
+            if (newAlias) aliases.Add(requestId, receipt!.Submission.Id);
+            if (newAlias || duplicates.Length > 0)
+                await AtomicFile.Json(aliasPath, JsonSerializer.SerializeToNode(aliases, CoinHunter.Contracts.Protocol.JsonOptions)!);
+            if (newSubmission || duplicates.Length > 0)
+            {
+                if (newSubmission) state.Revision++;
+                await Save(state);
+            }
+            return (state, receipt);
+        }, token);
 
     public Task<T> ChangeAsync<T>(Guid tournamentId, Func<TournamentState, T> change, CancellationToken token = default) =>
         Locked(async () =>

@@ -47,6 +47,7 @@ let state,
   frames = [],
   replayTimer,
   testRequest,
+  reviewRequest,
   competition,
   bracketPreview,
   operationPage = 1,
@@ -419,6 +420,12 @@ const mainReason = (reason) =>
     'timing-incomplete': '유효 호출시간 기록 누락',
     'frozen-source-unavailable': '확정 출전 코드 읽기 실패',
     'execution-admission-rejected': '실행 호스트에서 경기 준비 거부',
+    'resource-waiting': '실행 자원 대기',
+    'tournament-priority': '공식 경기 우선 실행으로 종료',
+    'test-cancelled': '관리자 시험 경기 취소',
+    'user-stopped': '사용자 요청으로 종료',
+    'qualification-correction': '예선 정정에 따른 본선 재편성',
+    'result-review': '공식 판정 확인 대기',
     'server-shutdown': '서버 종료로 경기 중단',
     'recording-unrecoverable': '경기 기록 복구 실패',
     'resource-cleanup-unconfirmed': '이전 실행 종료 확인 필요',
@@ -450,6 +457,7 @@ const recoveryNames = {
   'result-conflict': '결과 변경 확인',
   'result-notice': '결과 통지 처리',
   'termination-recheck': '종료 재확인 요청',
+  'qualification-fence': '예선 정정에 따른 실행 종료',
 };
 
 async function refreshOperations() {
@@ -468,7 +476,7 @@ async function refreshOperations() {
     if (operationRequest !== controller) return;
     const s = data.summary;
     $('operation-summary').textContent =
-      `대기 ${s.queued} · 준비 ${s.prepared} · 실행 ${s.running} · 기록 확정 ${s.recording} · 종료 확인 ${s.fencing} · 재연결 ${s.reconnecting} · 관리자 확인 ${s.review} · 계측 누락 ${s.timingMissing} · 완료 ${s.finalized} · 정리 대기 ${s.cleanupPending}`;
+      `대기 ${s.queued} · 자원 대기 ${s.resourceWaiting} · 준비 ${s.prepared} · 실행 ${s.running} · 기록 확정 ${s.recording} · 종료 확인 ${s.fencing} · 재연결 ${s.reconnecting} · 관리자 확인 ${s.review} · 계측 누락 ${s.timingMissing} · 완료 ${s.finalized} · 정리 대기 ${s.cleanupPending}`;
     $('operation-last').textContent = s.lastCompleted
       ? `마지막 완료 · ${operationName(s.lastCompleted)} · ${date(s.lastCompleted.adoptedAt)}`
       : '완료된 공식 차전이 없습니다.';
@@ -704,7 +712,30 @@ function renderCompetition(value) {
             ? '예선은 접수 마감 및 대회 시작 시각 이후 필요한 맵이 모두 준비되면 자동으로 진행됩니다.'
             : '참가 접수 마감 후 대진을 편성할 수 있습니다.';
   $('main-conflicts').replaceChildren();
-  $('main-conflicts').hidden = !value.main.conflicts.length;
+  $('main-conflicts').hidden = !value.reviewRequired;
+  if (value.qualificationReviewRequired) {
+    $('main-conflicts').append(node('p', '예선 진출 결과의 정정 여부를 확인하세요.'));
+    for (const conflict of value.qualificationConflicts) {
+      const players = conflict.players.map(
+        (p) => `${p.nickname} · ${p.score}점 · ${p.timingNs ?? '미계측'} ns`,
+      );
+      $('main-conflicts').append(
+        node(
+          'p',
+          `예선 결과 v${conflict.adoptedVersion} → v${conflict.offeredVersion} · ${players.join(', ')}`,
+          'event-muted',
+        ),
+      );
+    }
+    const recovery = value.qualificationRecovery;
+    if (recovery.added.length || recovery.removed.length)
+      $('main-conflicts').append(
+        node(
+          'p',
+          `진출 추가 ${recovery.added.join(', ') || '없음'} · 진출 제외 ${recovery.removed.join(', ') || '없음'}`,
+        ),
+      );
+  }
   for (const conflict of value.main.conflicts) {
     const group = value.main.groups.find((item) => item.groupId === conflict.groupId);
     const reason =
@@ -716,7 +747,33 @@ function renderCompetition(value) {
         'event-muted',
       ),
     );
+    if (conflict.offered) {
+      const players = conflict.offered.players.map((player) => {
+        const nickname =
+          group?.rankings.find((r) => r.entryId === player.entryId)?.nickname || '봇';
+        return `${nickname} · ${player.score}점 · ${player.timing?.totalNs ?? '미계측'} ns`;
+      });
+      $('main-conflicts').append(node('p', players.join(', '), 'event-muted'));
+    }
   }
+  $('review-form').hidden = !value.reviewRequired;
+  $('review-fence').hidden = !value.qualificationRecovery.canFence;
+  $('review-rebuild').hidden = !value.qualificationRecovery.canRebuild;
+  $('review-history').hidden = !value.reviewResolutions.length;
+  const reviewNames = {
+    'fence-main': '본선 실행 종료 요청',
+    'rebuild-qualification': '예선 정정 및 재편성',
+    'retain-confirmed': '기존 공식 판정 유지',
+  };
+  $('review-history-list').replaceChildren(
+    ...value.reviewResolutions.map((r) =>
+      node(
+        'p',
+        `${date(r.at)} · ${reviewNames[r.action] || r.action} · ${r.reason}`,
+        'event-muted',
+      ),
+    ),
+  );
   $('competition-maps').replaceChildren();
   for (const row of value.requirements) {
     const card = node('article', undefined, 'event-card');
@@ -779,6 +836,41 @@ async function refreshCompetition(force = false) {
     renderCompetition(latest.competition);
 }
 $('competition-refresh').onclick = () => refreshCompetition(true).catch(error);
+$('review-form').onsubmit = async (event) => {
+  event.preventDefault();
+  if (busy) return;
+  const action = event.submitter.value;
+  const reason = $('review-reason').value.trim();
+  if (
+    !reason ||
+    !confirm(
+      action === 'retain-confirmed'
+        ? '정정 제안과 기존 판정을 확인하고 기존 공식 판정을 유지하시겠습니까?'
+        : action === 'fence-main'
+          ? '미완료 본선 실행을 종료하시겠습니까?'
+          : '정정된 예선 결과로 본선 대진을 재편성하시겠습니까?',
+    )
+  )
+    return;
+  busy = true;
+  try {
+    if (reviewRequest?.action !== action || reviewRequest?.reason !== reason)
+      reviewRequest = { requestId: crypto.randomUUID(), action, reason };
+    const result = await api(`${path(eventId)}/operations/resolve-review`, {
+      method: 'POST',
+      body: JSON.stringify({ ...reviewRequest, expectedRevision: competition.expectedRevision }),
+    });
+    reviewRequest = null;
+    $('review-reason').value = '';
+    renderCompetition(result.competition);
+    message('판정 확인 요청을 처리했습니다.');
+  } catch (e) {
+    error(e);
+    await refreshCompetition(true).catch(error);
+  } finally {
+    busy = false;
+  }
+};
 $('qualification-prev').onclick = () => {
   qualificationPage--;
   renderQualificationRanking();
@@ -866,9 +958,10 @@ async function pollTest() {
     const data = await api(`${path(eventId)}/tests/${id}`);
     if (activeTest !== id) return;
     $('test-status').textContent =
-      `${statusNames[data.state] || data.state}${data.reason ? ` · ${data.reason}` : ''}`;
+      `${statusNames[data.state] || data.state}${data.reason ? ` · ${mainReason(data.reason)}` : ''}`;
     drawGame(data.snapshot?.game || data.result?.snapshot?.game);
     const done = ['test-finished', 'needs-review', 'invalid', 'accepted'].includes(data.state);
+    $('test-cancel').hidden = !data.canCancel;
     $('test-log').hidden = !done;
     $('test-log').href = `${path(eventId)}/tests/${id}/recording`;
     $('test-replay').hidden = !done;
@@ -888,6 +981,7 @@ function selectTest(id) {
   frames = [];
   activeTest = id;
   $('test-log').hidden = true;
+  $('test-cancel').hidden = true;
   $('test-replay').hidden = true;
   $('test-timeline').hidden = true;
   $('test-play-pause').hidden = true;
@@ -897,6 +991,20 @@ function selectTest(id) {
   if (id) void pollTest();
 }
 $('test-history').onchange = () => selectTest($('test-history').value);
+$('test-cancel').onclick = async () => {
+  const id = activeTest;
+  if (!id || !confirm('선택한 시험 경기를 취소하시겠습니까?')) return;
+  $('test-cancel').disabled = true;
+  clearTimeout(pollTimer);
+  try {
+    await api(`${path(eventId)}/tests/${id}`, { method: 'DELETE' });
+    if (activeTest === id) await pollTest();
+  } catch (e) {
+    error(e);
+  } finally {
+    $('test-cancel').disabled = false;
+  }
+};
 $('test-refresh').onclick = async () => {
   try {
     const latest = await api(path(eventId));

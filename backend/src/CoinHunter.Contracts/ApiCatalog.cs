@@ -68,6 +68,7 @@ public static class ApiCatalog
         new("GET", "/api/admin/tournaments/{id}", "admin", 9, "none", "event setup, private maps, assignments, entries and trials"),
         new("GET", "/api/admin/tournaments/{id}/operations", "admin", 9, "section=attempts|history,state,page", "official execution queue, recovery audit and result history"),
         new("POST", "/api/admin/tournaments/{id}/operations/recheck", "admin", 9, "executionId,requestId", "idempotent termination recheck of the original execution"),
+        new("POST", "/api/admin/tournaments/{id}/operations/resolve-review", "admin", 9, "requestId,expectedRevision,action,reason", "audited official result review decision"),
         new("PUT", "/api/admin/tournaments/{id}/settings", "admin", 9, "settings and expectedRevision", "event setup"),
         new("PUT", "/api/admin/tournaments/{id}/publication", "admin", 9, "published,expectedRevision", "event setup"),
         new("PUT", "/api/admin/tournaments/banner", "admin", 9, "tournamentId,title,imageData", "home banner"),
@@ -79,6 +80,7 @@ public static class ApiCatalog
         new("PUT", "/api/admin/tournaments/{id}/schedule", "admin", 9, "assignments and expectedRevision", "event setup"),
         new("POST", "/api/admin/tournaments/{id}/tests", "admin", 9, "immutable private map and own validated code", "202 {executionId}"),
         new("GET", "/api/admin/tournaments/{id}/tests/{executionId}", "admin", 9, "none", "private trial status and game snapshot"),
+        new("DELETE", "/api/admin/tournaments/{id}/tests/{executionId}", "admin", 9, "none", "202 idempotent private trial cancellation"),
         new("GET", "/api/admin/tournaments/{id}/tests/{executionId}/recording", "admin", 9, "completed trial", "application/x-ndjson stream")
     ];
 

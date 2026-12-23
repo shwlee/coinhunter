@@ -14,7 +14,7 @@ public interface ITournamentExecutionGateway
     Task<JsonObject?> View(Guid executionId, CancellationToken token);
     Task<JsonObject> Prepare(ExecutionRequest request, CancellationToken token);
     Task Start(ExecutionRequest request, CancellationToken token);
-    Task Fence(ExecutionRequest request, CancellationToken token);
+    Task Fence(ExecutionRequest request, CancellationToken token, string reason = "server-shutdown");
     Task AcknowledgeExecution(ExecutionRequest request, CancellationToken token);
 }
 
@@ -39,8 +39,8 @@ public sealed class TournamentExecutionGateway(ExecutionClient execution) : ITou
         execution.Call(HttpMethod.Post, "/internal/v1/matches", request, token);
     public async Task Start(ExecutionRequest request, CancellationToken token) =>
         _ = await execution.Call(HttpMethod.Post, $"/internal/v1/matches/{request.MatchId}/start", new StartPayload(request.RequestId), token);
-    public async Task Fence(ExecutionRequest request, CancellationToken token) =>
-        _ = await execution.Call(HttpMethod.Post, $"/internal/v1/matches/{request.MatchId}/stop", new ExecutionStop(request.RequestId, "server-shutdown", request), token);
+    public async Task Fence(ExecutionRequest request, CancellationToken token, string reason = "server-shutdown") =>
+        _ = await execution.Call(HttpMethod.Post, $"/internal/v1/matches/{request.MatchId}/stop", new ExecutionStop(request.RequestId, reason, request), token);
     public async Task AcknowledgeExecution(ExecutionRequest request, CancellationToken token)
     {
         try

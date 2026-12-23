@@ -20,6 +20,7 @@ public sealed class TournamentEventService(ITournamentStore store, TournamentCoo
     AlgorithmValidationService validation, AlgorithmLanguages languages, GameContent content, ITournamentExecutionGateway execution)
 {
     private static readonly string[] RoundKinds = ["qualifier", "round16", "quarterfinal", "semifinal", "final"];
+    private readonly SemaphoreSlim[] submissionGates = Enumerable.Range(0, 64).Select(_ => new SemaphoreSlim(1)).ToArray();
     private static Guid StableId(params string[] parts) => new(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('/', parts)))[..16]);
     private static void Require(bool condition, string message, int status = 400)
     { if (!condition) throw new ServiceFault(status, message); }
@@ -186,9 +187,36 @@ public sealed class TournamentEventService(ITournamentStore store, TournamentCoo
             },
             confirmation = state.Bracket,
             reviewRequired = TournamentMainRounds.RequiresReview(state),
+            qualificationReviewRequired = state.QualificationReviewRequired,
+            qualificationConflicts = state.QualificationConflicts.Select(c => new
+            {
+                c.ExecutionId, c.AdoptedVersion, offeredVersion = c.Offered.ResultVersion,
+                players = c.Offered.Players.Where(p => p.EntryId.HasValue).Select(p =>
+                    new { nickname = entries[p.EntryId!.Value].Nickname, p.Score, timingNs = p.Timing?.TotalNs })
+            }),
+            reviewResolutions = state.ReviewResolutions.Select(r => new { r.RequestId, r.AdministratorId, r.Action, r.Reason, r.At }),
+            qualificationRecovery = QualificationRecoveryView(state),
             groups = state.Bracket is null ? null : BracketView(state, TournamentCompetition.ConfirmedLayout(state)),
             main = MainDetail(state, entries)
         };
+    }
+
+    private static object QualificationRecoveryView(TournamentState state)
+    {
+        var main = state.Plan.Fixtures.Where(f => f.Kind != "qualifier").Select(f => f.Id).ToHashSet();
+        var attempts = state.Attempts.Where(a => a.Purpose == "official" && main.Contains(a.FixtureId)).ToArray();
+        bool eligible = state.QualificationReviewRequired && state.QualificationConflicts.Count > 0 &&
+            state.MainResultConflicts.Count == 0 && attempts.All(a => a.Result is null) && state.Decisions.Count == 0;
+        var corrections = state.QualificationConflicts.GroupBy(c => c.ExecutionId)
+            .ToDictionary(g => g.Key, g => g.MaxBy(c => c.Offered.ResultVersion)!.Offered);
+        var proposed = corrections.Count > 0 ? TournamentCompetition.QualificationProgress(state, corrections).Selection : null;
+        var previous = state.Qualification?.Rankings.Where(r => r.Selected).Select(r => r.EntryId).ToHashSet() ?? [];
+        var selected = proposed?.Rankings.Where(r => r.Selected).Select(r => r.EntryId).ToHashSet() ?? [];
+        var entries = state.Plan.Entries.ToDictionary(e => e.Id, e => e.Nickname);
+        return new { canFence = eligible && proposed is not null && attempts.Any(a => !a.CleanupConfirmed && a.State != "cancelling"),
+            canRebuild = eligible && proposed is not null && attempts.All(a => a.CleanupConfirmed && a.FinalizationComplete),
+            added = proposed is null ? [] : selected.Except(previous).Select(id => entries[id]).ToArray(),
+            removed = proposed is null ? [] : previous.Except(selected).Select(id => entries[id]).ToArray() };
     }
 
     private static object MainDetail(TournamentState state, Dictionary<Guid, TournamentEntry> entries)
@@ -301,6 +329,17 @@ public sealed class TournamentEventService(ITournamentStore store, TournamentCoo
         }, token);
     }
 
+    public async Task ResolveReview(Guid id, Guid requestId, Guid administrator, long expectedRevision, string action, string reason,
+        CancellationToken token)
+    {
+        await Get(id, true, token);
+        await store.ChangeAsync(id, state =>
+        {
+            TournamentCompetition.ResolveReview(state, requestId, administrator, expectedRevision, action, reason?.Trim() ?? "", DateTimeOffset.UtcNow);
+            return true;
+        }, token);
+    }
+
     public async Task<object> Operations(Guid id, string section, string filter, int page, CancellationToken token)
     {
         const int pageSize = 10;
@@ -314,7 +353,8 @@ public sealed class TournamentEventService(ITournamentStore store, TournamentCoo
         var entries = state.Plan.Entries.ToDictionary(e => e.Id);
         var submissions = state.Plan.Submissions.ToDictionary(s => s.Id);
         var byExecution = attempts.ToDictionary(a => a.ExecutionId);
-        var conflicts = state.MainResultConflicts.Select(c => c.ExecutionId).ToHashSet();
+        var conflicts = state.MainResultConflicts.Select(c => c.ExecutionId)
+            .Concat(state.QualificationConflicts.Select(c => c.ExecutionId)).ToHashSet();
         bool Active(TournamentAttempt a) => a.State is "reserved" or "prepared" or "running" or "awaiting-records" or "cancelling";
         bool Review(TournamentAttempt a) => a.State == "needs-review" || conflicts.Contains(a.ExecutionId);
         bool TimingMissing(TournamentAttempt a) => a.State == "accepted" && a.Reason == "timing-incomplete";
@@ -331,7 +371,8 @@ public sealed class TournamentEventService(ITournamentStore store, TournamentCoo
                 timingMissing = a.Result?.Players.Count(p => p.EntryId.HasValue && p.Timing?.TotalNs is null) };
         }
         var last = attempts.Where(a => a.State == "accepted" && a.Result is not null).MaxBy(a => a.Result!.AdoptedAt);
-        var summary = new { queued = attempts.Count(a => a.State == "reserved"), prepared = attempts.Count(a => a.State == "prepared"),
+        var summary = new { queued = attempts.Count(a => a.State == "reserved"), resourceWaiting = attempts.Count(a => a.State == "reserved" && a.Reason == "resource-waiting"),
+            prepared = attempts.Count(a => a.State == "prepared"),
             running = attempts.Count(a => a.State == "running"), recording = attempts.Count(a => a.State == "awaiting-records"),
             fencing = attempts.Count(a => a.State == "cancelling"), reconnecting = attempts.Count(a => a.ConnectionRetryPending),
             review = attempts.Count(Review), timingMissing = attempts.Count(TimingMissing), finalized = attempts.Count(a => a.State == "accepted"),
@@ -446,25 +487,37 @@ public sealed class TournamentEventService(ITournamentStore store, TournamentCoo
     public async Task<object> Submit(Guid id, Guid user, string nickname, TournamentSubmitRequest input, CancellationToken token)
     {
         Require(input.RequestId != Guid.Empty && input.AlgorithmId != Guid.Empty && input.Revision > 0, "제출 요청을 확인하세요.");
+        var gate = submissionGates[(uint)HashCode.Combine(id, user) % (uint)submissionGates.Length];
+        await gate.WaitAsync(token);
+        try { return await SubmitLocked(id, user, nickname, input, token); }
+        finally { gate.Release(); }
+    }
+
+    private async Task<object> SubmitLocked(Guid id, Guid user, string nickname, TournamentSubmitRequest input, CancellationToken token)
+    {
         await Get(id, false, token);
-        var previous = await store.ChangeAsync(id, state =>
+        var (previousState, previous) = await store.ChangeSubmissionAsync(id, user, input.RequestId, (state, receipt) =>
         {
             if (state.Event?.Published != true) throw new ServiceFault(404, "대회를 찾을 수 없습니다.");
-            var receipt = TournamentEventTransitions.ReuseSubmission(state, user, input.RequestId,
-                input.AlgorithmId.ToString(), input.Revision, DateTimeOffset.UtcNow);
-            return receipt is null ? null : ReceiptView(state, receipt);
+            return TournamentEventTransitions.ReuseSubmission(state, user, input.RequestId,
+                input.AlgorithmId.ToString(), input.Revision, DateTimeOffset.UtcNow, receipt);
         }, token);
-        if (previous is not null) return previous;
+        if (previous is not null) return ReceiptView(previousState, previous);
         var (code, source, language) = await ReadApproved(user, input.AlgorithmId, input.Revision);
         var submissionId = StableId(id.ToString(), user.ToString(), input.RequestId.ToString(), "submission");
-        var pinned = await coordinator.FreezeSource(submissionId, source, language, token);
-        return await store.ChangeAsync(id, state =>
+        var sourceId = previousState.SubmissionReceipts.FirstOrDefault(r => r.UserId == user &&
+            r.Submission.AlgorithmId == input.AlgorithmId.ToString() && r.Submission.Revision == input.Revision &&
+            r.Submission.Language == language && r.Submission.Source.Sha256 == source.Sha256)?.Submission.Source.SourceKey ??
+            StableId(id.ToString(), user.ToString(), input.AlgorithmId.ToString(),
+            input.Revision.ToString(System.Globalization.CultureInfo.InvariantCulture), language, source.Sha256, "submission-source");
+        var pinned = await coordinator.FreezeSource(sourceId, source, language, token);
+        var (submittedState, submitted) = await store.ChangeSubmissionAsync(id, user, input.RequestId, (state, receipt) =>
         {
             if (state.Event?.Published != true) throw new ServiceFault(404, "대회를 찾을 수 없습니다.");
-            var receipt = TournamentEventTransitions.Submit(state, user, nickname, input.RequestId, submissionId,
-                input.AlgorithmId.ToString(), input.Revision, code.Text("name"), language, pinned, DateTimeOffset.UtcNow);
-            return ReceiptView(state, receipt);
+            return TournamentEventTransitions.Submit(state, user, nickname, input.RequestId, submissionId,
+                input.AlgorithmId.ToString(), input.Revision, code.Text("name"), language, pinned, DateTimeOffset.UtcNow, receipt);
         }, token);
+        return ReceiptView(submittedState, submitted!);
     }
 
     private static object ReceiptView(TournamentState state, TournamentSubmissionReceipt receipt)
@@ -559,6 +612,16 @@ public sealed class TournamentEventService(ITournamentStore store, TournamentCoo
         (await Get(id, true, token)).Attempts.SingleOrDefault(a => a.ExecutionId == executionId && a.Purpose == "test")
             ?? throw new ServiceFault(404, "시험 경기를 찾을 수 없습니다.");
 
+    public async Task CancelTest(Guid id, Guid executionId, Guid administrator, CancellationToken token)
+    {
+        await Get(id, true, token);
+        await store.ChangeAsync(id, state =>
+        {
+            TournamentTransitions.CancelTest(state, executionId, administrator, DateTimeOffset.UtcNow);
+            return true;
+        }, token);
+    }
+
     public async Task<object> TestStatus(Guid id, Guid executionId, CancellationToken token)
     {
         var attempt = await RequireTest(id, executionId, token);
@@ -566,6 +629,7 @@ public sealed class TournamentEventService(ITournamentStore store, TournamentCoo
         try { view = await execution.View(executionId, token); }
         catch (ServiceFault f) when (f.Code == Protocol.ExecutionRecoveryQuarantinedCode) { }
         var record = await execution.Record(executionId, token);
-        return new { attempt.State, attempt.Reason, engineState = view?.Text("state"), snapshot = view?["snapshot"], result = record?.Result?.Result };
+        return new { attempt.State, attempt.Reason, engineState = view?.Text("state"), snapshot = view?["snapshot"], result = record?.Result?.Result,
+            canCancel = !attempt.CleanupConfirmed && attempt.State is "reserved" or "prepared" or "running" or "awaiting-records" or "needs-review" };
     }
 }

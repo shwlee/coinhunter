@@ -51,7 +51,7 @@ public sealed class TournamentCoordinator(ITournamentStore store, ITournamentExe
             .Concat(plan.Bots.Select(b => (b.Id, b.Source, b.Language))))
         {
             token.ThrowIfCancellationRequested();
-            if (entry.Id != entry.Source.SourceKey || await frozen.Describe(entry.Source.SourceKey, entry.Language) != entry.Source)
+            if (await frozen.Describe(entry.Source.SourceKey, entry.Language) != entry.Source)
                 throw new ServiceFault(409, "대회 고정 출전 코드가 일치하지 않습니다.");
         }
         foreach (var assignment in plan.Maps)
@@ -245,7 +245,12 @@ public sealed class TournamentCoordinator(ITournamentStore store, ITournamentExe
             if (attempt.CleanupConfirmed && !attempt.FinalizationComplete) await FinalizeAttempt(state, attempt, token);
             return;
         }
+        bool mainReview = attempt.Purpose == "official" &&
+            state.Plan.Fixtures.Any(f => f.Id == attempt.FixtureId && f.Kind != "qualifier") &&
+            TournamentMainRounds.RequiresReview(state);
         var request = state.Execution(attempt);
+        string fenceReason = attempt.Purpose == "test" && state.RecoveryEvents.Any(e => e.ExecutionId == attempt.ExecutionId && e.Kind == "test-cancelled")
+            ? "user-stopped" : "server-shutdown";
         var record = await execution.Record(attempt.ExecutionId, token);
         if (record is not null)
         {
@@ -291,6 +296,11 @@ public sealed class TournamentCoordinator(ITournamentStore store, ITournamentExe
         {
             if (attempt.State == "reserved" && record is null)
             {
+                if (mainReview)
+                {
+                    await Observe(locator, attempt.State, "result-review", token);
+                    return;
+                }
                 // Requests are durably reserved before any source copy or IPC.
                 // A lost prepare reply retries the same physical execution ID.
                 try { await PrepareSources(state, attempt, token); }
@@ -301,6 +311,16 @@ public sealed class TournamentCoordinator(ITournamentStore store, ITournamentExe
                     return;
                 }
                 try { view = await execution.Prepare(request, token); }
+                catch (ServiceFault fault) when (fault.Status == 429 && fault.Code == Protocol.AdmissionRejectedCode)
+                {
+                    await store.ChangeAsync(locator.TournamentId, current =>
+                    {
+                        TournamentTransitions.Observe(current, attempt.ExecutionId, "reserved", DateTimeOffset.UtcNow.AddSeconds(3),
+                            "resource-waiting");
+                        return true;
+                    }, token);
+                    return;
+                }
                 catch (ServiceFault fault) when (fault.Code == Protocol.AdmissionRejectedCode && fault.Status is 400 or 404 or 409)
                 {
                     await RequestReview(locator, "execution-admission-rejected", fenceRequired: true, token);
@@ -312,7 +332,7 @@ public sealed class TournamentCoordinator(ITournamentStore store, ITournamentExe
                 // A missing running execution is not proof that it is safe to
                 // replace. Fence its immutable ID in the execution service.
                 await Observe(locator, "cancelling", "execution-not-found", token);
-                await Fence(locator, request, token);
+                await Fence(locator, request, token, fenceReason);
                 return;
             }
         }
@@ -331,11 +351,17 @@ public sealed class TournamentCoordinator(ITournamentStore store, ITournamentExe
         }
         if (attempt.State == "cancelling")
         {
-            await Fence(locator, request, token);
+            await Fence(locator, request, token, fenceReason);
             return;
         }
         if (view.Text("state") == "prepared")
         {
+            if (mainReview)
+            {
+                await RequestReview(locator, "result-review", fenceRequired: true, token);
+                await Fence(locator, request, token, fenceReason);
+                return;
+            }
             // Store prepared intent before sending start; redundant start
             // requests are harmless at the host's normal entry point.
             await Observe(locator, "prepared", null, token);
@@ -359,9 +385,9 @@ public sealed class TournamentCoordinator(ITournamentStore store, ITournamentExe
         }
     }
 
-    private async Task Fence(TournamentExecutionIndex locator, ExecutionRequest request, CancellationToken token)
+    private async Task Fence(TournamentExecutionIndex locator, ExecutionRequest request, CancellationToken token, string reason)
     {
-        try { await execution.Fence(request, token); }
+        try { await execution.Fence(request, token, reason); }
         catch (ServiceFault fault) when (fault.Status is 400 or 409 || fault.Code == Protocol.ExecutionRecoveryQuarantinedCode)
         {
             await RequestReview(locator, "execution-fence-rejected", fenceRequired: false, token);

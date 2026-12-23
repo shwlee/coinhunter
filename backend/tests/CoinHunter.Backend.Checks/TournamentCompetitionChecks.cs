@@ -171,6 +171,48 @@ internal static class TournamentCompetitionChecks
             eventState.Qualification!.Rankings.Single(r => r.EntryId == preceding).Selected,
             "A corrected qualifier result left a stale unplayed bracket confirmed.");
         await store.ChangeAsync(eventId, s => { TournamentCompetition.ConfirmBracket(s, eventState.Revision, 101, now); return true; });
+        Check((await store.ChangeAsync(eventId, s => TournamentCompetition.RetryQualification(s, last, replayId, now))).ExecutionId == replay.ExecutionId,
+            "A retry of an already accepted request was rejected after bracket confirmation.");
+        await Reject(() => store.ChangeAsync(eventId, s => TournamentCompetition.RetryQualification(s, preceding, replayId, now)));
+        await store.ChangeAsync(eventId, s =>
+        {
+            TournamentMainRounds.Schedule(s, now, 4);
+            var firstMissing = s.Plan.Submissions.Single(submission => submission.SubmissionOrder == 1).EntryId;
+            var qualifier = s.Attempts.Single(a => a.Result?.Players.Any(p => p.EntryId == firstMissing) == true);
+            var selection = s.Qualification!.Rankings.Where(r => r.Selected).Select(r => r.EntryId).ToHashSet();
+            var corrected = Result(s, qualifier, 1000, true, 2);
+            var disposition = TournamentTransitions.Adopt(s, qualifier.ExecutionId, corrected, null, now);
+            Check(disposition == "accepted" && !s.QualificationReviewRequired &&
+                TournamentMainRounds.CanSchedule(s, now) && selection.SetEquals(s.Qualification!.Rankings.Where(r => r.Selected).Select(r => r.EntryId)) &&
+                s.Qualification.Rankings.Single(r => r.EntryId == firstMissing).Result.Version == 2,
+                "Harmless qualifier correction halted an already reserved main bracket.");
+            // Synthetic material correction exercises the guarded recovery path.
+            TournamentTransitions.Adopt(s, replay.ExecutionId, Result(s, replay, 500, true, 4), null, now);
+            Check(s.QualificationReviewRequired && s.QualificationConflicts.Count == 1 && !TournamentMainRounds.CanSchedule(s, now),
+                "Material correction did not preserve the existing bracket for review.");
+            var administrator = Guid.NewGuid();
+            var fenceRequest = Guid.NewGuid();
+            TournamentCompetition.ResolveReview(s, fenceRequest, administrator, s.Revision, "fence-main", "Check corrected entrant", now);
+            var main = s.Attempts.Where(a => a.State == "cancelling").ToArray();
+            Check(main.Length == 4, "Qualification review did not fence the reserved main attempts.");
+            foreach (var attempt in main)
+            {
+                TournamentTransitions.Invalidate(s, attempt.ExecutionId, "server-shutdown", now, 0, cleanupConfirmed: true);
+                TournamentTransitions.Finalized(s, attempt.ExecutionId);
+            }
+            var rebuildRequest = Guid.NewGuid();
+            TournamentCompetition.ResolveReview(s, rebuildRequest, administrator, s.Revision, "rebuild-qualification", "Use corrected entrant", now);
+            TournamentCompetition.ResolveReview(s, rebuildRequest, administrator, s.Revision, "rebuild-qualification", "Use corrected entrant", now);
+            Check(!s.QualificationReviewRequired && s.ReviewResolutions.Count == 2 && s.Qualification!.Rankings.Single(r => r.EntryId == last).Selected &&
+                TournamentCompetition.ConfirmedLayout(s).Slots.Where(slot => slot.EntryId.HasValue).Select(slot => slot.EntryId!.Value)
+                    .ToHashSet().SetEquals(s.Qualification.Rankings.Where(r => r.Selected).Select(r => r.EntryId)),
+                "Reviewed qualifier correction did not rebuild the selected bracket idempotently.");
+            TournamentMainRounds.Schedule(s, now, 4);
+            Check(s.Attempts.Count(a => a.State == "reserved" && a.Number == 2) == 4 &&
+                main.All(a => TournamentTransitions.Attempt(s, a.ExecutionId).State == "invalid"),
+                "Rebuilt bracket did not reserve new executions after confirmed cleanup.");
+            return true;
+        });
 
         var extra = await Create(67);
         await store.ChangeAsync(extra.Plan.Id, additional =>
