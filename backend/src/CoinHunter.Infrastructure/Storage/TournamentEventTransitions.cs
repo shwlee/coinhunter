@@ -48,12 +48,28 @@ public static class TournamentEventTransitions
             "대회 참가 정원이 마감되었습니다.");
     }
 
-    public static TournamentSubmissionReceipt Submit(TournamentState state, Guid userId, string nickname, Guid requestId,
-        Guid submissionId, string algorithmId, int revision, string name, string language, CoinHunter.Contracts.SourceReference source, DateTimeOffset now)
+    public static TournamentSubmissionReceipt? ReuseSubmission(TournamentState state, Guid userId, Guid requestId,
+        string algorithmId, int revision, DateTimeOffset now)
     {
         var previous = Receipt(state, userId, requestId, algorithmId, revision);
         if (previous is not null) return previous;
         RequireSubmissionOpen(state, userId, now);
+        var entry = state.Plan.Entries.SingleOrDefault(e => e.UserId == userId);
+        var current = entry is null ? null : state.Plan.Submissions.SingleOrDefault(s => s.EntryId == entry.Id);
+        if (current is null || current.AlgorithmId != algorithmId || current.Revision != revision) return null;
+
+        // Bind the new request ID to the existing receipt. A later retry must
+        // still refer to this version even if the user has since replaced it.
+        var receipt = new TournamentSubmissionReceipt(requestId, userId, current);
+        state.SubmissionReceipts.Add(receipt);
+        return receipt;
+    }
+
+    public static TournamentSubmissionReceipt Submit(TournamentState state, Guid userId, string nickname, Guid requestId,
+        Guid submissionId, string algorithmId, int revision, string name, string language, CoinHunter.Contracts.SourceReference source, DateTimeOffset now)
+    {
+        var previous = ReuseSubmission(state, userId, requestId, algorithmId, revision, now);
+        if (previous is not null) return previous;
         var entry = state.Plan.Entries.SingleOrDefault(e => e.UserId == userId) ?? new(Guid.NewGuid(), userId, nickname);
         var order = state.SubmissionReceipts.Select(r => r.Submission.SubmissionOrder)
             .Concat(state.Plan.Submissions.Select(s => s.SubmissionOrder)).DefaultIfEmpty().Max() + 1;

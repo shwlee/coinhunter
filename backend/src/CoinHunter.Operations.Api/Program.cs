@@ -49,7 +49,8 @@ builder.Services.AddSingleton<GoogleAuthentication>();
 builder.Services.AddSingleton<RequestInput>();
 builder.Services.AddSingleton<StreamAdmission>();
 builder.Services.AddSingleton<ExecutionClient>();
-builder.Services.AddSingleton<ITournamentStore>(services => OperationsStorage.Tournaments(storage, services.GetRequiredService<IAccountStore>()));
+builder.Services.AddSingleton<ITournamentStore>(services => OperationsStorage.Tournaments(storage, services.GetRequiredService<IAccountStore>(),
+    services.GetRequiredService<ILoggerFactory>().CreateLogger("TournamentStorage")));
 builder.Services.AddSingleton<ITournamentExecutionGateway, TournamentExecutionGateway>();
 builder.Services.AddSingleton<TournamentCoordinator>();
 builder.Services.AddHostedService(services => services.GetRequiredService<TournamentCoordinator>());

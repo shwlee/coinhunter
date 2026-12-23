@@ -1,4 +1,6 @@
+using System.Text.Json;
 using System.Text.Json.Nodes;
+using CoinHunter.Contracts;
 using CoinHunter.Infrastructure.Storage;
 using CoinHunter.Operations.Api.Services;
 using Microsoft.AspNetCore.Mvc;
@@ -10,6 +12,13 @@ public sealed class TournamentsController(SessionService sessions, TournamentEve
 {
     private CancellationToken Token => HttpContext.RequestAborted;
     private async Task<Guid> Admin() => Guid.Parse((await sessions.Require(HttpContext, true)).Text("id"));
+    private async Task<T> ReadInput<T>(int limit = 65536) where T : class
+    {
+        var input = (await RequestInput.Json(Request, limit)).Deserialize<T>(Protocol.JsonOptions);
+        if (input is null || !TryValidateModel(input))
+            throw new ServiceFault(400, "요청 형식과 필수 값을 확인하세요.", "invalid_request");
+        return input;
+    }
 
     [HttpGet("/api/tournaments")]
     public async Task<IActionResult> List()
@@ -34,9 +43,10 @@ public sealed class TournamentsController(SessionService sessions, TournamentEve
     }
 
     [HttpPost("/api/tournaments/{id:guid}/submissions")]
-    public async Task<IActionResult> Submit(Guid id, [FromBody] TournamentSubmitRequest input)
+    public async Task<IActionResult> Submit(Guid id)
     {
         var user = await sessions.Require(HttpContext);
+        var input = await ReadInput<TournamentSubmitRequest>();
         return Ok(new { submission = await events.Submit(id, Guid.Parse(user.Text("id")), user.Text("nickname", "플레이어"), input, Token) });
     }
 
@@ -56,8 +66,12 @@ public sealed class TournamentsController(SessionService sessions, TournamentEve
     }
 
     [HttpPost("/api/admin/tournaments")]
-    public async Task<IActionResult> Create([FromBody] TournamentSettingsRequest input) =>
-        StatusCode(201, TournamentEventService.AdminDetail(await events.Create(await Admin(), input, Token)));
+    public async Task<IActionResult> Create()
+    {
+        var admin = await Admin();
+        var input = await ReadInput<TournamentSettingsRequest>();
+        return StatusCode(201, TournamentEventService.AdminDetail(await events.Create(admin, input, Token)));
+    }
 
     [HttpGet("/api/admin/tournaments/{id:guid}")]
     public async Task<IActionResult> AdminDetail(Guid id)
@@ -67,24 +81,31 @@ public sealed class TournamentsController(SessionService sessions, TournamentEve
     }
 
     [HttpPut("/api/admin/tournaments/{id:guid}/settings")]
-    public async Task<IActionResult> SaveSettings(Guid id, [FromBody] TournamentSettingsRequest input)
+    public async Task<IActionResult> SaveSettings(Guid id)
     {
-        await Admin(); await events.SaveSettings(id, input, Token);
+        await Admin();
+        await events.SaveSettings(id, await ReadInput<TournamentSettingsRequest>(), Token);
         return Ok(TournamentEventService.AdminDetail(await events.Get(id, true, Token)));
     }
 
     public sealed record PublicationRequest(bool Published, long ExpectedRevision);
     [HttpPut("/api/admin/tournaments/{id:guid}/publication")]
-    public async Task<IActionResult> Publication(Guid id, [FromBody] PublicationRequest input)
+    public async Task<IActionResult> Publication(Guid id)
     {
-        await Admin(); await events.Publish(id, input.Published, input.ExpectedRevision, Token);
+        await Admin();
+        var input = await ReadInput<PublicationRequest>();
+        await events.Publish(id, input.Published, input.ExpectedRevision, Token);
         return Ok(TournamentEventService.AdminDetail(await events.Get(id, true, Token)));
     }
 
     [HttpPut("/api/admin/tournaments/banner")]
-    [RequestSizeLimit(2 * 1024 * 1024 + 4096)]
-    public async Task<IActionResult> SaveBanner([FromBody] TournamentBanner banner)
-    { await Admin(); await events.SetBanner(banner, Token); return Ok(new { banner }); }
+    public async Task<IActionResult> SaveBanner()
+    {
+        await Admin();
+        var banner = await ReadInput<TournamentBanner>(2 * 1024 * 1024 + 4096);
+        await events.SetBanner(banner, Token);
+        return Ok(new { banner });
+    }
 
     [HttpDelete("/api/admin/tournaments/banner")]
     public async Task<IActionResult> HideBanner()
@@ -105,15 +126,23 @@ public sealed class TournamentsController(SessionService sessions, TournamentEve
 
     public sealed record ScheduleRequest(long ExpectedRevision, TournamentMapAssignmentRequest[] Assignments);
     [HttpPut("/api/admin/tournaments/{id:guid}/schedule")]
-    public async Task<IActionResult> Schedule(Guid id, [FromBody] ScheduleRequest input)
+    public async Task<IActionResult> Schedule(Guid id)
     {
-        await Admin(); await events.SaveSchedule(id, input.ExpectedRevision, input.Assignments, Token);
+        await Admin();
+        var input = await ReadInput<ScheduleRequest>();
+        if (input.Assignments is null || input.Assignments.Any(assignment => assignment is null))
+            throw new ServiceFault(400, "차전별 맵 배정을 확인하세요.", "invalid_request");
+        await events.SaveSchedule(id, input.ExpectedRevision, input.Assignments, Token);
         return Ok(TournamentEventService.AdminDetail(await events.Get(id, true, Token)));
     }
 
     [HttpPost("/api/admin/tournaments/{id:guid}/tests")]
-    public async Task<IActionResult> StartTest(Guid id, [FromBody] TournamentTestRequest input) =>
-        StatusCode(202, new { executionId = await events.StartTest(id, await Admin(), input, Token) });
+    public async Task<IActionResult> StartTest(Guid id)
+    {
+        var admin = await Admin();
+        var input = await ReadInput<TournamentTestRequest>();
+        return StatusCode(202, new { executionId = await events.StartTest(id, admin, input, Token) });
+    }
 
     [HttpGet("/api/admin/tournaments/{id:guid}/tests/{executionId:guid}")]
     public async Task<IActionResult> TestStatus(Guid id, Guid executionId)

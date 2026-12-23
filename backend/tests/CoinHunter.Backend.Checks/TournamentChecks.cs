@@ -235,8 +235,8 @@ internal static class TournamentChecks
                 "A pre-upgrade trial lost its original map or code after an edit.");
 
             // Two maps for the same tied entrants cannot be reserved concurrently.
-            var tieMap1 = assignment with { Id = Guid.NewGuid(), Kind = "tiebreak", Leg = 1, Map = mapSnapshot with { Id = "tie-1" } };
-            var tieMap2 = assignment with { Id = Guid.NewGuid(), Kind = "tiebreak", Leg = 2, Map = mapSnapshot with { Id = "tie-2" } };
+            var tieMap1 = assignment with { Id = Guid.NewGuid(), Kind = "tiebreak", Leg = 1, Map = mapSnapshot with { Id = "tie-1", Tiles = cells.Select(value => value == 10 ? 30 : value).ToArray() } };
+            var tieMap2 = assignment with { Id = Guid.NewGuid(), Kind = "tiebreak", Leg = 2, Map = mapSnapshot with { Id = "tie-2", Tiles = cells.Select(value => value == 10 ? 100 : value).ToArray() } };
             var tieFixture1 = fixtureA with { Id = Guid.NewGuid(), Kind = "tiebreak", Leg = 1, MapId = tieMap1.Id };
             var tieFixture2 = fixtureA with { Id = Guid.NewGuid(), Kind = "tiebreak", Leg = 2, MapId = tieMap2.Id };
             var tieState = new TournamentState(plan with { Maps = [assignment, tieMap1, tieMap2], Fixtures = [fixtureA, fixtureB, tieFixture1, tieFixture2] });
@@ -441,7 +441,8 @@ internal static class TournamentChecks
         public Task<TournamentBanner?> GetBannerAsync(CancellationToken token = default) => inner.GetBannerAsync(token);
         public Task SetBannerAsync(TournamentBanner? banner, CancellationToken token = default) => inner.SetBannerAsync(banner, token);
         public Task<TournamentExecutionIndex?> FindExecutionAsync(Guid id, CancellationToken token = default) => inner.FindExecutionAsync(id, token);
-        public Task<TournamentExecutionIndex[]> PendingAsync(int limit = 32, CancellationToken token = default) => inner.PendingAsync(limit, token);
+        public Task<TournamentExecutionIndex[]> PendingAsync(int limit = 32, CancellationToken token = default, Guid[]? excludedTournaments = null) =>
+            inner.PendingAsync(limit, token, excludedTournaments);
         public Task<bool> HasExecutionsAsync(CancellationToken token = default) => inner.HasExecutionsAsync(token);
         public async Task<T> ChangeAsync<T>(Guid id, Func<TournamentState, T> change, CancellationToken token = default)
         {

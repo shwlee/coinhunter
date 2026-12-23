@@ -312,17 +312,17 @@ $('schedule-form').onsubmit = async (ev) => {
     error(e);
   }
 };
-function renderTests() {
+function renderTests(tests = state.tests) {
   const current = $('test-history').value;
   $('test-history').replaceChildren(new Option('시험 경기 선택', ''));
-  for (const t of state.tests)
+  for (const t of tests)
     $('test-history').add(
       new Option(
         `${date(t.reservedAt)} · ${statusNames[t.state] || t.state} · ${t.mapId.slice(-8)} v${t.mapRevision}`,
         t.executionId,
       ),
     );
-  if (state.tests.some((t) => t.executionId === current)) $('test-history').value = current;
+  if (tests.some((t) => t.executionId === current)) $('test-history').value = current;
 }
 function renderDetail() {
   $('page-title').textContent = state.summary.name;
@@ -443,8 +443,8 @@ async function pollTest() {
     $('test-replay').hidden = !done;
     if (!done) pollTimer = setTimeout(pollTest, 500);
     else {
-      state = await api(path(eventId));
-      renderTests();
+      const latest = await api(path(eventId));
+      renderTests(latest.tests);
       $('test-history').value = id;
     }
   } catch (e) {
@@ -468,8 +468,8 @@ function selectTest(id) {
 $('test-history').onchange = () => selectTest($('test-history').value);
 $('test-refresh').onclick = async () => {
   try {
-    state = await api(path(eventId));
-    renderTests();
+    const latest = await api(path(eventId));
+    renderTests(latest.tests);
     if (activeTest) await pollTest();
   } catch (e) {
     error(e);
@@ -503,8 +503,8 @@ $('test-form').onsubmit = async (ev) => {
       body: JSON.stringify({ ...input, requestId: testRequest.requestId }),
     });
     testRequest = null;
-    state = await api(path(eventId));
-    renderTests();
+    const latest = await api(path(eventId));
+    renderTests(latest.tests);
     $('test-history').value = executionId;
     selectTest(executionId);
   } catch (e) {

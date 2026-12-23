@@ -1,5 +1,6 @@
 using System.Text.Json;
 using CoinHunter.Contracts;
+using Microsoft.Extensions.Logging;
 
 namespace CoinHunter.Infrastructure.Storage;
 
@@ -90,7 +91,7 @@ public interface ITournamentStore
     Task SetBannerAsync(TournamentBanner? banner, CancellationToken token = default);
     Task<TournamentExecutionIndex?> FindExecutionAsync(Guid executionId, CancellationToken token = default);
     Task<bool> HasExecutionsAsync(CancellationToken token = default);
-    Task<TournamentExecutionIndex[]> PendingAsync(int limit = 32, CancellationToken token = default);
+    Task<TournamentExecutionIndex[]> PendingAsync(int limit = 32, CancellationToken token = default, Guid[]? excludedTournaments = null);
     // Mutations are synchronous and confined to a single tournament transaction.
     // All execution I/O and source copying occur outside that transaction.
     Task<T> ChangeAsync<T>(Guid tournamentId, Func<TournamentState, T> change, CancellationToken token = default);
@@ -105,6 +106,19 @@ internal static class TournamentRecords
     internal static string Json<T>(T value) => JsonSerializer.Serialize(value, Protocol.JsonOptions);
     internal static T Read<T>(string json) => JsonSerializer.Deserialize<T>(json, Protocol.JsonOptions)
         ?? throw new InvalidDataException("Invalid stored tournament record.");
+    internal static TournamentState ReadState(Guid id, string json)
+    {
+        var state = Read<TournamentState>(json);
+        if (state.Plan is null || state.Plan.Id != id || state.Plan.Entries is null || state.Plan.Submissions is null ||
+            state.Plan.Bots is null || state.Plan.Rounds is null || state.Plan.Groups is null || state.Plan.Slots is null ||
+            state.Plan.Maps is null || state.Plan.Fixtures is null || state.Attempts is null ||
+            state.Attempts.Any(attempt => attempt is null) || state.Attempts.Select(attempt => attempt.ExecutionId).Distinct().Count() != state.Attempts.Count ||
+            state.Plan.Submissions.Any(submission => submission is null) ||
+            state.ConfirmedEntries is null || state.SubmissionReceipts is null || state.PrivateMaps is null ||
+            state.Notices is null || state.Decisions is null || state.AssignedEntries is null)
+            throw new InvalidDataException("Incomplete stored tournament record.");
+        return state;
+    }
     internal static void Require([System.Diagnostics.CodeAnalysis.DoesNotReturnIf(false)] bool condition, string message)
     {
         if (!condition) throw new ServiceFault(409, message, "tournament_conflict");
@@ -169,6 +183,13 @@ internal static class TournamentRecords
                 map.Kind is "regular" or "qualifier" or "tiebreak" && map.Map.Revision > 0 &&
                 map.Map.Columns is >= 4 and <= 40 && map.Map.Rows is >= 4 and <= 30 &&
                 map.Map.Tiles.Length == map.Map.Columns * map.Map.Rows, "대회 맵 배정을 확인하세요.");
+        var layouts = new HashSet<(int Columns, int Rows, string Tiles)>();
+        foreach (var assignment in plan.Maps)
+        {
+            var map = assignment.Map;
+            Require(layouts.Add((map.Columns, map.Rows, string.Join(',', map.Tiles))),
+                "같은 크기와 타일 배치의 맵을 여러 차전 또는 결정전에 배정할 수 없습니다.");
+        }
         foreach (var fixture in plan.Fixtures)
         {
             var group = plan.Groups.SingleOrDefault(g => g.Id == fixture.GroupId);
@@ -185,5 +206,23 @@ internal static class TournamentRecords
             if (fixture.Kind == "tiebreak")
                 Require(plan.Fixtures.Count(f => f.MapId == fixture.MapId) == 1, "결정전 전용 맵은 한 차전에만 배정할 수 있습니다.");
         }
+    }
+}
+
+// Scan errors are sampled per record so a damaged event is reported without
+// flooding the logs on every reconciliation pass. Records remain recoverable.
+internal sealed class TournamentReadFailures(ILogger? logger)
+{
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, byte> reported = new();
+    internal static bool IsRecordFailure(Exception error) =>
+        error is JsonException or InvalidDataException or IOException or UnauthorizedAccessException;
+    internal void Report(Guid id, Exception error)
+    {
+        if (reported.TryAdd(id, 0))
+            logger?.LogWarning("Tournament {Id} cannot be read ({ErrorType}). Other tournaments remain available.", id, error.GetType().Name);
+    }
+    internal void Recovered(Guid id)
+    {
+        if (reported.TryRemove(id, out _)) logger?.LogInformation("Tournament {Id} is readable again.", id);
     }
 }

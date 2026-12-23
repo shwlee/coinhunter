@@ -1,3 +1,5 @@
+using System.Globalization;
+using Microsoft.Extensions.Logging;
 using Npgsql;
 using NpgsqlTypes;
 
@@ -5,19 +7,31 @@ namespace CoinHunter.Infrastructure.Storage;
 
 // Reuse Operations' connection pool, transaction lock and uncertain commit
 // semantics. A tournament is its own bounded aggregate; no game log is copied.
-public sealed class PostgreSqlTournamentStore(PostgreSqlAccountStore database) : ITournamentStore
+public sealed class PostgreSqlTournamentStore(PostgreSqlAccountStore database, ILogger? logger = null) : ITournamentStore
 {
     private const string Schema = PostgreSqlMigrations.Schema;
+    private readonly TournamentReadFailures failures = new(logger);
     private static NpgsqlCommand Cmd(NpgsqlConnection connection, NpgsqlTransaction tx, string sql, params object[] values)
     {
         var cmd = new NpgsqlCommand(sql, connection, tx);
         foreach (var value in values) cmd.Parameters.AddWithValue(value);
         return cmd;
     }
-    private static async Task<TournamentState?> Load(NpgsqlConnection connection, NpgsqlTransaction tx, Guid id, CancellationToken token)
+    private async Task<TournamentState?> Load(NpgsqlConnection connection, NpgsqlTransaction tx, Guid id, CancellationToken token)
     {
         await using var cmd = Cmd(connection, tx, $"SELECT payload::text FROM {Schema}.tournaments WHERE id=$1", id);
-        return await cmd.ExecuteScalarAsync(token) is string payload ? TournamentRecords.Read<TournamentState>(payload) : null;
+        if (await cmd.ExecuteScalarAsync(token) is not string payload) return null;
+        try
+        {
+            var state = TournamentRecords.ReadState(id, payload);
+            failures.Recovered(id);
+            return state;
+        }
+        catch (Exception error) when (TournamentReadFailures.IsRecordFailure(error))
+        {
+            failures.Report(id, error);
+            throw;
+        }
     }
     public Task CreateAsync(TournamentPlan plan, CancellationToken token = default, TournamentEventSettings? eventSettings = null) => database.WriteTransaction(async (connection, tx) =>
     {
@@ -42,24 +56,44 @@ public sealed class PostgreSqlTournamentStore(PostgreSqlAccountStore database) :
 
     public Task<TournamentState[]> ListAsync(CancellationToken token = default) => database.ReadTransaction(async (connection, tx) =>
     {
-        await using var cmd = Cmd(connection, tx, $"SELECT payload::text FROM {Schema}.tournaments WHERE jsonb_typeof(payload->'event')='object'");
+        await using var cmd = Cmd(connection, tx, $"SELECT id,payload::text FROM {Schema}.tournaments WHERE jsonb_typeof(payload->'event')='object'");
         await using var reader = await cmd.ExecuteReaderAsync(token);
         var result = new List<TournamentState>();
-        while (await reader.ReadAsync(token)) result.Add(TournamentRecords.Read<TournamentState>(reader.GetString(0)));
+        while (await reader.ReadAsync(token))
+        {
+            var id = reader.GetGuid(0);
+            try
+            {
+                result.Add(TournamentRecords.ReadState(id, reader.GetString(1)));
+                failures.Recovered(id);
+            }
+            catch (Exception error) when (TournamentReadFailures.IsRecordFailure(error)) { failures.Report(id, error); }
+        }
         return result.ToArray();
     });
 
     public Task<Guid[]> DueRegistrationsAsync(DateTimeOffset now, CancellationToken token = default) => database.ReadTransaction(async (connection, tx) =>
     {
         await using var cmd = Cmd(connection, tx, $"""
-            SELECT id FROM {Schema}.tournaments WHERE jsonb_typeof(payload->'event')='object'
+            SELECT id,payload->'plan'->>'submissionDeadline' FROM {Schema}.tournaments WHERE jsonb_typeof(payload->'event')='object'
                 AND payload->'event'->>'closedAt' IS NULL
-                AND (payload->'event'->>'published'='true' OR jsonb_array_length(payload->'plan'->'submissions')>0)
-                AND (payload->'plan'->>'submissionDeadline')::timestamptz <= $1
-            """, now.UtcDateTime);
+                AND (payload->'event'->>'published'='true' OR
+                    CASE WHEN jsonb_typeof(payload->'plan'->'submissions')='array'
+                        THEN jsonb_array_length(payload->'plan'->'submissions')>0 ELSE false END)
+            """);
         await using var reader = await cmd.ExecuteReaderAsync(token);
         var result = new List<Guid>();
-        while (await reader.ReadAsync(token)) result.Add(reader.GetGuid(0));
+        while (await reader.ReadAsync(token))
+        {
+            var id = reader.GetGuid(0);
+            if (reader.IsDBNull(1) || !DateTimeOffset.TryParse(reader.GetString(1), CultureInfo.InvariantCulture,
+                DateTimeStyles.None, out var deadline))
+            {
+                failures.Report(id, new InvalidDataException("Invalid submission deadline."));
+                continue;
+            }
+            if (deadline <= now) result.Add(id);
+        }
         return result.ToArray();
     });
 
@@ -102,15 +136,16 @@ public sealed class PostgreSqlTournamentStore(PostgreSqlAccountStore database) :
             await using var reader = await cmd.ExecuteReaderAsync(token);
             return await reader.ReadAsync(token) ? ReadIndex(reader) : null;
         });
-    public Task<TournamentExecutionIndex[]> PendingAsync(int limit = 32, CancellationToken token = default) =>
+    public Task<TournamentExecutionIndex[]> PendingAsync(int limit = 32, CancellationToken token = default, Guid[]? excludedTournaments = null) =>
         database.ReadTransaction(async (connection, tx) =>
         {
             await using var cmd = Cmd(connection, tx, $"""
                 SELECT tournament_id,fixture_id,execution_id,state,retry_after FROM {Schema}.tournament_execution_refs
                 WHERE (state IN ('reserved','prepared','running','awaiting-records','cancelling') OR finalization_pending)
                 AND (retry_after IS NULL OR retry_after<=now())
+                AND NOT (tournament_id = ANY($2))
                 ORDER BY retry_after NULLS FIRST,reserved_at,execution_id LIMIT $1
-                """, Math.Clamp(limit, 1, 200));
+                """, Math.Clamp(limit, 1, 200), excludedTournaments ?? Array.Empty<Guid>());
             await using var reader = await cmd.ExecuteReaderAsync(token);
             var result = new List<TournamentExecutionIndex>();
             while (await reader.ReadAsync(token)) result.Add(ReadIndex(reader));

@@ -216,15 +216,21 @@ public sealed class TournamentEventService(ITournamentStore store, TournamentCoo
     public async Task<object> Submit(Guid id, Guid user, string nickname, TournamentSubmitRequest input, CancellationToken token)
     {
         Require(input.RequestId != Guid.Empty && input.AlgorithmId != Guid.Empty && input.Revision > 0, "제출 요청을 확인하세요.");
-        var initial = await Get(id, false, token);
-        var previous = TournamentEventTransitions.Receipt(initial, user, input.RequestId, input.AlgorithmId.ToString(), input.Revision);
-        if (previous is not null) return ReceiptView(initial, previous);
-        TournamentEventTransitions.RequireSubmissionOpen(initial, user, DateTimeOffset.UtcNow);
+        await Get(id, false, token);
+        var previous = await store.ChangeAsync(id, state =>
+        {
+            if (state.Event?.Published != true) throw new ServiceFault(404, "대회를 찾을 수 없습니다.");
+            var receipt = TournamentEventTransitions.ReuseSubmission(state, user, input.RequestId,
+                input.AlgorithmId.ToString(), input.Revision, DateTimeOffset.UtcNow);
+            return receipt is null ? null : ReceiptView(state, receipt);
+        }, token);
+        if (previous is not null) return previous;
         var (code, source, language) = await ReadApproved(user, input.AlgorithmId, input.Revision);
         var submissionId = StableId(id.ToString(), user.ToString(), input.RequestId.ToString(), "submission");
         var pinned = await coordinator.FreezeSource(submissionId, source, language, token);
         return await store.ChangeAsync(id, state =>
         {
+            if (state.Event?.Published != true) throw new ServiceFault(404, "대회를 찾을 수 없습니다.");
             var receipt = TournamentEventTransitions.Submit(state, user, nickname, input.RequestId, submissionId,
                 input.AlgorithmId.ToString(), input.Revision, code.Text("name"), language, pinned, DateTimeOffset.UtcNow);
             return ReceiptView(state, receipt);

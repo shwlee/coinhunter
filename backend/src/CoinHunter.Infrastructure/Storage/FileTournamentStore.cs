@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 using System.Text.Json;
+using Microsoft.Extensions.Logging;
 
 namespace CoinHunter.Infrastructure.Storage;
 
@@ -8,16 +9,32 @@ public sealed class FileTournamentStore : ITournamentStore, IDisposable
     private readonly string root;
     private readonly FileStream lease;
     private readonly SemaphoreSlim gate = new(1);
+    private readonly TournamentReadFailures failures;
 
-    public FileTournamentStore(string directory)
+    public FileTournamentStore(string directory, ILogger? logger = null)
     {
+        failures = new(logger);
         root = Path.GetFullPath(directory);
         Directory.CreateDirectory(root);
         lease = new FileStream(Path.Combine(root, ".writer.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
     }
     private string PathFor(Guid id) => Path.Combine(root, id.ToString("N") + ".json");
     private async Task<TournamentState?> Load(Guid id, CancellationToken token) => File.Exists(PathFor(id))
-        ? TournamentRecords.Read<TournamentState>(await File.ReadAllTextAsync(PathFor(id), token)) : null;
+        ? TournamentRecords.ReadState(id, await File.ReadAllTextAsync(PathFor(id), token)) : null;
+    private async Task<TournamentState?> LoadForScan(Guid id, CancellationToken token)
+    {
+        try
+        {
+            var state = await Load(id, token);
+            if (state is not null) failures.Recovered(id);
+            return state;
+        }
+        catch (Exception error) when (TournamentReadFailures.IsRecordFailure(error))
+        {
+            failures.Report(id, error);
+            return null;
+        }
+    }
     private Task Save(TournamentState state) => AtomicFile.Json(PathFor(state.Plan.Id), JsonNode.Parse(TournamentRecords.Json(state))!);
     private async Task<T> Locked<T>(Func<Task<T>> action, CancellationToken token)
     {
@@ -49,7 +66,7 @@ public sealed class FileTournamentStore : ITournamentStore, IDisposable
     public Task<TournamentState[]> ListAsync(CancellationToken token = default) => Locked(async () =>
     {
         var results = new List<TournamentState>();
-        foreach (var id in Ids()) if (await Load(id, token) is { } state) results.Add(state);
+        foreach (var id in Ids()) if (await LoadForScan(id, token) is { } state) results.Add(state);
         return results.ToArray();
     }, token);
 
@@ -77,17 +94,17 @@ public sealed class FileTournamentStore : ITournamentStore, IDisposable
         Locked(async () =>
         {
             foreach (var id in Ids())
-                if ((await Load(id, token))?.Attempts.SingleOrDefault(a => a.ExecutionId == executionId) is { } attempt)
+                if ((await LoadForScan(id, token))?.Attempts.SingleOrDefault(a => a.ExecutionId == executionId) is { } attempt)
                     return TournamentRecords.Index(id, attempt);
             return null;
         }, token);
 
-    public Task<TournamentExecutionIndex[]> PendingAsync(int limit = 32, CancellationToken token = default) =>
+    public Task<TournamentExecutionIndex[]> PendingAsync(int limit = 32, CancellationToken token = default, Guid[]? excludedTournaments = null) =>
         Locked(async () =>
         {
             var pending = new List<(TournamentExecutionIndex Index, DateTimeOffset Reserved)>();
             foreach (var id in Ids())
-                if (await Load(id, token) is { } state)
+                if (excludedTournaments?.Contains(id) != true && await LoadForScan(id, token) is { } state)
                     pending.AddRange(state.Attempts.Where(a => (TournamentRecords.Pending(a) || TournamentRecords.PendingFinalization(a)) &&
                         (a.RetryAfter is null || a.RetryAfter <= DateTimeOffset.UtcNow))
                         .Select(a => (TournamentRecords.Index(id, a), a.ReservedAt)));
@@ -98,7 +115,7 @@ public sealed class FileTournamentStore : ITournamentStore, IDisposable
     public Task<bool> HasExecutionsAsync(CancellationToken token = default) => Locked(async () =>
     {
         foreach (var id in Ids())
-            if ((await Load(id, token))?.Attempts.Count > 0) return true;
+            if ((await LoadForScan(id, token))?.Attempts.Count > 0) return true;
         return false;
     }, token);
 
@@ -114,8 +131,9 @@ public sealed class FileTournamentStore : ITournamentStore, IDisposable
             TournamentRecords.Unique(state.Attempts.Select(a => a.ExecutionId));
             if (added.Count > 0)
                 foreach (var other in Ids().Where(id => id != tournamentId))
-                    TournamentRecords.Require((await Load(other, token))?.Attempts.All(a => !added.Contains(a.ExecutionId)) == true,
-                        "실행 ID가 다른 대회에 이미 등록되었습니다.");
+                    if (await LoadForScan(other, token) is { } otherState)
+                        TournamentRecords.Require(otherState.Attempts.All(a => !added.Contains(a.ExecutionId)),
+                            "실행 ID가 다른 대회에 이미 등록되었습니다.");
             state.Revision++;
             await Save(state);
             return result;

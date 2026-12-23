@@ -11,6 +11,7 @@ using CoinHunter.Operations.Api.Services;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
 
 internal static class TournamentEventChecks
 {
@@ -88,6 +89,30 @@ internal static class TournamentEventChecks
             var id = Guid.NewGuid(); string adminPath = $"/api/admin/tournaments/{id}"; string publicPath = $"/api/tournaments/{id}";
             var now = DateTimeOffset.UtcNow;
             var input = new TournamentSettingsRequest(id, 0, "Event HTTP check", "Private event", now.AddMinutes(-1), now.AddMinutes(5), now.AddHours(1), null);
+            async Task<HttpStatusCode> Raw(HttpClient client, HttpMethod method, string path, string data, bool chunked = false)
+            {
+                using var request = new HttpRequestMessage(method, path) { Content = new StringContent(data, Encoding.UTF8, "application/json") };
+                if (chunked) request.Headers.TransferEncodingChunked = true;
+                using var response = await client.SendAsync(request);
+                return response.StatusCode;
+            }
+            var malformed = "{\"name\":\"" + new string('x', 128 * 1024);
+            foreach (var endpoint in new[] {
+                (HttpMethod.Post, "/api/admin/tournaments"), (HttpMethod.Put, adminPath + "/settings"),
+                (HttpMethod.Put, adminPath + "/publication"), (HttpMethod.Put, adminPath + "/schedule"),
+                (HttpMethod.Post, adminPath + "/tests"), (HttpMethod.Put, "/api/admin/tournaments/banner"),
+                (HttpMethod.Post, adminPath + "/maps") })
+            {
+                Check(await Raw(guest, endpoint.Item1, endpoint.Item2, malformed) == HttpStatusCode.Unauthorized &&
+                    await Raw(first, endpoint.Item1, endpoint.Item2, malformed) == HttpStatusCode.Forbidden,
+                    "An administrator endpoint parsed an unauthorized request body.");
+            }
+            Check(await Raw(guest, HttpMethod.Post, publicPath + "/submissions", malformed) == HttpStatusCode.Unauthorized,
+                "Submission parsed an unauthenticated request body.");
+            Check(await Raw(owner, HttpMethod.Post, "/api/admin/tournaments", malformed) == HttpStatusCode.RequestEntityTooLarge &&
+                await Raw(owner, HttpMethod.Post, "/api/admin/tournaments", malformed, chunked: true) == HttpStatusCode.RequestEntityTooLarge &&
+                await Raw(owner, HttpMethod.Post, "/api/admin/tournaments", "{") == HttpStatusCode.BadRequest,
+                "Administrator JSON body limits or malformed JSON handling failed.");
             await Send(first, HttpMethod.Post, "/api/admin/tournaments", input, HttpStatusCode.Forbidden);
             var created = await Send(owner, HttpMethod.Post, "/api/admin/tournaments", input, HttpStatusCode.Created);
             await Send(guest, HttpMethod.Get, publicPath, expected: HttpStatusCode.Unauthorized);
@@ -103,6 +128,13 @@ internal static class TournamentEventChecks
             var detail = await Send(owner, HttpMethod.Get, adminPath);
             var assignment = new TournamentMapAssignmentRequest("round16", "regular", 1, mapId, mapRevision, false, false, 42);
             detail = await Send(owner, HttpMethod.Put, adminPath + "/schedule", new { expectedRevision = detail["revision"]!.GetValue<long>(), assignments = new[] { assignment } });
+            var duplicateMap = await Send(owner, HttpMethod.Post, adminPath + "/maps",
+                new { name = "different id, same tiles", description = "", columns = 6, rows = 6, tiles = cells, settings = defaults });
+            detail = await Send(owner, HttpMethod.Get, adminPath);
+            var duplicateAssignment = assignment with { Round = "quarterfinal", MapId = duplicateMap["map"].Text("id"), Revision = duplicateMap["map"].Int("revision"), Seed = 99 };
+            await Send(owner, HttpMethod.Put, adminPath + "/schedule",
+                new { expectedRevision = detail["revision"]!.GetValue<long>(), assignments = new[] { assignment, duplicateAssignment } }, HttpStatusCode.Conflict);
+            Check((await store.GetAsync(id))!.Plan.Maps.Length == 1, "Duplicate terrain changed the saved schedule.");
             detail = await Send(owner, HttpMethod.Put, adminPath + "/publication", new { published = true, expectedRevision = detail["revision"]!.GetValue<long>() });
             var publicDetail = await Send(first, HttpMethod.Get, publicPath);
             Check(!publicDetail.ToJsonString().Contains(mapId) && !publicDetail.ToJsonString().Contains("secret-map-name") && !publicDetail.ToJsonString().Contains("tiles"), "Public event exposed private map data.");
@@ -126,9 +158,18 @@ internal static class TournamentEventChecks
             var receipts = await Task.WhenAll(Send(first, HttpMethod.Post, publicPath + "/submissions", a), Send(second, HttpMethod.Post, publicPath + "/submissions", b));
             var aReceipt = receipts[0]["submission"]!; var bReceipt = receipts[1]["submission"]!;
             Check(aReceipt["submissionOrder"]!.GetValue<long>() != bReceipt["submissionOrder"]!.GetValue<long>() && bReceipt.Text("language") == "csharp", "Concurrent submissions lost their receipt order or C# metadata.");
+            var duplicate = a with { RequestId = Guid.NewGuid() };
+            var frozenCount = Directory.GetFiles(Path.Combine(settings.DataRoot, "tournament-sources")).Length;
+            var duplicates = await Task.WhenAll(Send(first, HttpMethod.Post, publicPath + "/submissions", duplicate),
+                Send(first, HttpMethod.Post, publicPath + "/submissions", a with { RequestId = Guid.NewGuid() }));
+            Check(duplicates.All(reply => JsonNode.DeepEquals(reply["submission"], aReceipt)) &&
+                Directory.GetFiles(Path.Combine(settings.DataRoot, "tournament-sources")).Length == frozenCount,
+                "Same-version submissions changed their receipt or copied the code again.");
             var replacement = Submission(replacementCode);
             var changed = (await Send(first, HttpMethod.Post, publicPath + "/submissions", replacement))["submission"]!;
             var old = (await Send(first, HttpMethod.Post, publicPath + "/submissions", a))["submission"]!;
+            var alias = (await Send(first, HttpMethod.Post, publicPath + "/submissions", duplicate))["submission"]!;
+            Check(JsonNode.DeepEquals(alias, old), "A retried alias after replacement changed the current submission.");
             Check(old.Text("id") == aReceipt.Text("id") && !old.Bool("current") && old["submissionOrder"]!.GetValue<long>() == aReceipt["submissionOrder"]!.GetValue<long>() &&
                 changed["submissionOrder"]!.GetValue<long>() > aReceipt["submissionOrder"]!.GetValue<long>(), "Replayed submission changed the selected code or receipt order.");
             await Send(first, HttpMethod.Post, publicPath + $"/submissions/{changed.Text("id")}/confirm", new { });
@@ -138,30 +179,72 @@ internal static class TournamentEventChecks
 
             await Send(owner, HttpMethod.Put, adminPath + $"/maps/{mapId}/draft", new { name = "secret-map-v2", description = "", columns = 6,
                 rows = 6, tiles = cells, settings = defaults, expectedRevision = mapRevision });
-            var trial = new TournamentTestRequest(Guid.NewGuid(), Guid.Parse(ownCode.Text("id")), ownCode.Int("revision"), mapId, mapRevision, 4, 0, "pengko", false, false, 123);
-            var trialReply = await Send(owner, HttpMethod.Post, adminPath + "/tests", trial, HttpStatusCode.Accepted);
-            var executionId = Guid.Parse(trialReply.Text("executionId"));
-            Check((await Send(owner, HttpMethod.Post, adminPath + "/tests", trial, HttpStatusCode.Accepted)).Text("executionId") == executionId.ToString(), "Test reservation retry duplicated the execution.");
-            await Send(first, HttpMethod.Get, adminPath + $"/tests/{executionId}", expected: HttpStatusCode.Forbidden);
-            await Send(first, HttpMethod.Get, adminPath + $"/tests/{executionId}/recording", expected: HttpStatusCode.Forbidden);
-            using (var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60)))
-                while (!(await store.GetAsync(id))!.Attempts.Any(t => t.ExecutionId == executionId && t.State == "test-finished" && t.FinalizationComplete))
-                { await coordinator.Reconcile(deadline.Token); await Task.Delay(150, deadline.Token); }
-            var trialResult = await Send(owner, HttpMethod.Get, adminPath + $"/tests/{executionId}");
-            Check(trialResult.Text("state") == "test-finished" && (await store.GetAsync(id))!.Decisions.Count == 0 &&
-                !(await Send(first, HttpMethod.Get, publicPath)).ToJsonString().Contains(executionId.ToString()), "A private trial affected or leaked into public event results.");
-            Check((await gateway.Record(executionId, default))?.Registration.Request.Map.Revision == mapRevision,
-                "The trial did not retain the assigned map revision after a private draft edit.");
-            using var recording = await owner.GetAsync(adminPath + $"/tests/{executionId}/recording");
-            Check(recording.IsSuccessStatusCode && (await recording.Content.ReadAsStringAsync()).Contains("finished"), "Administrator could not retrieve the trial replay record.");
+            // Damage a different event in this isolated test store, then prove
+            // reservation, polling, result adoption and registration close still work.
+            var damagedPath = Path.Combine(settings.DataRoot, "tournaments", otherId.ToString("N") + ".json");
+            await using var connection = postgres is null ? null : new NpgsqlConnection(Environment.GetEnvironmentVariable("COINHUNTER_TEST_POSTGRESQL"));
+            string original;
+            if (connection is null)
+            {
+                original = await File.ReadAllTextAsync(damagedPath);
+                await File.WriteAllTextAsync(damagedPath, "{truncated");
+            }
+            else
+            {
+                await connection.OpenAsync();
+                await using var read = new NpgsqlCommand("SELECT payload::text FROM coinhunter_operations.tournaments WHERE id=$1", connection);
+                read.Parameters.AddWithValue(otherId);
+                original = (string)(await read.ExecuteScalarAsync())!;
+                await using var damage = new NpgsqlCommand("""
+                    UPDATE coinhunter_operations.tournaments
+                    SET payload=jsonb_set(payload,'{plan,submissionDeadline}','"invalid-date"'::jsonb)
+                    WHERE id=$1
+                    """, connection);
+                damage.Parameters.AddWithValue(otherId);
+                await damage.ExecuteNonQueryAsync();
+            }
+            try
+            {
+                Check((await store.ListAsync()).Any(state => state.Plan.Id == id) &&
+                    !(await store.ListAsync()).Any(state => state.Plan.Id == otherId),
+                    "A damaged tournament prevented listing an intact tournament.");
+                var trial = new TournamentTestRequest(Guid.NewGuid(), Guid.Parse(ownCode.Text("id")), ownCode.Int("revision"), mapId, mapRevision, 4, 0, "pengko", false, false, 123);
+                var trialReply = await Send(owner, HttpMethod.Post, adminPath + "/tests", trial, HttpStatusCode.Accepted);
+                var executionId = Guid.Parse(trialReply.Text("executionId"));
+                Check((await Send(owner, HttpMethod.Post, adminPath + "/tests", trial, HttpStatusCode.Accepted)).Text("executionId") == executionId.ToString(), "Test reservation retry duplicated the execution.");
+                await Send(first, HttpMethod.Get, adminPath + $"/tests/{executionId}", expected: HttpStatusCode.Forbidden);
+                await Send(first, HttpMethod.Get, adminPath + $"/tests/{executionId}/recording", expected: HttpStatusCode.Forbidden);
+                using (var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60)))
+                    while (!(await store.GetAsync(id))!.Attempts.Any(t => t.ExecutionId == executionId && t.State == "test-finished" && t.FinalizationComplete))
+                    { await coordinator.Reconcile(deadline.Token); await Task.Delay(150, deadline.Token); }
+                var trialResult = await Send(owner, HttpMethod.Get, adminPath + $"/tests/{executionId}");
+                Check(trialResult.Text("state") == "test-finished" && (await store.GetAsync(id))!.Decisions.Count == 0 &&
+                    !(await Send(first, HttpMethod.Get, publicPath)).ToJsonString().Contains(executionId.ToString()), "A private trial affected or leaked into public event results.");
+                Check((await gateway.Record(executionId, default))?.Registration.Request.Map.Revision == mapRevision,
+                    "The trial did not retain the assigned map revision after a private draft edit.");
+                using var recording = await owner.GetAsync(adminPath + $"/tests/{executionId}/recording");
+                Check(recording.IsSuccessStatusCode && (await recording.Content.ReadAsStringAsync()).Contains("finished"), "Administrator could not retrieve the trial replay record.");
 
-            await store.ChangeAsync(id, s => { s.Plan = s.Plan with { SubmissionDeadline = DateTimeOffset.UtcNow.AddMilliseconds(200) }; return true; });
-            using (var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
-                while ((await store.GetAsync(id))!.Event!.ClosedAt is null) { await coordinator.Reconcile(deadline.Token); await Task.Delay(100, deadline.Token); }
-            await Send(second, HttpMethod.Post, publicPath + "/submissions", Submission(secondCode), HttpStatusCode.Conflict);
-            var closed = await Send(second, HttpMethod.Get, publicPath);
-            Check(closed["tournament"].Text("status") == "cancelled" && closed["submission"].Bool("confirmed") &&
-                (await store.GetAsync(id))!.ConfirmedEntries.Count == 2, "Deadline did not lock the final versions or apply the 8-player minimum.");
+                await store.ChangeAsync(id, s => { s.Plan = s.Plan with { SubmissionDeadline = DateTimeOffset.UtcNow.AddMilliseconds(200) }; return true; });
+                using (var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
+                    while ((await store.GetAsync(id))!.Event!.ClosedAt is null) { await coordinator.Reconcile(deadline.Token); await Task.Delay(100, deadline.Token); }
+                await Send(second, HttpMethod.Post, publicPath + "/submissions", Submission(secondCode), HttpStatusCode.Conflict);
+                var closed = await Send(second, HttpMethod.Get, publicPath);
+                Check(closed["tournament"].Text("status") == "cancelled" && closed["submission"].Bool("confirmed") &&
+                    (await store.GetAsync(id))!.ConfirmedEntries.Count == 2, "Deadline did not lock the final versions or apply the 8-player minimum.");
+            }
+            finally
+            {
+                if (connection is null) await File.WriteAllTextAsync(damagedPath, original);
+                else
+                {
+                    await using var restore = new NpgsqlCommand("UPDATE coinhunter_operations.tournaments SET payload=$2::jsonb WHERE id=$1", connection);
+                    restore.Parameters.AddWithValue(otherId);
+                    restore.Parameters.AddWithValue(original);
+                    await restore.ExecuteNonQueryAsync();
+                }
+            }
+            Check((await store.ListAsync()).Any(state => state.Plan.Id == otherId), "A repaired tournament did not rejoin the store.");
             Check(GoogleAuthentication.IsDestination($"/events/{id}") && GoogleAuthentication.IsDestination($"/admin/tournaments/{id}/maps/editor") &&
                 !GoogleAuthentication.IsDestination("//example.com") && !GoogleAuthentication.IsDestination($"/events/{id}/../admin"), "OAuth return destination accepted an unsafe path or lost the event link.");
         }

@@ -13,6 +13,7 @@ public sealed class TournamentCoordinator(ITournamentStore store, ITournamentExe
     private readonly FileSourceStore frozen = new(Path.Combine(settings.DataRoot, "tournament-sources"), preserveLanguageExtension: true);
     private readonly FileSourceStore exchange = new(settings.ExchangeRoot);
     private readonly int maxRetries = Math.Clamp(configuration.GetValue("Backend:Tournaments:AutomaticRecoveryRetries", 1), 0, 3);
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, DateTimeOffset> executionReadRetries = new();
 
     public async Task<SourceReference> FreezeSource(Guid id, SourceReference source, string language, CancellationToken token = default)
     {
@@ -85,11 +86,14 @@ public sealed class TournamentCoordinator(ITournamentStore store, ITournamentExe
 
     public async Task Reconcile(CancellationToken token)
     {
-        foreach (var id in await store.DueRegistrationsAsync(DateTimeOffset.UtcNow, token))
-            await store.ChangeAsync(id, state => TournamentEventTransitions.Close(state, DateTimeOffset.UtcNow), token);
+        await CloseDueRegistrations(token);
         if (!await store.HasExecutionsAsync(token)) return;
-        foreach (var item in await store.PendingAsync(token: token))
+        var now = DateTimeOffset.UtcNow;
+        foreach (var retry in executionReadRetries)
+            if (retry.Value <= now) executionReadRetries.TryRemove(retry.Key, out _);
+        foreach (var item in await store.PendingAsync(token: token, excludedTournaments: executionReadRetries.Keys.ToArray()))
         {
+            if (executionReadRetries.TryGetValue(item.TournamentId, out var retryAfter) && retryAfter > DateTimeOffset.UtcNow) continue;
             try { await ReconcileAttempt(item, token); }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
             catch (Exception error)
@@ -109,6 +113,9 @@ public sealed class TournamentCoordinator(ITournamentStore store, ITournamentExe
                 catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
                 catch (Exception storageError)
                 {
+                    // A damaged aggregate may have many pending execution refs.
+                    // Release the next polling batch to other tournaments.
+                    executionReadRetries[item.TournamentId] = DateTimeOffset.UtcNow.AddSeconds(3);
                     logger.LogWarning("Tournament execution {Id} retry state could not be persisted ({ErrorType}).", item.ExecutionId, storageError.GetType().Name);
                 }
             }
@@ -127,6 +134,27 @@ public sealed class TournamentCoordinator(ITournamentStore store, ITournamentExe
             catch (Exception error)
             {
                 logger.LogWarning("Tournament result notice {Id} remains pending ({ErrorType}).", notice.NotificationId, error.GetType().Name);
+            }
+        }
+    }
+
+    private async Task CloseDueRegistrations(CancellationToken token)
+    {
+        Guid[] due;
+        try { due = await store.DueRegistrationsAsync(DateTimeOffset.UtcNow, token); }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+        catch (Exception error)
+        {
+            logger.LogWarning("Tournament registration scan will retry ({ErrorType}).", error.GetType().Name);
+            return;
+        }
+        foreach (var id in due)
+        {
+            try { await store.ChangeAsync(id, state => TournamentEventTransitions.Close(state, DateTimeOffset.UtcNow), token); }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+            catch (Exception error)
+            {
+                logger.LogWarning("Tournament {Id} registration closure will retry ({ErrorType}).", id, error.GetType().Name);
             }
         }
     }

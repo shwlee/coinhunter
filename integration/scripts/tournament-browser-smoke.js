@@ -30,6 +30,45 @@ try {
   await admin.waitForURL(/\/admin\/tournaments\/[0-9a-f-]{36}$/);
   const eventUrl = admin.url(),
     id = eventUrl.split('/').pop();
+  await admin.locator('#description').waitFor();
+  const eventApi = `/api/admin/tournaments/${id}`;
+  await admin.evaluate(async (eventApi) => {
+    const current = await (await fetch(eventApi)).json();
+    const { id, name, opensAt, submissionDeadline, startsAt, capacity } = current.summary;
+    const response = await fetch(`${eventApi}/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id,
+        name,
+        opensAt,
+        submissionDeadline,
+        startsAt,
+        capacity,
+        description: 'Updated by another administrator',
+        expectedRevision: current.revision,
+      }),
+    });
+    if (!response.ok) throw new Error(await response.text());
+  }, eventApi);
+  const [testRefresh] = await Promise.all([
+    admin.waitForResponse((response) => response.url() === base + eventApi),
+    admin.click('#test-refresh'),
+  ]);
+  await testRefresh.finished();
+  await admin.fill('#name', 'Stale administrator edit');
+  const [conflict] = await Promise.all([
+    admin.waitForResponse((response) => response.url() === base + eventApi + '/settings'),
+    admin.locator('#settings-form button[type=submit]').click(),
+  ]);
+  assert.equal(conflict.status(), 409);
+  const preserved = await admin.evaluate(
+    async (eventApi) => (await fetch(eventApi)).json(),
+    eventApi,
+  );
+  assert.equal(preserved.summary.name, 'Browser tournament');
+  assert.equal(preserved.summary.description, 'Updated by another administrator');
+  await admin.reload();
   await admin.click('#new-map');
   await admin.waitForURL('**/maps/editor');
   const map = {
