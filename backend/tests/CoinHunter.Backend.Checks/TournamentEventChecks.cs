@@ -47,6 +47,7 @@ internal static class TournamentEventChecks
         web.Services.AddSingleton<SessionService>(); web.Services.AddSingleton<GoogleAuthentication>();
         web.Services.AddSingleton<IGoogleIdentityVerifier, GoogleIdentityVerifier>(); web.Services.AddSingleton<RequestInput>();
         web.Services.AddSingleton<AlgorithmValidationService>(); web.Services.AddSingleton<MatchService>(); web.Services.AddSingleton<TournamentEventService>();
+        web.Services.AddSingleton<TournamentSpectatingService>(); web.Services.AddSingleton<StreamAdmission>();
         web.Services.AddHttpClient("execution", c => c.Timeout = TimeSpan.FromSeconds(120));
         web.Services.AddHttpClient("execution-candidate-validation", c => c.Timeout = TimeSpan.FromSeconds(120));
         await using var app = web.Build(); app.UseBackendFoundation(settingsHttp); await app.StartAsync();
@@ -220,6 +221,12 @@ internal static class TournamentEventChecks
                 var trialResult = await Send(owner, HttpMethod.Get, adminPath + $"/tests/{executionId}");
                 Check(trialResult.Text("state") == "test-finished" && (await store.GetAsync(id))!.Decisions.Count == 0 &&
                     !(await Send(first, HttpMethod.Get, publicPath)).ToJsonString().Contains(executionId.ToString()), "A private trial affected or leaked into public event results.");
+                var publicGames = await Send(first, HttpMethod.Get, publicPath + "/games?state=completed");
+                Check(publicGames.Int("total") == 0 && (await Send(first, HttpMethod.Get, publicPath + "/bracket"))["rounds"]!.AsArray().Count == 0,
+                    "Private trial or unconfirmed bracket was listed to a public viewer.");
+                foreach (var suffix in new[] { "", "/events", "/replay" })
+                    await Send(first, HttpMethod.Get, publicPath + $"/games/{executionId}" + suffix, expected: HttpStatusCode.NotFound);
+                await Send(guest, HttpMethod.Get, publicPath + "/games?state=live", expected: HttpStatusCode.Unauthorized);
                 Check((await gateway.Record(executionId, default))?.Registration.Request.Map.Revision == mapRevision,
                     "The trial did not retain the assigned map revision after a private draft edit.");
                 using var recording = await owner.GetAsync(adminPath + $"/tests/{executionId}/recording");
@@ -245,7 +252,8 @@ internal static class TournamentEventChecks
                 }
             }
             Check((await store.ListAsync()).Any(state => state.Plan.Id == otherId), "A repaired tournament did not rejoin the store.");
-            Check(GoogleAuthentication.IsDestination($"/events/{id}") && GoogleAuthentication.IsDestination($"/admin/tournaments/{id}/maps/editor") &&
+            Check(GoogleAuthentication.IsDestination($"/events/{id}") && GoogleAuthentication.IsDestination($"/events/{id}/games/{Guid.NewGuid()}") &&
+                !GoogleAuthentication.IsDestination($"/events/{id}/games/../admin") && GoogleAuthentication.IsDestination($"/admin/tournaments/{id}/maps/editor") &&
                 !GoogleAuthentication.IsDestination("//example.com") && !GoogleAuthentication.IsDestination($"/events/{id}/../admin"), "OAuth return destination accepted an unsafe path or lost the event link.");
         }
         finally { await app.StopAsync(); }

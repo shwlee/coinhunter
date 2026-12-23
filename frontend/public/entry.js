@@ -6,7 +6,7 @@ const status = (message) => {
 const requested = new URLSearchParams(location.search).get('next');
 // Only application destinations are accepted, never URLs supplied by a caller.
 const eventPath =
-  /^\/(?:events\/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}|admin\/tournaments\/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}(?:\/maps\/editor)?)$/i;
+  /^\/(?:events\/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}(?:\/games\/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})?|admin\/tournaments\/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}(?:\/maps\/editor)?)$/i;
 const next =
   [
     '/',

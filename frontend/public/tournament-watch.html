@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>대회 경기 관전 · Coin Hunter</title>
+    <link rel="icon" href="/coin-hunter-icon.svg" />
+    <link rel="stylesheet" href="/entry.css" />
+    <link rel="stylesheet" href="/tournament.css" />
+    <script type="module" src="/tournament-watch.js"></script>
+  </head>
+  <body>
+    <header>
+      <a class="brand" href="/"><img src="/coin-hunter-icon.svg" alt="" />COIN HUNTER</a>
+      <div id="account-bar"></div>
+    </header>
+    <main class="tournament-main watch-main">
+      <a class="back-link" id="watch-back" href="/events">← 대회 페이지</a>
+      <div class="watch-heading">
+        <h1 id="watch-title">경기 관전</h1>
+        <span id="watch-state" class="event-chip">불러오는 중</span>
+      </div>
+      <p id="watch-feedback" role="status"></p>
+      <section id="watch-result" class="event-card spectator-panel" hidden>
+        <h2>확정 경기 결과</h2>
+        <div id="watch-final-scores" class="watch-scores"></div>
+      </section>
+      <div class="watch-arena event-card">
+        <div class="event-actions watch-toolbar">
+          <span id="watch-mode" class="event-chip">실시간</span>
+          <strong id="watch-clock"></strong>
+        </div>
+        <div id="watch-scores" class="watch-scores"></div>
+        <div class="watch-board">
+          <p id="board-waiting">공식 경기가 시작되면 게임판이 표시됩니다.</p>
+          <canvas id="watch-board" aria-label="공식 경기 게임판" hidden></canvas>
+        </div>
+        <div id="replay-controls" class="replay-controls" hidden>
+          <div class="replay-time">
+            <span id="replay-current">0:00</span><span id="replay-duration">0:00</span>
+          </div>
+          <input
+            id="replay-timeline"
+            type="range"
+            min="0"
+            max="0"
+            value="0"
+            step="1"
+            aria-label="리플레이 타임라인"
+          />
+          <div class="event-actions">
+            <button id="replay-start" type="button" class="secondary" title="처음으로">처음</button>
+            <button id="replay-play" type="button">재생</button>
+            <button id="replay-end" type="button" class="secondary" title="마지막으로">
+              마지막
+            </button>
+          </div>
+        </div>
+      </div>
+    </main>
+  </body>
+</html>

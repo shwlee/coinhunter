@@ -71,6 +71,56 @@
           <p id="main-summary-progress"></p>
           <p id="main-summary-result"></p>
         </section>
+        <section class="event-card spectator-panel" id="qualification-list" hidden>
+          <h2>예선 참가자 및 선발 결과</h2>
+          <div class="event-table-wrap">
+            <table class="event-table">
+              <thead>
+                <tr>
+                  <th>참가자</th>
+                  <th>알고리즘</th>
+                  <th>점수</th>
+                  <th>순위</th>
+                  <th>판정</th>
+                  <th>경기</th>
+                </tr>
+              </thead>
+              <tbody id="qualification-list-rows"></tbody>
+            </table>
+          </div>
+          <div class="spectator-pagination">
+            <button id="qualification-list-prev" class="secondary" type="button">이전</button>
+            <span id="qualification-list-page"></span>
+            <button id="qualification-list-next" class="secondary" type="button">다음</button>
+          </div>
+        </section>
+        <section class="event-card spectator-panel" id="public-bracket" hidden>
+          <div class="event-actions">
+            <h2>본선 대진표</h2>
+            <a id="my-bracket-link" class="event-button-link" hidden>내 대진 보기</a>
+          </div>
+          <div id="bracket-rounds" class="bracket-rounds"></div>
+        </section>
+        <section id="public-games" class="event-detail-grid spectator-panel" hidden>
+          <section class="event-card">
+            <h2>진행 중인 경기 <span class="event-chip" id="live-count"></span></h2>
+            <div id="live-games" class="spectator-games"></div>
+            <div class="spectator-pagination">
+              <button id="live-prev" class="secondary" type="button">이전</button>
+              <span id="live-page"></span>
+              <button id="live-next" class="secondary" type="button">다음</button>
+            </div>
+          </section>
+          <section class="event-card">
+            <h2>완료된 경기 <span class="event-chip" id="completed-count"></span></h2>
+            <div id="completed-games" class="spectator-games"></div>
+            <div class="spectator-pagination">
+              <button id="completed-prev" class="secondary" type="button">이전</button>
+              <span id="completed-page"></span>
+              <button id="completed-next" class="secondary" type="button">다음</button>
+            </div>
+          </section>
+        </section>
       </section>
     </main>
   </body>

@@ -20,7 +20,7 @@
 | 6 | 대회 페이지·중계·리플레이 연결 | 3단계부터 화면 개발, 4·5단계 결과와 통합 |
 | 7 | 대회 운영 리허설과 배포 검증 | 1~6단계 |
 
-1단계 계측 구현과 혼합 경기 검증, 2-A 게임 DB 기반 및 기존 경기 가져오기, 2-B 신규 경기의 비동기 적재·복구·조회·통지 조회, 2-C 대회 운영 데이터와 공식 결과 반영, 3단계 대회 설정·비공개 맵·참가 접수, 4단계 예선 선발과 본선 대진 편성, 5단계 본선 진행·결정전·다음 조 배정을 구현했다. 다음은 6단계 대회 페이지·중계·리플레이 연결이다. 각 단계는 아래 완료 기준으로 개별 검토하며 마지막에는 실제 두 언어와 PostgreSQL을 함께 사용한다.
+1단계 계측 구현과 혼합 경기 검증, 2-A 게임 DB 기반 및 기존 경기 가져오기, 2-B 신규 경기의 비동기 적재·복구·조회·통지 조회, 2-C 대회 운영 데이터와 공식 결과 반영, 3단계 대회 설정·비공개 맵·참가 접수, 4단계 예선 선발과 본선 대진 편성, 5단계 본선 진행·결정전·다음 조 배정, 6단계 대회 페이지·중계·리플레이 연결을 구현했다. 다음은 7단계 대회 운영 리허설과 배포 검증이다. 각 단계는 아래 완료 기준으로 개별 검토하며 마지막에는 실제 두 언어와 PostgreSQL을 함께 사용한다.
 
 ## 1단계 · 공식 호출시간을 두 언어에서 같은 경계로 측정
 
@@ -260,7 +260,7 @@ flowchart LR
 - [backend/src/CoinHunter.Operations.Api/Controllers/MatchesController.cs](../backend/src/CoinHunter.Operations.Api/Controllers/MatchesController.cs)
 - [integration/test/match-lifecycle.test.js](../integration/test/match-lifecycle.test.js)
 
-## 6단계 · 대회 페이지·중계·리플레이 연결
+## 6단계 · 대회 페이지·중계·리플레이 연결 · 구현 완료
 
 담당: FE · 운영 조회 API / 의존: 3단계부터 화면 개발, 4·5단계 결과와 통합
 
@@ -275,8 +275,24 @@ flowchart LR
 - 참가자와 관람자가 ‘65명 중 48명 완료’에서 예선 결과, 내 대진, 결승 리플레이로 이동한다. 휴대폰에서도 각 조와 진출 근거를 확인할 수 있다.
 - 라이브 재접속 시 현재 경기로 복귀한다. 완료 리플레이의 처음·중간·끝으로 이동해 점수와 보드가 일치하는지 확인한다. 미래 차전 데이터는 페이지와 응답에 없어야 한다.
 
+### 구현 내용
+
+이벤트 상세 페이지에서는 예선 참가자와 선발 결과, 라운드별 본선 대진표, 조별 실참가자·봇·점수·진출 순위와 판정 근거를 조회한다. 로그인 계정이 포함된 조와 출전 자리를 강조하고 다음 조의 배정 위치를 연결한다. 예선 명단과 진행 중인 경기 및 완료된 경기 목록은 각각 10건 단위로 페이징한다. 대진표의 경기 링크와 목록은 고유 관전 주소 `/events/{대회 ID}/games/{실행 ID}`로 연결되며 직접 주소의 로그인 복귀를 지원한다.
+
+실시간 관전은 운영 BE의 인증·대회 게시·공식 실행 소속 검사를 통과한 연결에서 SSE로 최신 보드를 받는다. 실행 호스트의 실제 시작 이후 생성된 보드만 전달하며, 스트림에서 계정과 대회 상태를 주기적으로 재검사한다. 준비 중 맵, 관리자 시험 실행, 무효 경기, 사용자 코드·디버그 로그·실행 프로세스 정보는 공용 응답에 포함하지 않는다. 관전과 일반 게임 플레이는 동일한 캐릭터·코인·보드 렌더러를 사용한다.
+
+완료된 공용 리플레이는 운영 DB가 채택한 공식 실행 ID 및 결과 버전을 확인하고 게임 DB의 공식 실행 등록 정보와 최종 점수를 대조한다. 실행 호스트는 기존 경기 JSONL에서 시작·행동 시작·정산·게임판 변경·종료 시점의 오프셋 인덱스를 생성한다. 최초 인덱스 생성은 브라우저 연결에 의존하지 않으며, 필요한 프레임을 한 번에 최대 40개씩 시간 또는 프레임 위치로 읽는다. 사용자는 재생·일시정지·처음·마지막·타임라인 이동을 사용할 수 있다. 관전 중에는 되감기 기능이 노출되지 않는다. 실행 호스트의 파일 기반 경기 저널과 운영 DB의 공식 채택 참조를 이용하며 DB 스키마 v9를 사용한다.
+
+파일 모드와 독립 PostgreSQL 테스트 DB에서 대회 검증 각각 222건을 통과했다. 실제 혼합 언어 경기의 처음·중간·종료 리플레이 프레임과 채택된 최종 점수를 대조했으며 비공개 시험 경기의 관전·기록 요청을 거부하는 것을 검증했다. 브라우저에서는 실제 8인 본선 경기와 실시간 관전 재접속, 결승 리플레이의 타임라인 이동·최종 점수, 모바일 대진표, 관전 주소 로그인 복귀 및 65인 예선 진행 중 참가자 목록의 10건 단위 페이징을 확인했다. 재생 구간·표시 시각·정적 파일 단위 검증 7건과 기존 일반 게임 두 맵의 모션 브라우저 검증도 통과했다.
+
 ### 현재 저장소의 시작 지점
 
+- [backend/src/CoinHunter.Operations.Api/Controllers/TournamentSpectatingController.cs](../backend/src/CoinHunter.Operations.Api/Controllers/TournamentSpectatingController.cs)
+- [backend/src/CoinHunter.Operations.Api/Services/TournamentSpectatingService.cs](../backend/src/CoinHunter.Operations.Api/Services/TournamentSpectatingService.cs)
+- [backend/src/CoinHunter.Execution.Host/Services/GameReplayReader.cs](../backend/src/CoinHunter.Execution.Host/Services/GameReplayReader.cs)
+- [frontend/public/tournament-watch.js](../frontend/public/tournament-watch.js)
+- [frontend/public/replay-player.js](../frontend/public/replay-player.js)
+- [frontend/public/board-renderer.js](../frontend/public/board-renderer.js)
 - [frontend/public/home.html](../frontend/public/home.html)
 - [frontend/public/entry.js](../frontend/public/entry.js)
 - [backend/node/src/execution/engine-host.js](../backend/node/src/execution/engine-host.js)

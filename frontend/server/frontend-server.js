@@ -194,17 +194,22 @@ export function createFrontendServer({ operationsUrl, publicUrl }) {
       const eventIdPattern =
         '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}';
       const eventPage = new RegExp(`^/events/${eventIdPattern}$`).test(path);
+      const eventGamePage = new RegExp(`^/events/${eventIdPattern}/games/${eventIdPattern}$`).test(
+        path,
+      );
       const adminEventPage = new RegExp(`^/admin/tournaments/${eventIdPattern}$`).test(path);
       const eventMapEditor = new RegExp(`^/admin/tournaments/${eventIdPattern}/maps/editor$`).test(
         path,
       );
       const assetPath = eventPage
         ? '/events'
-        : adminEventPage
-          ? '/admin/tournaments'
-          : eventMapEditor
-            ? '/admin/maps/editor'
-            : path;
+        : eventGamePage
+          ? '/events/watch'
+          : adminEventPage
+            ? '/admin/tournaments'
+            : eventMapEditor
+              ? '/admin/maps/editor'
+              : path;
       if (req.method !== 'GET' || !assets.has(assetPath)) {
         json(res, 404, '페이지를 찾을 수 없습니다.');
         return;
@@ -215,7 +220,15 @@ export function createFrontendServer({ operationsUrl, publicUrl }) {
         ['/admin.js', '/map-editor.js', '/map-management.js', '/tournament-admin.js'].includes(
           path,
         );
-      if (path === '/' || path === '/editor' || path === '/events' || eventPage || admin) {
+      if (
+        path === '/' ||
+        path === '/editor' ||
+        path === '/events' ||
+        eventPage ||
+        eventGamePage ||
+        path === '/events/watch' ||
+        admin
+      ) {
         const current = await session(req);
         if (!current.user) {
           res.writeHead(302, {

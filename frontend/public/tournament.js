@@ -19,6 +19,268 @@ let detail,
   codes = [],
   pending,
   busy = false;
+const pages = { live: 1, completed: 1, 'qualification-list': 1 };
+const pageRequests = {};
+const roundNames = {
+  qualifier: '예선',
+  round16: '16강',
+  quarterfinal: '8강',
+  semifinal: '4강',
+  final: '결승',
+};
+const gameStates = {
+  reserved: '준비 대기',
+  prepared: '준비 중',
+  running: '진행 중',
+  'awaiting-records': '결과 기록 중',
+  cancelling: '복구 확인 중',
+  accepted: '결과 확정',
+  waiting: '대기',
+  'waiting-start': '시작 대기',
+  regular: '정규 차전 진행',
+  tiebreak: '결정전',
+  'timing-missing': '판정 대기',
+  'needs-review': '관리자 확인',
+  confirmed: '진출 확정',
+  invalid: '재실행 대기',
+};
+const bases = {
+  score: '정규 점수',
+  'tiebreak-score': '결정전 점수',
+  'tiebreak-time': '호출시간 합',
+  'submission-order': '접수 순번',
+};
+const gamePath = (executionId) => `/events/${id}/games/${executionId}`;
+function node(tag, text, className) {
+  const element = document.createElement(tag);
+  if (text !== undefined) element.textContent = text;
+  if (className) element.className = className;
+  return element;
+}
+function gameLink(executionId, text) {
+  const link = node('a', text, 'event-button-link');
+  link.href = gamePath(executionId);
+  return link;
+}
+function playerName(player) {
+  return player.bot
+    ? player.nickname
+    : `${player.nickname} · ${player.algorithmName} · ${player.language === 'csharp' ? 'C#' : 'JS'}`;
+}
+function renderGameList(kind, data) {
+  const host = $(kind + '-games');
+  $(kind + '-count').textContent = data.total;
+  host.replaceChildren();
+  if (!data.items.length)
+    host.append(
+      node(
+        'p',
+        kind === 'live' ? '진행 중인 경기가 없습니다.' : '완료된 경기가 없습니다.',
+        'event-muted',
+      ),
+    );
+  for (const game of data.items) {
+    const card = node('article', undefined, 'spectator-game');
+    const leg =
+      game.kind === 'tiebreak' ? '결정전' : game.kind === 'qualifier' ? '예선' : `${game.leg}차전`;
+    card.append(
+      node('h3', `${roundNames[game.round]} ${game.groupOrder}조 · ${leg}`),
+      node('span', gameStates[game.state] || game.state, 'event-chip'),
+    );
+    const players = node('ul');
+    for (const player of game.players) {
+      const line = node(
+        'li',
+        playerName(player) + (player.score == null ? '' : ` · ${player.score}점`),
+        player.mine ? 'my-entrant' : '',
+      );
+      players.append(line);
+    }
+    card.append(
+      players,
+      gameLink(game.executionId, game.replayAvailable ? '결과 · 리플레이' : '지금 관전'),
+    );
+    host.append(card);
+  }
+}
+function renderQualification(data) {
+  const body = $('qualification-list-rows');
+  body.replaceChildren();
+  for (const row of data.items) {
+    const tr = node('tr', undefined, row.mine ? 'my-entrant' : '');
+    const judgement =
+      row.selected == null ? gameStates[row.state] || row.state : row.selected ? '진출' : '탈락';
+    for (const text of [
+      row.nickname,
+      `${row.algorithmName} · ${row.language === 'csharp' ? 'C#' : 'JS'}`,
+      row.score ?? '—',
+      row.rank ?? '—',
+      judgement +
+        (row.timingNs == null ? '' : ` · ${(row.timingNs / 1000000).toFixed(6)} ms`) +
+        (row.submissionOrder == null ? '' : ` · 접수 ${row.submissionOrder}번`),
+    ])
+      tr.append(node('td', String(text)));
+    const cell = node('td');
+    if (row.executionId)
+      cell.append(gameLink(row.executionId, row.state === 'accepted' ? '리플레이' : '관전'));
+    tr.append(cell);
+    body.append(tr);
+  }
+}
+async function listPage(kind) {
+  const request = (pageRequests[kind] || 0) + 1;
+  pageRequests[kind] = request;
+  const endpoint = kind === 'qualification-list' ? 'qualification?' : `games?state=${kind}&`;
+  let result = await api(`/api/tournaments/${id}/${endpoint}page=${pages[kind]}`);
+  if (pageRequests[kind] !== request) return;
+  const last = Math.max(1, Math.ceil(result.total / result.pageSize));
+  if (pages[kind] > last) {
+    pages[kind] = last;
+    result = await api(`/api/tournaments/${id}/${endpoint}page=${last}`);
+    if (pageRequests[kind] !== request) return;
+  }
+  $(kind + '-page').textContent = `${result.page} / ${last}`;
+  $(kind + '-prev').disabled = result.page <= 1;
+  $(kind + '-next').disabled = result.page >= last;
+  if (kind === 'qualification-list') renderQualification(result);
+  else renderGameList(kind, result);
+}
+for (const kind of Object.keys(pages)) {
+  for (const [button, delta] of [
+    ['prev', -1],
+    ['next', 1],
+  ]) {
+    $(kind + '-' + button).onclick = async () => {
+      pages[kind] = Math.max(1, pages[kind] + delta);
+      try {
+        await listPage(kind);
+      } catch (error) {
+        handleError(error);
+      }
+    };
+  }
+}
+function renderBracket(data) {
+  const host = $('bracket-rounds');
+  const scroll = host.scrollLeft;
+  host.replaceChildren();
+  let mine;
+  for (const round of data.rounds) {
+    const column = node('section', undefined, 'bracket-round');
+    column.append(
+      node('h3', `${roundNames[round.round]} · ${round.completed}/${round.total} 확정`),
+    );
+    for (const group of round.groups) {
+      const card = node('article', undefined, 'bracket-card');
+      card.id = `group-${group.id}`;
+      if (group.slots.some((slot) => slot.player?.mine)) {
+        card.classList.add('my-group');
+        mine = card.id;
+      }
+      card.append(
+        node('h4', group.order + '조'),
+        node('span', gameStates[group.state] || group.state, 'event-chip'),
+        node(
+          'p',
+          `정규 ${group.regularCompleted}/${group.regularTotal} · ${round.round === 'final' ? '결승' : group.advanceCount + '명 진출'}`,
+          'event-muted',
+        ),
+      );
+      if (group.basis) card.append(node('p', `판정 · ${bases[group.basis]}`, 'event-muted'));
+      const slots = node('ul', undefined, 'bracket-entrants');
+      for (const slot of group.slots) {
+        const player = slot.player;
+        const row = node('li', undefined, player?.mine ? 'my-entrant' : '');
+        row.append(
+          node(
+            'strong',
+            player?.nickname ||
+              (slot.from
+                ? `${roundNames[slot.from.round]} ${slot.from.order}조 ${slot.from.rank}위`
+                : '출전 대기'),
+          ),
+        );
+        if (player && !player.bot)
+          row.append(
+            node(
+              'small',
+              `${player.algorithmName} · ${player.language === 'csharp' ? 'C#' : 'JS'}`,
+            ),
+          );
+        if (slot.ranking) {
+          const r = slot.ranking;
+          row.append(
+            node(
+              'span',
+              `${r.rank}위 · ${r.score}점` +
+                (r.tiebreakScore == null ? '' : ` · 결정전 ${r.tiebreakScore}점`) +
+                (r.timingNs == null ? '' : ` · ${(r.timingNs / 1000000).toFixed(6)} ms`) +
+                (r.submissionOrder == null ? '' : ` · 접수 ${r.submissionOrder}번`) +
+                (r.confirmed && round.round === 'final'
+                  ? r.rank === 1
+                    ? ' · 우승'
+                    : ' · 준우승'
+                  : r.confirmed && r.rank <= group.advanceCount
+                    ? ' · 진출'
+                    : ''),
+            ),
+          );
+        }
+        slots.append(row);
+      }
+      card.append(slots);
+      for (const fixture of group.games) {
+        const row = node('div', undefined, 'bracket-game');
+        row.append(
+          node(
+            'span',
+            `${fixture.kind === 'tiebreak' ? '결정전' : fixture.leg + '차전'} · ${gameStates[fixture.state] || fixture.state}`,
+          ),
+        );
+        if (fixture.game) {
+          row.append(
+            gameLink(fixture.game.executionId, fixture.game.replayAvailable ? '리플레이' : '관전'),
+          );
+          if (fixture.game.replayAvailable)
+            row.append(
+              node(
+                'small',
+                fixture.game.players.map((p) => `${p.nickname} ${p.score}점`).join(' · '),
+              ),
+            );
+        }
+        card.append(row);
+      }
+      for (const next of group.next) {
+        const link = node(
+          'a',
+          `${next.rank}위 → ${roundNames[next.round]} ${next.order}조`,
+          'bracket-next',
+        );
+        link.href = '#group-' + next.groupId;
+        card.append(link);
+      }
+      column.append(card);
+    }
+    host.append(column);
+  }
+  host.scrollLeft = scroll;
+  $('my-bracket-link').hidden = !mine;
+  if (mine) $('my-bracket-link').href = '#' + mine;
+}
+async function refreshCompetitionViews() {
+  const qualification = detail.competition?.qualification;
+  const closed = !['scheduled', 'recruiting', 'cancelled'].includes(detail.tournament.status);
+  $('qualification-list').hidden = !closed || !qualification?.total;
+  $('public-bracket').hidden = !detail.competition?.bracketConfirmed;
+  $('public-games').hidden = !closed;
+  const tasks = [];
+  if (!$('qualification-list').hidden) tasks.push(listPage('qualification-list'));
+  if (!$('public-bracket').hidden)
+    tasks.push(api(`/api/tournaments/${id}/bracket`).then(renderBracket));
+  if (!$('public-games').hidden) tasks.push(listPage('live'), listPage('completed'));
+  await Promise.all(tasks);
+}
 const feedback = (message, error = false) => {
   $('feedback').textContent = message;
   $('feedback').classList.toggle('error', error);
@@ -119,6 +381,7 @@ function renderDetail() {
 async function refresh() {
   detail = await api(`/api/tournaments/${id}`);
   renderDetail();
+  await refreshCompetitionViews();
 }
 $('submit-form').onsubmit = async (event) => {
   event.preventDefault();
@@ -179,9 +442,18 @@ try {
     );
     renderDetail();
     feedback('');
-    setInterval(() => {
-      if (!busy) void refresh().catch(handleError);
-    }, 15000);
+    async function poll() {
+      if (!busy) {
+        try {
+          await refresh();
+        } catch (error) {
+          handleError(error);
+        }
+      }
+      const active = ['qualifying', 'main-running'].includes(detail?.tournament.status);
+      setTimeout(poll, active ? 5000 : 15000);
+    }
+    setTimeout(poll, 5000);
   } else {
     renderList((await api('/api/tournaments')).tournaments);
     feedback('');

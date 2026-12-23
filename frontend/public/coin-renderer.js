@@ -93,7 +93,7 @@ export function drawCoin(ctx, value, x, y, now, index = 0, bornAt) {
 }
 
 export function drawCoinPickup(ctx, player, now, columns, cell, pad) {
-  if (player.coinBurstAt === undefined || player.coinBurstPosition === undefined) return;
+  if (player.coinBurstAt == null || player.coinBurstPosition == null) return;
   const age = now - player.coinBurstAt;
   if (age < 0 || age >= 650) return;
   const progress = age / 650;

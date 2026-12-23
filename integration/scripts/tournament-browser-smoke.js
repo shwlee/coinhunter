@@ -259,7 +259,12 @@ try {
               columns: 6,
               rows: 6,
               tiles,
-              settings: { ...defaults, actionMs: 100, runningTimeMs: 10000, itemFirstMs: 10000 },
+              settings: {
+                ...defaults,
+                actionMs: round === 'quarterfinal' && leg === 1 && kind === 'regular' ? 700 : 100,
+                runningTimeMs: 10000,
+                itemFirstMs: 10000,
+              },
             });
             assignments.push({
               round,
@@ -310,6 +315,78 @@ try {
     403,
   );
 
+  const trialId = original.attempts.find((attempt) => attempt.purpose === 'test').executionId;
+  assert.deepEqual(
+    await user.evaluate(
+      async ({ eventId, trialId }) => {
+        const results = [];
+        for (const suffix of ['', '/events', '/replay']) {
+          results.push(
+            (await fetch(`/api/tournaments/${eventId}/games/${trialId}${suffix}`)).status,
+          );
+        }
+        return results;
+      },
+      { eventId: id, trialId },
+    ),
+    [404, 404, 404],
+  );
+  let liveGame;
+  const liveLimit = Date.now() + 20000;
+  while (Date.now() < liveLimit && !liveGame) {
+    const listing = await user.evaluate(
+      async (eventId) => (await fetch(`/api/tournaments/${eventId}/games?state=live`)).json(),
+      id,
+    );
+    liveGame = listing.items[0];
+    if (!liveGame) await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  assert.ok(liveGame, 'No official live game was listed');
+  assert.ok(
+    !JSON.stringify(liveGame).includes('mapId') && !JSON.stringify(liveGame).includes('sourceKey'),
+  );
+  const liveUrl = base + `/events/${id}/games/${liveGame.executionId}`;
+  await user.goto(liveUrl);
+  await user.locator('#watch-board').waitFor({ state: 'visible', timeout: 20000 });
+  assert.equal(await user.locator('#watch-mode').innerText(), '실시간');
+  assert.equal(await user.locator('#replay-controls').isVisible(), false);
+  const snapshot = await user.evaluate(
+    async ({ eventId, executionId }) => {
+      const controller = new AbortController();
+      const deadline = setTimeout(() => controller.abort(), 15000);
+      try {
+        const response = await fetch(`/api/tournaments/${eventId}/games/${executionId}/events`, {
+          signal: controller.signal,
+        });
+        if (!response.ok) throw new Error(await response.text());
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        while (true) {
+          const read = await reader.read();
+          if (read.done) throw new Error('Live stream ended without a snapshot');
+          buffer += decoder.decode(read.value, { stream: true });
+          const records = buffer.split('\n\n');
+          buffer = records.pop();
+          for (const event of records) {
+            if (event.startsWith('event: snapshot\n'))
+              return JSON.parse(event.split('\ndata: ')[1]);
+          }
+        }
+      } finally {
+        clearTimeout(deadline);
+        controller.abort();
+      }
+    },
+    { eventId: id, executionId: liveGame.executionId },
+  );
+  assert.ok(['playing', 'hurryup', 'finished'].includes(snapshot.game.status));
+  assert.deepEqual(Object.keys(snapshot).sort(), ['game', 'sequence']);
+  assert.ok(snapshot.game.players.every((player) => !('stats' in player) && !('name' in player)));
+  assert.equal(snapshot.game.mapId, undefined);
+  await user.reload();
+  await user.locator('#watch-board').waitFor({ state: 'visible', timeout: 20000 });
+
   // Run the complete eight-entrant main tournament through the real engine.
   // The preview, schedule, accepted game results and final champion are read
   // through their normal API and UI entry points.
@@ -353,8 +430,88 @@ try {
   }
   await admin.click('#competition-refresh');
   await admin.getByText('결승 결과가 확정되어 대회가 종료되었습니다.', { exact: true }).waitFor();
-  await user.reload();
+  await user.goto(base + '/events/' + id);
   await user.locator('#main-summary-result').getByText('우승', { exact: false }).waitFor();
+  await user.locator('#public-bracket .bracket-card').first().waitFor();
+  assert.equal(await user.locator('#public-bracket .bracket-card').count(), 4);
+  const completed = await user.evaluate(
+    async (eventId) =>
+      (await fetch(`/api/tournaments/${eventId}/games?state=completed&page=1`)).json(),
+    id,
+  );
+  assert.equal(completed.pageSize, 10);
+  assert.equal(completed.total, mainAccepted.length);
+  assert.ok(completed.items.length <= 10);
+  const final = mainRecord.plan.groups.find(
+    (group) => mainRecord.plan.rounds.find((round) => round.id === group.roundId).kind === 'final',
+  );
+  const lastGame = mainAccepted.find(
+    (attempt) =>
+      mainRecord.decisions.find((decision) => decision.groupId === final.id).results.at(-1)
+        .executionId === attempt.executionId,
+  );
+  assert.ok(lastGame, 'Final decision game was not recorded');
+  const replayUrl = base + `/events/${id}/games/${lastGame.executionId}`;
+  await user.goto(replayUrl);
+  await user.locator('#watch-board').waitFor({ state: 'visible', timeout: 20000 });
+  assert.equal(await user.locator('#watch-mode').innerText(), '리플레이');
+  const firstPage = await user.evaluate(
+    async ({ eventId, executionId }) =>
+      (await fetch(`/api/tournaments/${eventId}/games/${executionId}/replay?offset=0`)).json(),
+    { eventId: id, executionId: lastGame.executionId },
+  );
+  assert.ok(firstPage.totalFrames >= 2 && firstPage.frames.length <= 40);
+  assert.equal(firstPage.frames[0].timeMs, 0);
+  assert.ok(
+    !JSON.stringify(firstPage).includes('sourceKey') &&
+      !JSON.stringify(firstPage).includes('mapId') &&
+      !JSON.stringify(firstPage).includes('"logs"'),
+  );
+  await user.click('#replay-end');
+  const expectedScores = [...lastGame.result.players]
+    .sort((a, b) => a.playerId - b.playerId)
+    .map((p) => p.score);
+  const deadline = Date.now() + 10000;
+  let actualScores;
+  while (Date.now() < deadline) {
+    actualScores = await user
+      .locator('#watch-scores .watch-player')
+      .evaluateAll((cards) =>
+        cards
+          .sort((a, b) => Number(a.dataset.player) - Number(b.dataset.player))
+          .map((card) => Number(card.querySelector('.watch-score').textContent.replace('점', ''))),
+      );
+    if (JSON.stringify(actualScores) === JSON.stringify(expectedScores)) break;
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  assert.deepEqual(actualScores, expectedScores);
+  await user.click('#replay-start');
+  await user.locator('#replay-current').getByText('0:00', { exact: true }).waitFor();
+  const mid = Math.floor(firstPage.durationMs / 2);
+  await user.locator('#replay-timeline').evaluate((slider, value) => {
+    slider.value = String(value);
+    slider.dispatchEvent(new Event('input'));
+    slider.dispatchEvent(new Event('change'));
+  }, mid);
+  await user.waitForTimeout(300);
+  await user.setViewportSize({ width: 390, height: 844 });
+  assert.ok(
+    await user
+      .locator('#watch-board')
+      .evaluate((canvas) => canvas.getBoundingClientRect().width <= innerWidth),
+  );
+  await user.goto(base + '/events/' + id);
+  await user.locator('#public-bracket .bracket-card').first().waitFor();
+  assert.ok(await user.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+  const direct = await browser.newPage();
+  await direct.goto(replayUrl);
+  await direct.waitForURL('**/signin**');
+  assert.equal(new URL(direct.url()).searchParams.get('next'), new URL(replayUrl).pathname);
+  await direct.selectOption('#identity', 'developer@company.test');
+  await direct.click('#authenticate');
+  await direct.waitForURL(replayUrl);
+  await direct.locator('#watch-board').waitFor({ state: 'visible', timeout: 20000 });
+  await direct.close();
 
   // Let the real coordinator launch the first qualifier batch. The full
   // 65-entrant ranking is covered with authoritative receipt fixtures in .NET.
@@ -408,6 +565,15 @@ try {
   assert.ok(qualifierDetail.competition.qualification.active <= 4);
   assert.equal(qualifierDetail.competition.confirmation, null);
   assert.equal(await admin.locator('#bracket-preview').isVisible(), false);
+  await user.goto(base + '/events/' + qualifierId);
+  await user.locator('#qualification-list-rows tr').first().waitFor();
+  assert.equal(await user.locator('#qualification-list-rows tr').count(), 10);
+  assert.match(await user.locator('#qualification-summary-progress').innerText(), /65/);
+  await user.click('#qualification-list-next');
+  await user.locator('#qualification-list-page').getByText('2 / 7', { exact: true }).waitFor();
+  assert.equal(await user.locator('#qualification-list-rows tr').count(), 10);
+  assert.equal(await user.locator('#public-bracket').isVisible(), false);
+  assert.equal((await user.locator('#live-games .spectator-game').count()) > 0, true);
   const beforeRestart = JSON.parse(await readFile(eventFile(qualifierId), 'utf8'));
   const completedBefore = beforeRestart.attempts.filter((attempt) => attempt.state === 'accepted');
   await admin.goto('about:blank');
@@ -453,7 +619,7 @@ try {
     assert.ok(afterRestart.attempts.some((current) => current.executionId === attempt.executionId));
   assert.deepEqual(errors, []);
   console.log(
-    'Tournament browser smoke passed: private maps, submission, administrator conflict, completed main tournament, actual qualification and Operations restart.',
+    'Tournament browser smoke passed: full main tournament, live spectating, replay seek, mobile bracket, private trial exclusion, direct login return, qualification and Operations restart.',
   );
 } finally {
   await browser?.close();

@@ -55,6 +55,12 @@ public static class ApiCatalog
         new("GET", "/api/tournaments", "user", 9, "none", "published event summaries"),
         new("GET", "/api/tournaments/banner", "user", 9, "none", "published home banner"),
         new("GET", "/api/tournaments/{id}", "user", 9, "none", "event summary and own submission"),
+        new("GET", "/api/tournaments/{id}/bracket", "user", 9, "published event", "public bracket, scores and advancement"),
+        new("GET", "/api/tournaments/{id}/qualification", "user", 9, "page", "public qualification standings"),
+        new("GET", "/api/tournaments/{id}/games", "user", 9, "state=live|completed,page", "official game summaries"),
+        new("GET", "/api/tournaments/{id}/games/{executionId}", "user", 9, "published official game", "public participant and result summary"),
+        new("GET", "/api/tournaments/{id}/games/{executionId}/events", "user", 9, "official game subscription", "sanitized board snapshot SSE"),
+        new("GET", "/api/tournaments/{id}/games/{executionId}/replay", "user", 9, "offset or atMs", "bounded verified replay frames"),
         new("POST", "/api/tournaments/{id}/submissions", "user", 9, "requestId,algorithmId,revision", "immutable submission receipt"),
         new("POST", "/api/tournaments/{id}/submissions/{submissionId}/confirm", "user", 9, "own submission", "locked submission"),
         new("GET", "/api/admin/tournaments", "admin", 9, "none", "event list and home banner"),
@@ -95,6 +101,7 @@ public static class ApiCatalog
         new("GET", "/internal/v1/game-records/{id}/calls", "service", 7, "playerId,afterCall,limit or callId", "private MoveNext call observations"),
         new("GET", "/internal/v1/game-records/{id}/turns", "service", 7, "playerId,afterTurn,limit", "private turn observations"),
         new("GET", "/internal/v1/game-records/{id}/results", "service", 7, "optional version (latest by default)", "immutable result, verification, ingestion status and notification id"),
+        new("GET", "/internal/v1/game-records/{id}/replay", "service", 9, "official result version, offset or atMs", "bounded sanitized replay frames"),
         new("POST", "/internal/v1/game-records/notifications/ack", "service", 7, "GameResultNotification", "idempotent delivery acknowledgement")
     ];
 

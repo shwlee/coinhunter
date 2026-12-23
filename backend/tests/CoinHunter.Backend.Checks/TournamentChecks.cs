@@ -75,6 +75,7 @@ internal static class TournamentChecks
         web.AddBackendFoundation(backendSettings);
         web.Services.AddControllers().AddApplicationPart(typeof(InternalController).Assembly);
         web.Services.AddSingleton(engine); web.Services.AddSingleton(ingestion); web.Services.AddSingleton(csharp);
+        web.Services.AddSingleton<GameReplayReader>();
         web.Services.AddSingleton(settings); web.Services.AddSingleton<IGameRecordStore>(games);
         web.Services.AddSingleton(new AlgorithmLanguages(config));
         web.Services.AddHttpClient("execution", client => client.Timeout = TimeSpan.FromSeconds(40));
@@ -84,7 +85,8 @@ internal static class TournamentChecks
         using var unauthorizedClient = new HttpClient();
         using var denied = await unauthorizedClient.GetAsync(new Uri(url, "/internal/v1/game-records/notifications?tournamentOnly=true"));
         Check(denied.StatusCode == HttpStatusCode.Unauthorized, "The private game result API accepted an unauthenticated request.");
-        var gateway = new TestGateway(new TournamentExecutionGateway(new ExecutionClient(app.Services.GetRequiredService<IHttpClientFactory>(), backendSettings)));
+        var executionClient = new ExecutionClient(app.Services.GetRequiredService<IHttpClientFactory>(), backendSettings);
+        var gateway = new TestGateway(new TournamentExecutionGateway(executionClient));
         var sources = new FileSourceStore(Path.Combine(settings.DataRoot, "test-originals"), preserveLanguageExtension: true);
         using var coordinator = new TournamentCoordinator(uncertain, gateway, settings, sources, content, config, NullLogger<TournamentCoordinator>.Instance);
         var now = DateTimeOffset.UtcNow;
@@ -166,6 +168,26 @@ internal static class TournamentChecks
                 "Actual mixed tournament result was not adopted with participant identities and timing.");
             Check(gameRecord.Registration.Request.Tournament?.FixtureId == fixtureA.Id &&
                 gameRecord.Progress.RandomSeed == "1234" && gameRecord.Result?.Verification == "verified", "Tournament identity or seeded engine evidence was lost.");
+            async Task<ReplayPage> Replay(string position)
+            {
+                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+                while (true)
+                {
+                    try { return await executionClient.Read<ReplayPage>($"/internal/v1/game-records/{a.ExecutionId}/replay?version={result.ResultVersion}&{position}", deadline.Token); }
+                    catch (ServiceFault fault) when (fault.Code == "replay_preparing") { await Task.Delay(100, deadline.Token); }
+                }
+            }
+            var startReplay = await Replay("offset=0");
+            var endReplay = await Replay("atMs=" + startReplay.DurationMs.ToString("R", System.Globalization.CultureInfo.InvariantCulture));
+            var midReplay = await Replay("atMs=" + (startReplay.DurationMs / 2).ToString("R", System.Globalization.CultureInfo.InvariantCulture));
+            Check(startReplay.Frames[0].TimeMs == 0 && startReplay.TotalFrames >= 2 && startReplay.Frames.Length <= 40 &&
+                midReplay.Frames[0].TimeMs <= startReplay.DurationMs / 2 && endReplay.Frames[^1].Index == startReplay.TotalFrames - 1 &&
+                endReplay.Frames[^1].Game.Status == "finished" &&
+                endReplay.Frames[^1].Game.Players.Select(p => (p.Id, p.Score)).SequenceEqual(result.Players.OrderBy(p => p.PlayerId).Select(p => (p.PlayerId, p.Score))),
+                "Replay start, middle or final board did not match the actual mixed-language game.");
+            var replayJson = JsonSerializer.Serialize(startReplay, Protocol.JsonOptions);
+            Check(!replayJson.Contains("\"logs\"") && !replayJson.Contains("\"mapId\"") && !replayJson.Contains("\"sourceKey\"") &&
+                !replayJson.Contains("\"stats\"") && !replayJson.Contains("\"runId\""), "Private execution data leaked into a replay frame.");
             var after = await Read(plan.Id);
             Check(after.AssignedEntries[finalSlots[0].Id] == entries[0].Id && after.Decisions.Count(d => d.GroupId == first.Id) == 1,
                 "Score adoption did not atomically populate the advancement slot.");
