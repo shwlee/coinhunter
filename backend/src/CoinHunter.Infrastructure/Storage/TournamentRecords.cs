@@ -55,6 +55,9 @@ public sealed class TournamentState(TournamentPlan plan)
     public List<System.Text.Json.Nodes.JsonObject> PrivateMaps { get; init; } = [];
     public List<TournamentSubmissionReceipt> SubmissionReceipts { get; init; } = [];
     public Dictionary<Guid, DateTimeOffset> ConfirmedEntries { get; init; } = [];
+    public TournamentQualificationSelection? Qualification { get; set; }
+    public TournamentBracketConfirmation? Bracket { get; set; }
+    public bool QualificationReviewRequired { get; set; }
 
     public ExecutionRequest Execution(TournamentAttempt attempt)
     {
@@ -87,6 +90,7 @@ public interface ITournamentStore
     Task<TournamentState?> GetAsync(Guid tournamentId, CancellationToken token = default);
     Task<TournamentState[]> ListAsync(CancellationToken token = default);
     Task<Guid[]> DueRegistrationsAsync(DateTimeOffset now, CancellationToken token = default);
+    Task<Guid[]> QualificationCandidatesAsync(DateTimeOffset now, CancellationToken token = default);
     Task<TournamentBanner?> GetBannerAsync(CancellationToken token = default);
     Task SetBannerAsync(TournamentBanner? banner, CancellationToken token = default);
     Task<TournamentExecutionIndex?> FindExecutionAsync(Guid executionId, CancellationToken token = default);

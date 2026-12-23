@@ -356,6 +356,7 @@ internal static class TournamentChecks
             finally { await coordinator.StopAsync(default); }
             await TournamentEventChecks.Run(root, mode, config, settings, content, accountDb, sources, store,
                 coordinator, gateway, backendSettings);
+            await TournamentCompetitionChecks.Run(store, content, mode);
         }
         finally { await app.StopAsync(); await engine.StopAsync(default); await ingestion.StopAsync(default); await csharp.StopAsync(default); await hosts.StopAsync(default); }
         Console.WriteLine($"Tournament {mode}: {checks} checks passed, including real mixed-language execution, failed-attempt replacement and uncertain result commits.");
@@ -438,6 +439,7 @@ internal static class TournamentChecks
         public Task<TournamentState?> GetAsync(Guid id, CancellationToken token = default) => inner.GetAsync(id, token);
         public Task<TournamentState[]> ListAsync(CancellationToken token = default) => inner.ListAsync(token);
         public Task<Guid[]> DueRegistrationsAsync(DateTimeOffset now, CancellationToken token = default) => inner.DueRegistrationsAsync(now, token);
+        public Task<Guid[]> QualificationCandidatesAsync(DateTimeOffset now, CancellationToken token = default) => inner.QualificationCandidatesAsync(now, token);
         public Task<TournamentBanner?> GetBannerAsync(CancellationToken token = default) => inner.GetBannerAsync(token);
         public Task SetBannerAsync(TournamentBanner? banner, CancellationToken token = default) => inner.SetBannerAsync(banner, token);
         public Task<TournamentExecutionIndex?> FindExecutionAsync(Guid id, CancellationToken token = default) => inner.FindExecutionAsync(id, token);

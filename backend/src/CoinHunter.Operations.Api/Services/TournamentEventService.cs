@@ -101,7 +101,12 @@ public sealed class TournamentEventService(ITournamentStore store, TournamentCoo
     {
         var settings = TournamentEventTransitions.Event(state);
         if (settings.ClosedAt.HasValue || now >= state.Plan.SubmissionDeadline)
-            return state.Plan.Submissions.Length < 8 ? "cancelled" : "closed";
+        {
+            if (state.Plan.Submissions.Length < 8) return "cancelled";
+            if (state.Bracket is not null) return "bracket-confirmed";
+            if (TournamentCompetition.ReadyForBracket(state)) return "bracket-ready";
+            return state.Plan.Submissions.Length > 64 && now >= state.Plan.StartsAt ? "qualifying" : "closed";
+        }
         return now < settings.OpensAt ? "scheduled" : "recruiting";
     }
 
@@ -133,8 +138,93 @@ public sealed class TournamentEventService(ITournamentStore store, TournamentCoo
             m.Kind, m.Leg, mapId = m.Map.Id, revision = m.Map.Revision, m.BlackMatter, m.DestroyWalls, m.Seed }),
         participants = state.Plan.Entries.Select(e => new { e.Id, e.Nickname, submission = MySubmission(state, e.UserId) }),
         tests = state.Attempts.Where(a => a.Purpose == "test").Select(a => new { a.ExecutionId, a.State, a.Reason, a.ReservedAt,
-            mapId = state.Execution(a).Map.Id, mapRevision = state.Execution(a).Map.Revision })
+            mapId = state.Execution(a).Map.Id, mapRevision = state.Execution(a).Map.Revision }),
+        competition = CompetitionDetail(state)
     };
+
+    private static object BracketView(TournamentState state, TournamentBracketLayout layout)
+    {
+        var groupNames = state.Plan.Groups.Concat(layout.Groups).DistinctBy(g => g.Id).ToDictionary(g => g.Id,
+            g => new { round = state.Plan.Rounds.Single(r => r.Id == g.RoundId).Kind, g.Order });
+        var entries = state.Plan.Entries.ToDictionary(e => e.Id);
+        return layout.Groups.Select(g => new
+        {
+            g.Id, round = groupNames[g.Id].round, g.Order, g.AdvanceCount,
+            slots = layout.Slots.Where(s => s.GroupId == g.Id).OrderBy(s => s.StartSlot).Select(s => new
+            {
+                s.StartSlot, s.EntryId,
+                nickname = s.EntryId is { } entry ? entries[entry].Nickname : null,
+                bot = s.BotId is { } bot ? state.Plan.Bots.Single(b => b.Id == bot).Name : null,
+                from = s.FromGroupId is { } group ? groupNames[group] : null,
+                s.FromRank
+            })
+        });
+    }
+
+    private static object CompetitionDetail(TournamentState state)
+    {
+        var progress = TournamentCompetition.QualificationProgress(state);
+        var entries = state.Plan.Entries.ToDictionary(e => e.Id);
+        return new
+        {
+            expectedRevision = state.Revision,
+            readyForBracket = TournamentCompetition.ReadyForBracket(state),
+            settingsLocked = state.Bracket is not null || state.Attempts.Any(a => a.Purpose == "official"),
+            requirements = TournamentCompetition.Requirements(state),
+            qualification = new
+            {
+                progress.Total, progress.Waiting, progress.Active, progress.Completed, progress.NeedsReview,
+                missingTiming = progress.MissingTiming.Select(id => new { entryId = id, nickname = entries[id].Nickname }),
+                retryableEntries = progress.RetryableEntries.Select(id => new { entryId = id, nickname = entries[id].Nickname }),
+                rankings = state.Qualification?.Rankings.Select(r => new { r.EntryId, nickname = entries[r.EntryId].Nickname,
+                    r.Rank, r.Score, r.Selected, r.TimingNs, r.SubmissionOrder, r.Result })
+            },
+            confirmation = state.Bracket,
+            reviewRequired = state.QualificationReviewRequired,
+            groups = state.Bracket is null ? null : BracketView(state, TournamentCompetition.ConfirmedLayout(state))
+        };
+    }
+
+    public static object PublicCompetition(TournamentState state, Guid userId)
+    {
+        var progress = TournamentCompetition.QualificationProgress(state);
+        var entry = state.Plan.Entries.SingleOrDefault(e => e.UserId == userId);
+        var rank = entry is null ? null : state.Qualification?.Rankings.SingleOrDefault(r => r.EntryId == entry.Id);
+        return new
+        {
+            qualification = new { progress.Total, progress.Waiting, progress.Active, progress.Completed, progress.NeedsReview,
+                selectionReady = state.Qualification is not null,
+                mine = rank is null ? null : new { rank.Rank, rank.Score, rank.Selected, rank.TimingNs, rank.SubmissionOrder } },
+            bracketConfirmed = state.Bracket is not null
+        };
+    }
+
+    public async Task<object> PreviewBracket(Guid id, uint seed, CancellationToken token)
+    {
+        var state = await Get(id, true, token);
+        Require(state.Bracket is null, "이미 본선 대진이 확정되었습니다.", 409);
+        var layout = TournamentCompetition.BuildBracket(state, seed);
+        return new { seed, expectedRevision = state.Revision, requirements = TournamentCompetition.Requirements(state), groups = BracketView(state, layout) };
+    }
+
+    public async Task<object> ConfirmBracket(Guid id, long expectedRevision, uint seed, CancellationToken token)
+    {
+        await Get(id, true, token);
+        await store.ChangeAsync(id, state =>
+        {
+            TournamentCompetition.ConfirmBracket(state, expectedRevision, seed, DateTimeOffset.UtcNow);
+            return true;
+        }, token);
+        return AdminDetail(await Get(id, true, token));
+    }
+
+    public async Task<Guid> RetryQualifier(Guid id, Guid entryId, Guid requestId, CancellationToken token)
+    {
+        Require(entryId != Guid.Empty && requestId != Guid.Empty, "예선 재실행 요청을 확인하세요.");
+        await Get(id, true, token);
+        return await store.ChangeAsync(id, state =>
+            TournamentCompetition.RetryQualification(state, entryId, StableId(id.ToString(), "qualifier-retry", requestId.ToString()), DateTimeOffset.UtcNow).ExecutionId, token);
+    }
 
     private static object MapSummary(JsonObject map) => new
     {
@@ -155,7 +245,7 @@ public sealed class TournamentEventService(ITournamentStore store, TournamentCoo
     public Task<object> SaveMap(Guid id, string? mapId, JsonObject input, CancellationToken token) => store.ChangeAsync<object>(id, state =>
     {
         TournamentEventTransitions.Event(state);
-        Require(!state.Attempts.Any(a => a.Purpose == "official"), "공식 경기 시작 후 전용 맵을 편집할 수 없습니다.", 409);
+        Require(state.Bracket is null && !state.Attempts.Any(a => a.Purpose == "official"), "대진 확정 또는 공식 경기 시작 후 전용 맵을 편집할 수 없습니다.", 409);
         var previous = mapId is null ? null : PrivateMap(state, mapId);
         Require(previous is null || input.Int("expectedRevision", -1) == previous.Int("revision"), "맵 버전이 변경되었습니다.", 409);
         var map = new JsonObject { ["schemaVersion"] = 1, ["id"] = mapId ?? "event-map-" + Guid.NewGuid().ToString("N"),

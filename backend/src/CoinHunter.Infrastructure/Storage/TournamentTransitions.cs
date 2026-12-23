@@ -82,6 +82,9 @@ public static class TournamentTransitions
             "경기에 참가할 출전 자리가 확정되지 않았습니다.");
         if (purpose == "official")
         {
+            if (state.Event is not null && round.Kind != "qualifier")
+                TournamentRecords.Require(state.Bracket is not null && !state.QualificationReviewRequired,
+                    "본선 대진과 예선 선발 결과를 먼저 확정하세요.");
             TournamentRecords.Require(round.Kind == "final" ? slots.Length == 2 && realPlayers == 2 : slots.Length == 4 &&
                 (round.Kind != "qualifier" || realPlayers == 1), "라운드별 참가자 및 봇 구성을 확인하세요.");
             TournamentRecords.Require(round.Kind == "qualifier"
@@ -236,17 +239,22 @@ public static class TournamentTransitions
         if (attempt.Result is { } existing)
         {
             if (existing.ResultVersion > result.ResultVersion) return Disposition("ignored");
-            TournamentRecords.Require(existing.Players.Select(p => (p.PlayerId, p.Score)).SequenceEqual(players.Select(p => (p.PlayerId, p.Score))),
+            bool sameScores = existing.Players.Select(p => (p.PlayerId, p.Score)).SequenceEqual(players.Select(p => (p.PlayerId, p.Score)));
+            bool qualifierCorrection = state.Event is not null && fixture.Kind == "qualifier" && result.TimingVerified &&
+                (result.ResultVersion > existing.ResultVersion || !existing.TimingVerified);
+            TournamentRecords.Require(sameScores || qualifierCorrection && result.ResultVersion > existing.ResultVersion,
                 "이미 채택된 점수가 다른 결과와 충돌합니다.");
             if ((existing.ResultVersion == result.ResultVersion && (existing.TimingVerified || !result.TimingVerified)) ||
                 state.Decisions.Any(d => d.GroupId == fixture.GroupId))
                 return Disposition("duplicate");
+            if (qualifierCorrection && !TournamentCompetition.ReopenForCorrection(state)) return Disposition("ignored");
             attempt = attempt with { EarlierResults = [.. attempt.EarlierResults ?? [], existing] };
         }
         TournamentRecords.Require(!state.Attempts.Any(a => a.ExecutionId != executionId && a.FixtureId == attempt.FixtureId &&
             a.Purpose == "official" && a.State == "accepted"), "이미 다른 실행이 공식 차전으로 확정되었습니다.");
         Replace(state, attempt with { State = "accepted", Result = result, CleanupConfirmed = true, RetryAfter = null,
             Reason = completeTiming ? null : "timing-incomplete" });
+        if (fixture.Kind == "qualifier") TournamentCompetition.RefreshQualification(state);
         TryDecideByScore(state, fixture.GroupId, now);
         return Disposition("accepted");
     }
@@ -276,11 +284,13 @@ public static class TournamentTransitions
         }
         var attempt = Attempt(state, executionId);
         var fixture = state.Plan.Fixtures.Single(f => f.Id == attempt.FixtureId);
+        TournamentRecords.Require(fixture.Kind != "qualifier" || state.Bracket is null, "확정된 대진의 예선 기록을 변경할 수 없습니다.");
         TournamentRecords.Require(attempt.State == "accepted" && attempt.CleanupConfirmed && attempt.Result is not null &&
             fixture.Kind is "qualifier" or "tiebreak" && tiedEntries.Length >= 1 && tiedEntries.Distinct().Count() == tiedEntries.Length &&
             attempt.Result.Players.Any(p => p.EntryId.HasValue && tiedEntries.Contains(p.EntryId.Value) && p.Timing?.TotalNs is null) &&
             !state.Decisions.Any(d => d.GroupId == fixture.GroupId), "시간 판정이 필요한 미확정 차전만 재실행할 수 있습니다.");
         Replace(state, attempt with { State = "invalid", Reason = "timing-replay" });
+        if (fixture.Kind == "qualifier") state.Qualification = null;
         return Reserve(state, fixture.Id, requestId, "official", now, attempt.RecoveryRetries + 1);
     }
 
@@ -324,7 +334,7 @@ public static class TournamentTransitions
         if (state.Decisions.Any(d => d.GroupId == groupId)) return;
         var group = state.Plan.Groups.Single(g => g.Id == groupId);
         var round = state.Plan.Rounds.Single(r => r.Id == group.RoundId);
-        if (round.Kind == "qualifier") return; // global qualification cutoff is implemented in stage 4
+        if (round.Kind == "qualifier") return; // Qualification uses one global ranking across all entrants.
         var accepted = Enumerable.Range(1, ExpectedLegs(round.Kind)).Select(leg => Accepted(state, groupId, "regular", leg)).ToArray();
         if (accepted.Any(a => a?.Result is null)) return;
         var ranked = accepted.SelectMany(a => a!.Result!.Players).Where(p => p.EntryId.HasValue)

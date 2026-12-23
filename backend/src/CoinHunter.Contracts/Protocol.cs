@@ -9,6 +9,7 @@ public static class Protocol
     public const int Stage = 9;
     public const int MaxFrameBytes = 4 * 1024 * 1024;
     public const int AlgorithmLimitMs = 500;
+    public const int MaxConcurrentGames = 4;
     public const string OperationsService = "coinhunter-operations";
     public const string ExecutionService = "coinhunter-execution";
     public const string AdmissionRejectedCode = "execution_admission_rejected";

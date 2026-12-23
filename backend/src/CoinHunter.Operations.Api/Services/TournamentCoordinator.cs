@@ -87,6 +87,7 @@ public sealed class TournamentCoordinator(ITournamentStore store, ITournamentExe
     public async Task Reconcile(CancellationToken token)
     {
         await CloseDueRegistrations(token);
+        await ScheduleQualifications(token);
         if (!await store.HasExecutionsAsync(token)) return;
         var now = DateTimeOffset.UtcNow;
         foreach (var retry in executionReadRetries)
@@ -155,6 +156,37 @@ public sealed class TournamentCoordinator(ITournamentStore store, ITournamentExe
             catch (Exception error)
             {
                 logger.LogWarning("Tournament {Id} registration closure will retry ({ErrorType}).", id, error.GetType().Name);
+            }
+        }
+    }
+
+    private async Task ScheduleQualifications(CancellationToken token)
+    {
+        Guid[] events;
+        try { events = await store.QualificationCandidatesAsync(DateTimeOffset.UtcNow, token); }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+        catch (Exception error)
+        {
+            logger.LogWarning("Qualification scheduling scan will retry ({ErrorType}).", error.GetType().Name);
+            return;
+        }
+        foreach (var id in events)
+        {
+            try
+            {
+                await store.ChangeAsync(id, current =>
+                {
+                    // The execution host enforces the actual resource and game
+                    // limits. Keep only a small batch of durable reservations
+                    // in flight while the host accepts available work.
+                    TournamentCompetition.ScheduleQualification(current, DateTimeOffset.UtcNow, reservationWindow: Protocol.MaxConcurrentGames);
+                    return true;
+                }, token);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+            catch (Exception error)
+            {
+                logger.LogWarning("Tournament {Id} qualification scheduling will retry ({ErrorType}).", id, error.GetType().Name);
             }
         }
     }

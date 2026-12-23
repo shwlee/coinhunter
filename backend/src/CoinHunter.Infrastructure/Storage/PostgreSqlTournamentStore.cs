@@ -97,6 +97,30 @@ public sealed class PostgreSqlTournamentStore(PostgreSqlAccountStore database, I
         return result.ToArray();
     });
 
+    public Task<Guid[]> QualificationCandidatesAsync(DateTimeOffset now, CancellationToken token = default) => database.ReadTransaction(async (connection, tx) =>
+    {
+        await using var cmd = Cmd(connection, tx, $"""
+            SELECT id,payload->'plan'->>'startsAt' FROM {Schema}.tournaments
+            WHERE jsonb_typeof(payload->'event')='object' AND payload->'event'->>'closedAt' IS NOT NULL
+                AND payload->'plan'->'submissions'->64 IS NOT NULL
+                AND payload->>'bracket' IS NULL AND payload->>'qualification' IS NULL
+            """);
+        await using var reader = await cmd.ExecuteReaderAsync(token);
+        var result = new List<Guid>();
+        while (await reader.ReadAsync(token))
+        {
+            var id = reader.GetGuid(0);
+            if (reader.IsDBNull(1) || !DateTimeOffset.TryParse(reader.GetString(1), CultureInfo.InvariantCulture,
+                DateTimeStyles.None, out var startsAt))
+            {
+                failures.Report(id, new InvalidDataException("Invalid tournament start time."));
+                continue;
+            }
+            if (startsAt <= now) result.Add(id);
+        }
+        return result.ToArray();
+    });
+
     public Task<TournamentBanner?> GetBannerAsync(CancellationToken token = default) => database.ReadTransaction(async (connection, tx) =>
     {
         await using var cmd = Cmd(connection, tx, $"SELECT payload::text FROM {Schema}.tournament_home_banner WHERE singleton");

@@ -305,7 +305,7 @@ public sealed class ExecutionManager : IHostedService, IDisposable
             var map = JsonSerializer.SerializeToNode(request.Map, Protocol.JsonOptions)!.AsObject(); map["schemaVersion"] = 1; map["name"] = "Execution snapshot"; map["description"] = "";
             MapRules.Validate(map, content, true);
             if (records.Values.Any(value => value.Request.RequestId == request.RequestId)) throw new ServiceFault(409, "실행 요청 ID가 이미 사용되었습니다.");
-            if (records.Values.Count(value => !value.Closed.Task.IsCompleted) >= 4) throw new ServiceFault(429, "동시 경기 한도에 도달했습니다.");
+            if (records.Values.Count(value => !value.Closed.Task.IsCompleted) >= Protocol.MaxConcurrentGames) throw new ServiceFault(429, "동시 경기 한도에 도달했습니다.");
             if (records.Count >= 10000) throw new ServiceFault(request.Tournament is null ? 503 : 409, "실행 기록 보존 한도입니다. 오프라인 보관 정리가 필요합니다.");
             record = new ExecutionRecord { Request = request, Fingerprint = Fingerprint(request), Candidate = candidate, Limits = limits,ResetPolicy=reset };
             if (candidate && request.Tournament is null) record.Preparation.CancelAfter(TimeSpan.FromSeconds(120));

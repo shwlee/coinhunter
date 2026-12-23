@@ -39,7 +39,9 @@ public sealed class TournamentsController(SessionService sessions, TournamentEve
     {
         var user = await sessions.Require(HttpContext);
         var state = await events.Get(id, false, Token);
-        return Ok(new { tournament = TournamentEventService.PublicSummary(state), submission = TournamentEventService.MySubmission(state, Guid.Parse(user.Text("id"))) });
+        var userId = Guid.Parse(user.Text("id"));
+        return Ok(new { tournament = TournamentEventService.PublicSummary(state), submission = TournamentEventService.MySubmission(state, userId),
+            competition = TournamentEventService.PublicCompetition(state, userId) });
     }
 
     [HttpPost("/api/tournaments/{id:guid}/submissions")]
@@ -78,6 +80,28 @@ public sealed class TournamentsController(SessionService sessions, TournamentEve
     {
         await Admin();
         return Ok(TournamentEventService.AdminDetail(await events.Get(id, true, Token)));
+    }
+
+    [HttpGet("/api/admin/tournaments/{id:guid}/bracket/preview")]
+    public async Task<IActionResult> PreviewBracket(Guid id, [FromQuery] uint seed)
+    { await Admin(); return Ok(await events.PreviewBracket(id, seed, Token)); }
+
+    public sealed record BracketRequest(long ExpectedRevision, uint Seed);
+    [HttpPost("/api/admin/tournaments/{id:guid}/bracket/confirm")]
+    public async Task<IActionResult> ConfirmBracket(Guid id)
+    {
+        await Admin();
+        var input = await ReadInput<BracketRequest>();
+        return Ok(await events.ConfirmBracket(id, input.ExpectedRevision, input.Seed, Token));
+    }
+
+    public sealed record QualifierRetryRequest(Guid EntryId, Guid RequestId);
+    [HttpPost("/api/admin/tournaments/{id:guid}/qualification/retry")]
+    public async Task<IActionResult> RetryQualifier(Guid id)
+    {
+        await Admin();
+        var input = await ReadInput<QualifierRetryRequest>();
+        return StatusCode(202, new { executionId = await events.RetryQualifier(id, input.EntryId, input.RequestId, Token) });
     }
 
     [HttpPut("/api/admin/tournaments/{id:guid}/settings")]

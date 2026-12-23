@@ -15,7 +15,7 @@ public static class TournamentEventTransitions
     public static void RequireDraftRevision(TournamentState state, long revision)
     {
         TournamentRecords.Require(state.EventRevision == revision, "대회 설정이 변경되었습니다. 다시 조회하세요.");
-        TournamentRecords.Require(!state.Attempts.Any(a => a.Purpose == "official"), "공식 경기가 시작된 대회 설정은 잠겨 있습니다.");
+        TournamentRecords.Require(state.Bracket is null && !state.Attempts.Any(a => a.Purpose == "official"), "대진이 확정되었거나 공식 경기가 시작된 대회 설정은 잠겨 있습니다.");
     }
 
     public static bool Close(TournamentState state, DateTimeOffset now)

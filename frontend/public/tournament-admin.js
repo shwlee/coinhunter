@@ -15,6 +15,9 @@ const statusNames = {
   recruiting: '모집 중',
   closed: '접수 마감',
   cancelled: '미개최',
+  qualifying: '예선 진행',
+  'bracket-ready': '대진 편성 대기',
+  'bracket-confirmed': '본선 대진 확정',
   reserved: '준비 대기',
   prepared: '준비 완료',
   running: '진행 중',
@@ -32,7 +35,10 @@ let state,
   pollTimer,
   frames = [],
   replayTimer,
-  testRequest;
+  testRequest,
+  competition,
+  bracketPreview,
+  qualificationPage = 0;
 const date = (value) => new Date(value).toLocaleString('ko-KR');
 const local = (value) => {
   const d = new Date(value);
@@ -385,7 +391,178 @@ function renderDetail() {
   if (codes.some((c) => c.id === code)) $('test-code').value = code;
   if (!$('test-seed').value) $('test-seed').value = randomSeed();
   renderTests();
+  renderCompetition(state.competition);
+  const locked = state.competition.settingsLocked;
+  for (const input of $('settings-form').querySelectorAll('input, textarea, button[type=submit]'))
+    input.disabled = locked;
+  for (const input of $('schedule-form').querySelectorAll('input, select, button'))
+    input.disabled = locked;
+  $('new-map').hidden = locked;
 }
+
+const roundLabel = (kind) => rounds.find(([key]) => key === kind)?.[1] || kind;
+function renderQualificationRanking() {
+  const rankings = competition?.qualification.rankings || [];
+  $('qualification-ranking').hidden = !rankings.length;
+  const pages = Math.max(1, Math.ceil(rankings.length / 10));
+  qualificationPage = Math.min(qualificationPage, pages - 1);
+  $('qualification-rows').replaceChildren();
+  for (const row of rankings.slice(qualificationPage * 10, (qualificationPage + 1) * 10)) {
+    const tr = node('tr');
+    for (const value of [
+      row.rank,
+      row.nickname,
+      row.score,
+      row.selected ? '본선 진출' : '탈락',
+      row.timingNs == null ? '—' : `${(row.timingNs / 1000000).toFixed(6)} ms`,
+      row.submissionOrder ?? '—',
+    ])
+      tr.append(node('td', String(value)));
+    $('qualification-rows').append(tr);
+  }
+  $('qualification-page').textContent = `${qualificationPage + 1} / ${pages}`;
+  $('qualification-prev').disabled = qualificationPage === 0;
+  $('qualification-next').disabled = qualificationPage + 1 >= pages;
+}
+function renderBracket(groups) {
+  $('bracket-groups').replaceChildren();
+  for (const group of groups || []) {
+    const card = node('article', undefined, 'event-card');
+    card.append(
+      node('h3', `${roundLabel(group.round)} · ${group.order}조`),
+      node(
+        'p',
+        `${group.slots.filter((s) => !s.bot).length}명 · 봇 ${group.slots.filter((s) => s.bot).length} · ${group.round === 'final' ? '결승' : `${group.advanceCount}명 진출`}`,
+        'event-muted',
+      ),
+    );
+    const list = node('ol');
+    for (const slot of group.slots) {
+      const name =
+        slot.nickname ||
+        slot.bot ||
+        `${roundLabel(slot.from.round)} ${slot.from.order}조 ${slot.fromRank}위`;
+      list.append(node('li', `시작 위치 ${slot.startSlot + 1} · ${name}`));
+    }
+    card.append(list);
+    $('bracket-groups').append(card);
+  }
+}
+function renderCompetition(value) {
+  if (competition && value.expectedRevision < competition.expectedRevision) return;
+  competition = value;
+  if (bracketPreview && bracketPreview.expectedRevision !== value.expectedRevision)
+    bracketPreview = null;
+  $('competition-panel').hidden = false;
+  const q = value.qualification;
+  const mapsComplete = value.requirements.every((r) => r.complete);
+  $('competition-status').textContent = value.reviewRequired
+    ? '예선 결과 변경으로 관리자 확인이 필요합니다.'
+    : value.confirmation
+      ? '본선 대진이 확정되었습니다.'
+      : value.readyForBracket
+        ? '본선 대진을 편성할 수 있습니다.'
+        : q.total
+          ? '예선은 접수 마감 및 대회 시작 시각 이후 필요한 맵이 모두 준비되면 자동으로 진행됩니다.'
+          : '참가 접수 마감 후 대진을 편성할 수 있습니다.';
+  $('competition-maps').replaceChildren();
+  for (const row of value.requirements) {
+    const card = node('article', undefined, 'event-card');
+    card.append(
+      node('h3', roundLabel(row.round)),
+      node(
+        'p',
+        `정규 맵 ${row.regularAssigned}/${row.regular} · 결정전 맵 ${row.tiebreakAssigned}/${row.tiebreak}`,
+      ),
+      node('span', row.complete ? '준비 완료' : '맵 배정 필요', 'event-chip'),
+    );
+    $('competition-maps').append(card);
+  }
+  $('qualification-panel').hidden = !q.total;
+  $('qualification-progress').textContent =
+    `${q.total}명 · 완료 ${q.completed} · 진행/준비 ${q.active} · 대기 ${q.waiting} · 관리자 확인 ${q.needsReview}`;
+  $('qualification-retries').replaceChildren();
+  for (const [people, label] of [
+    [q.missingTiming, '진출선 호출시간 누락'],
+    [q.retryableEntries, '복구 가능한 경기 오류'],
+  ]) {
+    for (const person of people) {
+      const line = node('div', undefined, 'event-actions');
+      line.append(node('span', `${person.nickname} · ${label}`));
+      const button = node('button', '예선 재실행', 'secondary');
+      button.type = 'button';
+      let requestId;
+      button.onclick = async () => {
+        if (!confirm(`${person.nickname}님의 기존 예선 시도를 무효 처리하고 재실행하시겠습니까?`))
+          return;
+        button.disabled = true;
+        try {
+          requestId ||= crypto.randomUUID();
+          await api(`${path(eventId)}/qualification/retry`, {
+            method: 'POST',
+            body: JSON.stringify({ entryId: person.entryId, requestId }),
+          });
+          await refreshCompetition();
+        } catch (e) {
+          error(e);
+          button.disabled = false;
+        }
+      };
+      line.append(button);
+      $('qualification-retries').append(line);
+    }
+  }
+  renderQualificationRanking();
+  $('bracket-preview').hidden = !value.readyForBracket || !!value.confirmation;
+  $('bracket-preview').textContent = bracketPreview ? '다시 편성' : '대진 미리보기';
+  $('bracket-confirm').hidden = !bracketPreview || !!value.confirmation;
+  $('bracket-confirm').disabled = !mapsComplete || busy;
+  renderBracket(value.groups || bracketPreview?.groups);
+}
+async function refreshCompetition() {
+  const latest = await api(path(eventId));
+  // Refresh progress independently of the settings and schedule edit baseline.
+  renderCompetition(latest.competition);
+}
+$('competition-refresh').onclick = () => refreshCompetition().catch(error);
+$('qualification-prev').onclick = () => {
+  qualificationPage--;
+  renderQualificationRanking();
+};
+$('qualification-next').onclick = () => {
+  qualificationPage++;
+  renderQualificationRanking();
+};
+$('bracket-preview').onclick = async () => {
+  try {
+    bracketPreview = await api(`${path(eventId)}/bracket/preview?seed=${randomSeed()}`);
+    const latest = await api(path(eventId));
+    renderCompetition(latest.competition);
+    if (!bracketPreview) message('대회 기록이 변경되었습니다. 다시 편성하세요.', true);
+  } catch (e) {
+    error(e);
+  }
+};
+$('bracket-confirm').onclick = async () => {
+  if (!bracketPreview || busy || !confirm('표시된 본선 대진을 확정하시겠습니까?')) return;
+  busy = true;
+  $('bracket-confirm').disabled = true;
+  try {
+    const { expectedRevision, seed } = bracketPreview;
+    state = await api(`${path(eventId)}/bracket/confirm`, {
+      method: 'POST',
+      body: JSON.stringify({ expectedRevision, seed }),
+    });
+    bracketPreview = null;
+    renderDetail();
+    message('본선 대진을 확정했습니다.');
+  } catch (e) {
+    error(e);
+  } finally {
+    busy = false;
+    if (competition) renderCompetition(competition);
+  }
+};
 async function refreshDetail() {
   state = await api(path(eventId));
   renderDetail();
@@ -580,6 +757,10 @@ try {
         (c.language !== 'csharp' || c.validation?.executionAllowed),
     );
     await refreshDetail();
+    setInterval(() => {
+      if (competition?.qualification.total && !competition.confirmation && !busy)
+        void refreshCompetition().catch(error);
+    }, 3000);
   } else await refreshList();
 } catch (e) {
   error(e);

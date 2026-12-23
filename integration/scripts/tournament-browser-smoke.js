@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
 import { fileURLToPath } from 'node:url';
+import { randomUUID } from 'node:crypto';
+import { copyFile, readFile, rename, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { launchSplit } from './backend-integration.js';
 import { DEFAULT_MAP_SETTINGS } from '../../backend/node/src/game/maps.js';
 
@@ -177,9 +180,231 @@ try {
   await user.getByText('출전 코드를 확정했습니다.').waitFor();
   assert.equal(await user.locator('#submit-form').isVisible(), false);
   assert.equal(await user.locator('#event-detail').getByText('Private browser map').count(), 0);
+
+  // Populate additional frozen entrants in the isolated integration store.
+  // The actual browser submission above supplies the verified source fixture.
+  const eventFile = (eventId) =>
+    join(app.directory, 'operations', 'tournaments', eventId.replaceAll('-', '') + '.json');
+  const sourceRoot = join(app.directory, 'operations', 'tournament-sources');
+  const original = JSON.parse(await readFile(eventFile(id), 'utf8'));
+  const sample = original.plan.submissions[0];
+  async function seedClosedEntrants(eventId, count, startNow) {
+    const file = eventFile(eventId);
+    const record = JSON.parse(await readFile(file, 'utf8'));
+    const now = Date.now();
+    const submitted = new Date(now - 120000).toISOString();
+    for (let i = record.plan.entries.length; i < count; i++) {
+      const entryId = randomUUID();
+      const submissionId = randomUUID();
+      record.plan.entries.push({ id: entryId, userId: randomUUID(), nickname: `Entrant ${i + 1}` });
+      record.plan.submissions.push({
+        ...sample,
+        id: submissionId,
+        entryId,
+        algorithmId: randomUUID(),
+        source: { ...sample.source, sourceKey: submissionId },
+        submittedAt: submitted,
+        submissionOrder: i + 1,
+      });
+      await copyFile(
+        join(sourceRoot, sample.source.sourceKey + '.js'),
+        join(sourceRoot, submissionId + '.js'),
+      );
+    }
+    for (const submission of record.plan.submissions) submission.submittedAt = submitted;
+    record.plan.submissionDeadline = new Date(now - 60000).toISOString();
+    record.plan.startsAt = new Date(startNow ? now - 30000 : now + 3600000).toISOString();
+    record.event.opensAt = new Date(now - 3600000).toISOString();
+    record.event.published = true;
+    record.event.closedAt = new Date(now).toISOString();
+    record.confirmedEntries = Object.fromEntries(
+      record.plan.entries.map((entry) => [entry.id, record.plan.submissionDeadline]),
+    );
+    for (const receipt of record.submissionReceipts) receipt.submission.submittedAt = submitted;
+    record.revision++;
+    record.eventRevision++;
+    const temporary = file + '.fixture';
+    await writeFile(temporary, JSON.stringify(record));
+    await rename(temporary, file);
+  }
+  async function setupMaps(eventId, requirements) {
+    await admin.evaluate(
+      async ({ eventId, requirements, defaults }) => {
+        const path = `/api/admin/tournaments/${eventId}`;
+        const send = async (endpoint, method, body) => {
+          const response = await fetch(endpoint, {
+            method,
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body),
+          });
+          if (!response.ok) throw new Error(await response.text());
+          return await response.json();
+        };
+        const assignments = [];
+        const values = [10, 30, 100, 200, 500];
+        for (const [round, kind, count] of requirements) {
+          for (let leg = 1; leg <= count; leg++) {
+            let index = assignments.length;
+            const tiles = Array(36).fill(0);
+            for (const origin of [7, 14, 8]) {
+              const x = origin % 6,
+                y = Math.floor(origin / 6);
+              const value = values[index % 5];
+              index = Math.floor(index / 5);
+              for (const mx of [x, 5 - x]) for (const my of [y, 5 - y]) tiles[my * 6 + mx] = value;
+            }
+            const { map } = await send(path + '/maps', 'POST', {
+              name: `${round} ${kind} ${leg}`,
+              description: '',
+              columns: 6,
+              rows: 6,
+              tiles,
+              settings: { ...defaults, actionMs: 100, runningTimeMs: 10000, itemFirstMs: 10000 },
+            });
+            assignments.push({
+              round,
+              kind,
+              leg,
+              mapId: map.id,
+              revision: map.revision,
+              blackMatter: false,
+              destroyWalls: false,
+              seed: 123,
+            });
+          }
+        }
+        const detail = await (await fetch(path)).json();
+        await send(path + '/schedule', 'PUT', { expectedRevision: detail.revision, assignments });
+      },
+      { eventId, requirements, defaults: DEFAULT_MAP_SETTINGS },
+    );
+  }
+  const mainRequirements = [
+    ['quarterfinal', 'regular', 2],
+    ['quarterfinal', 'tiebreak', 2],
+    ['semifinal', 'regular', 3],
+    ['semifinal', 'tiebreak', 1],
+    ['final', 'regular', 3],
+    ['final', 'tiebreak', 1],
+  ];
+  await setupMaps(id, mainRequirements);
+  await seedClosedEntrants(id, 8, false);
+  await admin.goto(eventUrl);
+  await admin.click('#bracket-preview');
+  await admin.locator('#bracket-groups article').first().waitFor();
+  assert.equal(await admin.locator('#bracket-groups article').count(), 4);
+  const preview = await admin.locator('#bracket-groups').innerText();
+  admin.once('dialog', (dialog) => dialog.accept());
+  await admin.click('#bracket-confirm');
+  await admin.getByText('본선 대진을 확정했습니다.', { exact: true }).waitFor();
+  assert.equal(await admin.locator('#bracket-groups').innerText(), preview);
+  assert.equal(await admin.locator('#bracket-confirm').isVisible(), false);
+  assert.equal(
+    await user.evaluate(
+      async (eventApi) => (await fetch(eventApi + '/bracket/preview?seed=1')).status,
+      eventApi,
+    ),
+    403,
+  );
+
+  // Let the real coordinator launch the first qualifier batch. The full
+  // 65-entrant ranking is covered with authoritative receipt fixtures in .NET.
+  const qualifierId = randomUUID();
+  await admin.evaluate(async (eventId) => {
+    const now = Date.now();
+    const path = '/api/admin/tournaments';
+    const response = await fetch(path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: eventId,
+        expectedRevision: 0,
+        name: 'Qualifier smoke',
+        description: '',
+        opensAt: new Date(now - 60000).toISOString(),
+        submissionDeadline: new Date(now + 600000).toISOString(),
+        startsAt: new Date(now + 3600000).toISOString(),
+        capacity: null,
+      }),
+    });
+    if (!response.ok) throw new Error(await response.text());
+  }, qualifierId);
+  await setupMaps(qualifierId, [
+    ['qualifier', 'qualifier', 1],
+    ['round16', 'regular', 1],
+    ['round16', 'tiebreak', 16],
+    ...mainRequirements.map(([round, kind, count]) => [
+      round,
+      kind,
+      round === 'quarterfinal' && kind === 'tiebreak' ? 4 : count,
+    ]),
+  ]);
+  await seedClosedEntrants(qualifierId, 65, true);
+  await admin.goto(base + '/admin/tournaments/' + qualifierId);
+  const limit = Date.now() + 60000;
+  let qualifierDetail;
+  while (Date.now() < limit) {
+    qualifierDetail = await admin.evaluate(
+      async (eventId) => (await fetch('/api/admin/tournaments/' + eventId)).json(),
+      qualifierId,
+    );
+    if (qualifierDetail.competition.qualification.completed > 0) break;
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  assert.equal(qualifierDetail.competition.qualification.total, 65);
+  assert.ok(
+    qualifierDetail.competition.qualification.completed > 0,
+    'Real qualifier never completed',
+  );
+  assert.ok(qualifierDetail.competition.qualification.active <= 4);
+  assert.equal(qualifierDetail.competition.confirmation, null);
+  assert.equal(await admin.locator('#bracket-preview').isVisible(), false);
+  const beforeRestart = JSON.parse(await readFile(eventFile(qualifierId), 'utf8'));
+  const completedBefore = beforeRestart.attempts.filter((attempt) => attempt.state === 'accepted');
+  await admin.goto('about:blank');
+  await app.stopHost(app.operations);
+  app.operations = await app.launch('CoinHunter.Operations.Api', app.operations.port);
+  const restartedAdmin = app.client();
+  assert.equal(
+    (
+      await restartedAdmin('/api/auth/mock', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'admin@company.test' }),
+      })
+    ).status,
+    200,
+  );
+  const restartLimit = Date.now() + 60000;
+  let afterRestart;
+  while (Date.now() < restartLimit) {
+    afterRestart = JSON.parse(await readFile(eventFile(qualifierId), 'utf8'));
+    if (
+      afterRestart.attempts.filter((attempt) => attempt.state === 'accepted').length >
+      completedBefore.length
+    )
+      break;
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  const acceptedAfter = afterRestart.attempts.filter((attempt) => attempt.state === 'accepted');
+  assert.ok(
+    acceptedAfter.length > completedBefore.length,
+    'Qualification did not resume after Operations restart',
+  );
+  assert.equal(
+    new Set(acceptedAfter.map((attempt) => attempt.fixtureId)).size,
+    acceptedAfter.length,
+  );
+  for (const attempt of completedBefore)
+    assert.deepEqual(
+      acceptedAfter.find((current) => current.executionId === attempt.executionId)?.result,
+      attempt.result,
+    );
+  for (const attempt of beforeRestart.attempts)
+    assert.ok(afterRestart.attempts.some((current) => current.executionId === attempt.executionId));
   assert.deepEqual(errors, []);
   console.log(
-    'Tournament browser smoke passed: administrator event/map editor, trial replay, custom banner, direct-login return, submission and confirmation.',
+    'Tournament browser smoke passed: private maps, submission, administrator conflict, bracket preview/confirmation, actual qualification and Operations restart.',
   );
 } finally {
   await browser?.close();

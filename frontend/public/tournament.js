@@ -7,6 +7,9 @@ const label = {
   recruiting: '모집 중',
   closed: '접수 마감',
   cancelled: '미개최',
+  qualifying: '예선 진행',
+  'bracket-ready': '대진 편성 대기',
+  'bracket-confirmed': '본선 대진 확정',
 };
 const date = (value) => new Date(value).toLocaleString('ko-KR');
 let detail,
@@ -83,6 +86,21 @@ function renderDetail() {
       : e.status === 'cancelled'
         ? '확정 참가자가 8명 미만으로 대회가 열리지 않습니다.'
         : '참가 신청은 모집 기간에 가능합니다.';
+  const qualification = detail.competition?.qualification;
+  $('qualification-summary').hidden =
+    !qualification?.total || ['scheduled', 'recruiting', 'cancelled'].includes(e.status);
+  if (qualification?.total) {
+    $('qualification-summary-progress').textContent =
+      `${qualification.total}명 중 ${qualification.completed}명 완료 · 진행/준비 ${qualification.active} · 대기 ${qualification.waiting}`;
+    const mine = qualification.mine;
+    $('qualification-summary-result').textContent = mine
+      ? `내 결과 · ${mine.score}점 · ${mine.rank}위 · ${mine.selected ? '본선 진출' : '탈락'}` +
+        (mine.timingNs == null ? '' : ` · 호출시간 합 ${(mine.timingNs / 1000000).toFixed(6)} ms`) +
+        (mine.submissionOrder == null ? '' : ` · 접수 순번 ${mine.submissionOrder}`)
+      : qualification.selectionReady
+        ? '예선 선발이 완료되었습니다.'
+        : '모든 예선 경기 완료 및 판정 후 선발 결과가 표시됩니다.';
+  }
 }
 async function refresh() {
   detail = await api(`/api/tournaments/${id}`);
