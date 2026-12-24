@@ -49,6 +49,7 @@ const bases = {
   'tiebreak-score': '결정전 점수',
   'tiebreak-time': '호출시간 합',
   'submission-order': '접수 순번',
+  'initialization-failure': '초기화 성공 여부',
 };
 const gamePath = (executionId) => `/events/${id}/games/${executionId}`;
 function node(tag, text, className) {
@@ -85,20 +86,21 @@ function renderGameList(kind, data) {
       game.kind === 'tiebreak' ? '결정전' : game.kind === 'qualifier' ? '예선' : `${game.leg}차전`;
     card.append(
       node('h3', `${roundNames[game.round]} ${game.groupOrder}조 · ${leg}`),
-      node('span', gameStates[game.state] || game.state, 'event-chip'),
+      node('span', game.reviewRequired ? '판정 확인 중' : gameStates[game.state] || game.state, 'event-chip'),
     );
     const players = node('ul');
     for (const player of game.players) {
       const line = node(
         'li',
-        playerName(player) + (player.score == null ? '' : ` · ${player.score}점`),
+        playerName(player) + (player.score == null ? '' : ` · ${player.score}점`) +
+          (player.initializationFailed ? ' · 초기화 실패' : ''),
         player.mine ? 'my-entrant' : '',
       );
       players.append(line);
     }
     card.append(
       players,
-      gameLink(game.executionId, game.replayAvailable ? '결과 · 리플레이' : '지금 관전'),
+      gameLink(game.executionId, game.reviewRequired ? '판정 확인' : game.replayAvailable ? '결과 · 리플레이' : '지금 관전'),
     );
     host.append(card);
   }
@@ -108,12 +110,12 @@ function renderQualification(data) {
   body.replaceChildren();
   for (const row of data.items) {
     const tr = node('tr', undefined, row.mine ? 'my-entrant' : '');
-    const judgement =
+    const judgement = row.reviewRequired ? '판정 확인 중' :
       row.selected == null ? gameStates[row.state] || row.state : row.selected ? '진출' : '탈락';
     for (const text of [
       row.nickname,
       `${row.algorithmName} · ${row.language === 'csharp' ? 'C#' : 'JS'}`,
-      row.score ?? '—',
+      row.initializationFailed ? `${row.score ?? 0} · 초기화 실패` : row.score ?? '—',
       row.rank ?? '—',
       judgement +
         (row.timingNs == null ? '' : ` · ${(row.timingNs / 1000000).toFixed(6)} ms`) +
@@ -122,7 +124,7 @@ function renderQualification(data) {
       tr.append(node('td', String(text)));
     const cell = node('td');
     if (row.executionId)
-      cell.append(gameLink(row.executionId, row.state === 'accepted' ? '리플레이' : '관전'));
+      cell.append(gameLink(row.executionId, row.gameReviewRequired ? '판정 확인' : row.state === 'accepted' ? '리플레이' : '관전'));
     tr.append(cell);
     body.append(tr);
   }
@@ -358,8 +360,11 @@ function renderDetail() {
     $('qualification-summary-progress').textContent =
       `${qualification.total}명 중 ${qualification.completed}명 완료 · 진행/준비 ${qualification.active} · 대기 ${qualification.waiting}`;
     const mine = qualification.mine;
-    $('qualification-summary-result').textContent = mine
+    $('qualification-summary-result').textContent = qualification.reviewRequired
+      ? '예선 선발 결과를 확인하고 있습니다.'
+      : mine
       ? `내 결과 · ${mine.score}점 · ${mine.rank}위 · ${mine.selected ? '본선 진출' : '탈락'}` +
+        (mine.initializationFailed ? ' · 초기화 실패' : '') +
         (mine.timingNs == null ? '' : ` · 호출시간 합 ${(mine.timingNs / 1000000).toFixed(6)} ms`) +
         (mine.submissionOrder == null ? '' : ` · 접수 순번 ${mine.submissionOrder}`)
       : qualification.selectionReady

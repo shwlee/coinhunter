@@ -17,6 +17,7 @@ internal sealed class GameJournalProjection(ExecutionRequest request, bool priva
     private readonly Dictionary<int, int> scores = request.Participants.ToDictionary(p => p.PlayerId, _ => 0);
     private readonly List<GameJournalEntry> entries = [];
     private readonly Dictionary<int, GameParticipant> participants = [];
+    private readonly HashSet<int> initializationFailures = [];
     private readonly Dictionary<(int Player, int Turn), GameTurn> turns = [];
     private readonly Dictionary<(Guid Run, long Call), GameMoveCall> calls = [];
     private GameProgress progress = new("accepted");
@@ -57,22 +58,37 @@ internal sealed class GameJournalProjection(ExecutionRequest request, bool priva
             case "prepared":
                 if (privateStream && (prepared || started || finished)) throw Invalid();
                 prepared = true;
+                var failures = new Dictionary<int, string>();
+                if (payload["initializationFailures"] is JsonArray failed)
+                    foreach (var item in failed)
+                    {
+                        int playerId = item.Int("playerId", -1);
+                        string reason = item.Text("reason");
+                        if (request.Tournament is null || request.Participants.SingleOrDefault(p => p.PlayerId == playerId)?.Tournament?.SubmissionId is null ||
+                            !ContractValidation.InitializationFailure(reason) || !failures.TryAdd(playerId, reason))
+                            throw Invalid();
+                        initializationFailures.Add(playerId);
+                    }
                 foreach (var player in request.Participants)
                 {
                     var display = (payload["players"] as JsonArray)?.FirstOrDefault(p => p.Int("id", -1) == player.PlayerId);
                     var runner = (payload["runners"] as JsonArray)?.FirstOrDefault(r => r.Int("playerId", -1) == player.PlayerId);
                     var artifact = (payload["artifacts"] as JsonArray)?.SingleOrDefault(r => r.Int("playerId", -1) == player.PlayerId)?["artifact"];
+                    var failure = failures.GetValueOrDefault(player.PlayerId);
                     if (runner is not null && (runner.Text("runId") != player.RunId.ToString() || runner.Text("language") != player.Language))
                         throw Invalid();
-                    if (privateStream && (runner is null || artifact is null || display is null ||
-                        runner.Text("gameId") != request.MatchId.ToString() || artifact.Text("language") != player.Language ||
-                        artifact.Text("adapterVersion") != runner.Text("adapterVersion") ||
-                        !JsonNode.DeepEquals(artifact["runtime"], runner["runtime"]) ||
-                        !Same(artifact["source"], player.Source)))
+                    if (privateStream && (artifact is null || display is null ||
+                        artifact.Text("language") != player.Language || !Same(artifact["source"], player.Source) ||
+                        (failure is null
+                            ? runner is null || runner.Text("gameId") != request.MatchId.ToString() ||
+                              artifact.Text("adapterVersion") != runner.Text("adapterVersion") ||
+                              !JsonNode.DeepEquals(artifact["runtime"], runner["runtime"])
+                            : runner is not null || display.Text("executionState") != "disabled" ||
+                              display.Text("executionReason") != failure || display.Int("score", -1) != 0)))
                         throw Invalid();
                     participants[player.PlayerId] = new(player, display?.Text("role"),
                         runner is null ? null : JsonSerializer.SerializeToElement(runner, Protocol.JsonOptions),
-                        artifact is null ? null : JsonSerializer.SerializeToElement(artifact, Protocol.JsonOptions));
+                        artifact is null ? null : JsonSerializer.SerializeToElement(artifact, Protocol.JsonOptions), failure);
                 }
                 SetProgress(progress with { State = "prepared" });
                 break;
@@ -90,6 +106,7 @@ internal sealed class GameJournalProjection(ExecutionRequest request, bool priva
             case "turn-requested":
             {
                 int player = Player(payload), turn = Int(payload, "turn");
+                if (initializationFailures.Contains(player)) throw Invalid();
                 if (privateStream && (!started || finished ||
                     (currentTurns.TryGetValue(player, out var previous)
                         ? turn != previous.Turn + 1 || previous.State is not ("completed" or "unavailable")

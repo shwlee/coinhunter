@@ -56,6 +56,9 @@ async function handle({ id, type, payload }) {
       id,
       type,
       ok: false,
+      ...(type === 'initialize' && error.initializationFailure
+        ? { initializationFailure: error.initializationFailure }
+        : {}),
       ...(diagnostics && error.validation ? { validation: error.validation } : {}),
     });
   }

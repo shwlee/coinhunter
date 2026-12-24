@@ -115,6 +115,13 @@ public sealed record SnapshotPayload(long Sequence, JsonElement Game, DebugRecor
 
 public static class ContractValidation
 {
+    public static bool InitializationFailure(string? reason)
+    {
+        if (reason is null) return false;
+        var parts = reason.Split(':');
+        return parts.Length == 2 && parts[0] is ("compile" or "load" or "construct" or "initialize" or "getName") &&
+            parts[1] is ("exception" or "timeout" or "invalid-result" or "operation-limit");
+    }
     public static void FinalResult(FinalExecutionResult value, ExecutionRequest request, bool privateTiming = false)
     {
         if (value.ContractVersion != Protocol.Version || value.MatchId != request.MatchId ||

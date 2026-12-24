@@ -247,6 +247,21 @@ internal static class TournamentChecks
                 gateway.ExecutionAcks.GetValueOrDefault(a.ExecutionId) >= 2 &&
                 a.Participants.All(p => !File.Exists(new FileSourceStore(settings.ExchangeRoot).PathFor(p.Source.SourceKey))),
                 "Preparation did not return independently or execution acknowledgement/source cleanup was lost after a retry.");
+            Check(JsonSerializer.SerializeToNode(engine.ResourceStatus, Protocol.JsonOptions)!.Int("retainedExecutions") == 0 &&
+                (await engine.GetAsync(a.ExecutionId)).Closed.Task.IsCompletedSuccessfully &&
+                await games.FindExecutionByRequestAsync(a.RequestId) == a.ExecutionId &&
+                (await engine.Accept((await Read(plan.Id)).Execution(a), default)).Closed.Task.IsCompletedSuccessfully,
+                "Durably completed executions were retained in memory or re-admitted instead of loaded.");
+            var localRequest = Path.Combine(settings.ExecutionRoot, "games", a.ExecutionId.ToString(), "request.json");
+            File.Move(localRequest, localRequest + ".review-fixture");
+            try
+            {
+                var archived = await engine.GetAsync(a.ExecutionId);
+                Check(archived.Closed.Task.IsCompletedSuccessfully && archived.Result?.Text("outcome") == "finished" &&
+                    (await engine.Accept((await Read(plan.Id)).Execution(a), default)).Closed.Task.IsCompletedSuccessfully,
+                    "Completed execution identity or result was lost when its local request was archived.");
+            }
+            finally { File.Move(localRequest + ".review-fixture", localRequest); }
 
             var b = await coordinator.Queue(plan.Id, fixtureB.Id, Guid.NewGuid(), "official");
             using (resources.Reserve(limits.TournamentGame))
@@ -279,6 +294,43 @@ internal static class TournamentChecks
             Check(gateway.ExecutionAcks.GetValueOrDefault(b.ExecutionId) >= 2 &&
                 b.Participants.All(p => !File.Exists(new FileSourceStore(settings.ExchangeRoot).PathFor(p.Source.SourceKey))),
                 "An invalidated attempt without an outbox notice did not retry cleanup.");
+
+            // Actual JS and C# initialization failures on a map absent from the
+            // finite preflight fixtures must not abort the other participants.
+            var badJs = await Code("module.exports=class Player{initialize(n,c){this.c=c;}getName(){return this.c===7?42:'approved';}moveNext(){return -1;}}");
+            var badCs = await Code("public class Player{private int cols; public void Initialize(int n,int c,int r){cols=c;}public string GetName(){return cols==7?null:\"approved\";}public int MoveNext(int[] map,int p,int[] items){return -1;}}", "csharp");
+            var badSubmissions = plan.Submissions.ToArray();
+            foreach (var (index, source) in new[] { (0, badJs), (1, badCs) })
+                badSubmissions[index] = badSubmissions[index] with
+                {
+                    Source = await coordinator.FreezeSource(Guid.NewGuid(), source, badSubmissions[index].Language)
+                };
+            var badCells = new int[42];
+            foreach (int cell in new[] { 16, 18, 23, 25 }) badCells[cell] = 10;
+            var badPlan = plan with { Id = Guid.NewGuid(), Name = "Initialization failure isolation",
+                Submissions = badSubmissions, Maps = [assignment with { Map = mapSnapshot with { Columns = 7, Rows = 6, Tiles = badCells } }] };
+            await coordinator.Create(badPlan);
+            var badAttempt = await coordinator.Queue(badPlan.Id, fixtureA.Id, Guid.NewGuid(), "official");
+            await Until(async () => TournamentTransitions.Attempt(await Read(badPlan.Id), badAttempt.ExecutionId).State == "accepted", 90);
+            var failedPlayers = TournamentTransitions.Attempt(await Read(badPlan.Id), badAttempt.ExecutionId).Result!.Players;
+            Check(failedPlayers.Where(p => p.EntryId.HasValue).All(p => p.InitializationFailure is not null && p.Score == 0 && p.Timing?.Invoked == 0) &&
+                failedPlayers.Where(p => p.BotId.HasValue).All(p => p.Timing?.Invoked > 0) &&
+                (await games.GetAsync(badAttempt.ExecutionId))!.Result?.Verification == "verified",
+                "A map-dependent initialization failure aborted a game or was not recorded per participant.");
+
+            var cancelledTrial = await coordinator.Queue(trialPlan.Id, fixtureB.Id, Guid.NewGuid(), "test");
+            gateway.AfterView = async (executionId, view) =>
+            {
+                if (executionId == cancelledTrial.ExecutionId && view?.Text("state") == "prepared")
+                {
+                    gateway.AfterView = null;
+                    await store.ChangeAsync(trialPlan.Id, s => { TournamentTransitions.CancelTest(s, executionId, plan.AdministratorId, now); return true; });
+                }
+            };
+            await Until(async () => TournamentTransitions.Attempt(await Read(trialPlan.Id), cancelledTrial.ExecutionId).State == "test-finished");
+            Check(!gateway.Started.Contains(cancelledTrial.ExecutionId) &&
+                (await games.GetAsync(cancelledTrial.ExecutionId))?.Result?.Result.Outcome == "aborted",
+                "A stale prepared response started a trial after cancellation committed.");
 
             // The same map's administrator trial can never become an official result.
             var trial = await coordinator.Queue(plan.Id, fixtureA.Id, Guid.NewGuid(), "test");
@@ -468,6 +520,8 @@ internal static class TournamentChecks
         public int RejectedPrepareCalls;
         public volatile bool MalformedNotification;
         public volatile int NotificationPolls;
+        public Func<Guid, JsonObject?, Task>? AfterView;
+        public HashSet<Guid> Started { get; } = [];
         public Task<GameRecordHeader?> Record(Guid id, CancellationToken token) => inner.Record(id, token);
         public Task<GameStoredResult?> Result(Guid id, int version, CancellationToken token) => inner.Result(id, version, token);
         public Task<GameResultNotification[]> Notifications(CancellationToken token)
@@ -485,7 +539,12 @@ internal static class TournamentChecks
             if (++AckCalls == 1) throw new ServiceFault(503, "Simulated lost acknowledgement.");
             await inner.Acknowledge(notice, token);
         }
-        public Task<JsonObject?> View(Guid id, CancellationToken token) => inner.View(id, token);
+        public async Task<JsonObject?> View(Guid id, CancellationToken token)
+        {
+            var value = await inner.View(id, token);
+            if (AfterView is { } action) await action(id, value);
+            return value;
+        }
         public async Task<JsonObject> Prepare(ExecutionRequest request, CancellationToken token)
         {
             if (request.MatchId == RejectPrepareId)
@@ -502,7 +561,11 @@ internal static class TournamentChecks
             }
             return result;
         }
-        public Task Start(ExecutionRequest request, CancellationToken token) => inner.Start(request, token);
+        public Task Start(ExecutionRequest request, CancellationToken token)
+        {
+            Started.Add(request.MatchId);
+            return inner.Start(request, token);
+        }
         public Task Fence(ExecutionRequest request, CancellationToken token, string reason = "server-shutdown") => inner.Fence(request, token, reason);
         public Task AcknowledgeExecution(ExecutionRequest request, CancellationToken token)
         {
@@ -531,6 +594,9 @@ internal static class TournamentChecks
         public Task<(TournamentState State, TournamentSubmissionReceipt? Receipt)> ChangeSubmissionAsync(Guid id, Guid userId,
             Guid requestId, Func<TournamentState, TournamentSubmissionReceipt?, TournamentSubmissionReceipt?> change, CancellationToken token = default) =>
             inner.ChangeSubmissionAsync(id, userId, requestId, change, token);
+        public Task<TournamentSubmission?> FindSubmissionVersionAsync(Guid id, Guid userId, string algorithmId, int revision,
+            string language, string sourceHash, CancellationToken token = default) =>
+            inner.FindSubmissionVersionAsync(id, userId, algorithmId, revision, language, sourceHash, token);
         public async Task<T> ChangeAsync<T>(Guid id, Func<TournamentState, T> change, CancellationToken token = default)
         {
             bool adopted = false;

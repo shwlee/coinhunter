@@ -24,6 +24,7 @@ public sealed class FileGameRecordStore : IGameRecordStore
     private readonly string root;
     private readonly FileStream lease;
     private readonly SemaphoreSlim gate = new(1);
+    private Dictionary<Guid, Guid>? requestIndex;
 
     public FileGameRecordStore(string directory)
     {
@@ -57,6 +58,23 @@ public sealed class FileGameRecordStore : IGameRecordStore
 
     public Task VerifyAsync(CancellationToken token = default) => Task.CompletedTask;
 
+    private async Task<Dictionary<Guid, Guid>> Requests(CancellationToken token)
+    {
+        if (requestIndex is not null) return requestIndex;
+        var index = new Dictionary<Guid, Guid>();
+        foreach (var path in Directory.EnumerateFiles(root, "*.json"))
+        {
+            token.ThrowIfCancellationRequested();
+            if (Guid.TryParseExact(Path.GetFileNameWithoutExtension(path), "N", out var id) &&
+                await Load(id) is { } document && !index.TryAdd(document.Registration.Request.RequestId, id))
+                throw GameRecordValidation.Invalid("Execution request identity conflict.");
+        }
+        return requestIndex = index;
+    }
+
+    public Task<Guid?> FindExecutionByRequestAsync(Guid requestId, CancellationToken token = default) =>
+        Locked<Guid?>(async () => (await Requests(token)).TryGetValue(requestId, out var id) ? id : null, token);
+
     public Task RegisterAsync(GameRegistration registration, CancellationToken token = default) =>
         Locked(async () =>
         {
@@ -68,16 +86,13 @@ public sealed class FileGameRecordStore : IGameRecordStore
                     throw GameRecordValidation.Invalid("Execution identity conflict.");
                 return true;
             }
-            foreach (var path in Directory.EnumerateFiles(root, "*.json"))
-            {
-                if (Guid.TryParseExact(Path.GetFileNameWithoutExtension(path), "N", out var id) &&
-                    (await Load(id))?.Registration.Request.RequestId == request.RequestId)
-                    throw GameRecordValidation.Invalid("Execution request identity conflict.");
-            }
+            var index = await Requests(token);
+            if (index.ContainsKey(request.RequestId)) throw GameRecordValidation.Invalid("Execution request identity conflict.");
             await Save(new Document
             {
                 Registration = registration, Participants = request.Participants.Select(p => new GameParticipant(p)).ToArray()
             });
+            index.Add(request.RequestId, request.MatchId);
             return true;
         }, token);
 

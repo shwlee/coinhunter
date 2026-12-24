@@ -59,6 +59,9 @@ export class PlayerProcess {
       if (message.ok) request.resolve(message.result);
       else {
         const error = new PlayerHostError('initialization-failed');
+        if (request.type === 'initialize' &&
+            /^(compile|load|initialize|getName):(exception|timeout|invalid-result)$/.test(message.initializationFailure))
+          error.initializationFailure = message.initializationFailure;
         if (this.diagnostics && message.validation) error.validation = message.validation;
         request.reject(error);
       }

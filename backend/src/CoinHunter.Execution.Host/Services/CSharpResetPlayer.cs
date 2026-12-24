@@ -159,7 +159,18 @@ internal sealed class CSharpResetPlayer:ICSharpGamePlayer
                         if(command.Method=="initialize")
                         {
                             if(initialized||command.Input.GetProperty("playerNumber").GetInt32()!=player.PlayerId||command.Input.GetProperty("columns").GetInt32()!=game.Map.Columns||command.Input.GetProperty("rows").GetInt32()!=game.Map.Rows)throw new InvalidDataException("Initialization binding mismatch.");
-                            initialized=true;await StartHost(1);
+                            initialized=true;
+                            try { await StartHost(1); }
+                            catch (CSharpHostFailure error) when (!error.CleanupConfirmed) { cleanupUnknown=true; throw; }
+                            catch (CSharpHostFailure error) when (error.CleanupConfirmed &&
+                                error.Fault is { Status: "exception" or "timeout" or "invalid-result" or "operation-limit" } fault)
+                            {
+                                disabled=true;
+                                Interlocked.Exchange(ref busy,0);
+                                await Send(new { version=1, id=command.Id, ok=false,
+                                    error=new { status="exception", initializationFailure=$"{fault.Phase}:{fault.Status}" } });
+                                continue;
+                            }
                             result=new(){["info"]=Info(),["epoch"]=epoch,["turnEndpoint"]=Endpoint(turns),["turnToken"]=turnToken};
                         }
                         else if(command.Method=="failure"&&initialized)result=await Failure(command.Input);

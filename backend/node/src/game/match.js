@@ -29,6 +29,7 @@ export class Match extends EventEmitter {
     this.participants = participants ? structuredClone(participants) : undefined;
     this.runners = [];
     this.contexts = [];
+    this.initializationFailures = new Map();
     this.callIds = sources.map(() => 0);
     this.callTotals = sources.map(() => ({
       invoked: 0,
@@ -211,22 +212,41 @@ export class Match extends EventEmitter {
           }),
         ),
       );
-      const failure = initialized.find((result) => result.status === 'rejected');
-      if (failure) throw failure.reason;
       if (this.stopping) throw new RunnerFault('cancelled', 'initialize');
-      const infos = initialized.map((result, index) =>
-        assertRunnerInfo(result.value, this.contexts[index]),
-      );
+      const infos = [];
+      for (const [index, result] of initialized.entries()) {
+        if (result.status === 'fulfilled') {
+          infos.push(assertRunnerInfo(result.value, this.contexts[index]));
+          continue;
+        }
+        const reason = result.reason;
+        if (this.options.mode !== 'tournament' ||
+            this.participants?.[index]?.tournament?.submissionId == null ||
+            !(reason instanceof RunnerFault) || !reason.initializationFailure)
+          throw reason;
+        // A failed guest is disabled only after its own lifetime owner has
+        // confirmed cleanup. Unconfirmed cleanup remains a game-level fault.
+        await this.runners[index].close();
+        this.initializationFailures.set(index, reason.initializationFailure);
+        infos.push(null);
+      }
       this.state = new GameState(
         this.map,
-        infos.map((info) => info.name),
+        infos.map((info) => info?.name ?? '알고리즘 초기화 실패'),
         this.options,
         this.random,
       );
+      for (const [id, reason] of this.initializationFailures) {
+        this.state.players[id].executionState = 'disabled';
+        this.state.players[id].executionReason = reason;
+      }
       this.prepared = true;
       this.phase = 'ready';
       this.record('prepared', {
-        runners: infos,
+        runners: infos.filter(Boolean),
+        ...(this.initializationFailures.size > 0 && {
+          initializationFailures: [...this.initializationFailures].map(([playerId, reason]) => ({ playerId, reason })),
+        }),
         players: this.state.players,
         map: this.map,
         options: {
@@ -297,7 +317,7 @@ export class Match extends EventEmitter {
       return;
     }
     if (
-      this.runners.every((r) => r.state === 'disabled') &&
+      this.options.mode !== 'tournament' && this.runners.every((r) => r.state === 'disabled') &&
       this.state.players.every((p) => !p.action && !p.thinking) &&
       this.turns.size === 0
     ) {
@@ -320,6 +340,7 @@ export class Match extends EventEmitter {
       !player ||
       player.action ||
       player.thinking ||
+      this.initializationFailures.has(id) ||
       ['resetting', 'disabled', 'closed', 'closing'].includes(this.runners[id]?.state) ||
       this.turns.has(id)
     )

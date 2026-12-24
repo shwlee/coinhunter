@@ -1,6 +1,7 @@
 using System.Text.Json;
 using CoinHunter.Contracts;
 using CoinHunter.Infrastructure.Storage;
+using CoinHunter.Operations.Api.Services;
 
 internal static class TournamentCompetitionChecks
 {
@@ -190,6 +191,15 @@ internal static class TournamentCompetitionChecks
             TournamentTransitions.Adopt(s, replay.ExecutionId, Result(s, replay, 500, true, 4), null, now);
             Check(s.QualificationReviewRequired && s.QualificationConflicts.Count == 1 && !TournamentMainRounds.CanSchedule(s, now),
                 "Material correction did not preserve the existing bracket for review.");
+            return true;
+        });
+        var spectators = new TournamentSpectatingService(new TournamentEventService(store, null!, null!, null!, null!, content, null!), null!);
+        var reviewGame = await spectators.Require(eventId, replay.ExecutionId, Guid.NewGuid(), default);
+        Check(reviewGame.Game.ReviewRequired && !reviewGame.Game.ReplayAvailable,
+            "A qualifier result under review was exposed as a replayable official result.");
+        await Reject(() => spectators.Replay(reviewGame, 0, null, default));
+        await store.ChangeAsync(eventId, s =>
+        {
             var administrator = Guid.NewGuid();
             var fenceRequest = Guid.NewGuid();
             TournamentCompetition.ResolveReview(s, fenceRequest, administrator, s.Revision, "fence-main", "Check corrected entrant", now);
@@ -243,6 +253,16 @@ internal static class TournamentCompetitionChecks
         Check(eliminated.Length == 2 && eliminated.All(r => !r.Selected && r.Rank == 66 && r.TimingNs is null && r.SubmissionOrder is null) &&
             TournamentCompetition.QualificationProgress(additional).MissingTiming.Length == 0,
             "Participants already outside the cutoff were unnecessarily separated or replayed.");
+        var orders = additional.Plan.Submissions.ToDictionary(s => s.EntryId, s => s.SubmissionOrder);
+        var failureCorrections = additional.Attempts.Where(a => a.State == "accepted" &&
+            a.Result!.Players.Any(p => p.EntryId is { } entry && orders[entry] > 63)).ToDictionary(a => a.ExecutionId, a =>
+            a.Result! with { Players = a.Result!.Players.Select(p => p.EntryId is { } entry
+                ? p with { Score = 0, InitializationFailure = orders[entry] == 64 ? null : "initialize:exception" }
+                : p).ToArray() });
+        var failureRanking = TournamentCompetition.QualificationProgress(additional, failureCorrections);
+        Check(failureRanking.Selection is { } selected && selected.Rankings.Single(r => orders[r.EntryId] == 64).Selected &&
+            selected.Rankings.Where(r => orders[r.EntryId] > 64).All(r => !r.Selected) && failureRanking.MissingTiming.Length == 0,
+            "Zero-call failed entrants outranked a successfully initialized qualifier.");
         Console.WriteLine($"Tournament stage 4 {mode}: {checks} checks passed (bracket sizes, reservation batches, cutoff, replay and corrected result).");
     }
 

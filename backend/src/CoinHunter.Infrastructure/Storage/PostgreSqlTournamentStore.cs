@@ -209,6 +209,31 @@ public sealed class PostgreSqlTournamentStore(PostgreSqlAccountStore database, I
             return await cmd.ExecuteScalarAsync(token) is true;
         });
 
+    public Task<TournamentSubmission?> FindSubmissionVersionAsync(Guid tournamentId, Guid userId, string algorithmId, int revision,
+        string language, string sourceHash, CancellationToken token = default) => database.ReadTransaction(async (connection, tx) =>
+        {
+            await using var lookup = Cmd(connection, tx, $"""
+                SELECT payload::text FROM {Schema}.tournament_submission_history
+                WHERE tournament_id=$1 AND user_id=$2 AND payload->'submission'->>'algorithmId'=$3
+                    AND payload->'submission'->>'revision'=$4 AND payload->'submission'->>'language'=$5
+                    AND payload->'submission'->'source'->>'sha256'=$6
+                ORDER BY (payload->'submission'->>'submissionOrder')::bigint DESC LIMIT 1
+                """, tournamentId, userId, algorithmId, revision.ToString(CultureInfo.InvariantCulture), language, sourceHash);
+            return await lookup.ExecuteScalarAsync(token) is string value
+                ? TournamentRecords.Read<TournamentSubmissionReceipt>(value).Submission : null;
+        });
+
+    private static async Task RememberSubmission(NpgsqlConnection connection, NpgsqlTransaction tx, Guid tournamentId,
+        TournamentSubmissionReceipt receipt, CancellationToken token)
+    {
+        await using var command = Cmd(connection, tx, $"""
+            INSERT INTO {Schema}.tournament_submission_history(tournament_id,user_id,request_id,submission_id,payload)
+            VALUES($1,$2,$3,$4,$5::jsonb)
+            ON CONFLICT(tournament_id,user_id,submission_id) DO NOTHING
+            """, tournamentId, receipt.UserId, receipt.RequestId, receipt.Submission.Id, TournamentRecords.Json(receipt));
+        await command.ExecuteNonQueryAsync(token);
+    }
+
     public Task<(TournamentState State, TournamentSubmissionReceipt? Receipt)> ChangeSubmissionAsync(Guid tournamentId, Guid userId,
         Guid requestId, Func<TournamentState, TournamentSubmissionReceipt?, TournamentSubmissionReceipt?> change, CancellationToken token = default) =>
         database.WriteTransaction(async (connection, tx) =>
@@ -218,17 +243,21 @@ public sealed class PostgreSqlTournamentStore(PostgreSqlAccountStore database, I
             if (previous is null)
             {
                 await using var lookup = Cmd(connection, tx, $"""
-                    SELECT submission_id FROM {Schema}.tournament_submission_aliases
-                    WHERE tournament_id=$1 AND user_id=$2 AND request_id=$3
+                    SELECT h.payload::text FROM {Schema}.tournament_submission_history h
+                    WHERE h.tournament_id=$1 AND h.user_id=$2 AND (h.request_id=$3 OR h.submission_id =
+                        (SELECT submission_id FROM {Schema}.tournament_submission_aliases
+                         WHERE tournament_id=$1 AND user_id=$2 AND request_id=$3))
                     """, tournamentId, userId, requestId);
-                if (await lookup.ExecuteScalarAsync(token) is Guid submissionId)
-                    previous = state.SubmissionReceipts.Single(r => r.UserId == userId && r.Submission.Id == submissionId)
-                        with { RequestId = requestId };
+                if (await lookup.ExecuteScalarAsync(token) is string value)
+                    previous = TournamentRecords.Read<TournamentSubmissionReceipt>(value) with { RequestId = requestId };
             }
             int count = state.SubmissionReceipts.Count;
             var receipt = change(state, previous);
             if (state.SubmissionReceipts.Count != count)
             {
+                foreach (var canonical in state.SubmissionReceipts.Where(r => r.UserId == userId))
+                    await RememberSubmission(connection, tx, tournamentId, canonical, token);
+                state.SubmissionReceipts.RemoveAll(r => !TournamentRecords.CurrentSubmission(state, r));
                 state.Revision++;
                 await using var save = Cmd(connection, tx, $"UPDATE {Schema}.tournaments SET revision=$2,payload=$3::jsonb WHERE id=$1",
                     tournamentId, state.Revision, TournamentRecords.Json(state));
@@ -236,6 +265,8 @@ public sealed class PostgreSqlTournamentStore(PostgreSqlAccountStore database, I
             }
             else if (receipt is not null && previous is null)
             {
+                var canonical = state.SubmissionReceipts.Single(r => r.UserId == userId && r.Submission.Id == receipt.Submission.Id);
+                await RememberSubmission(connection, tx, tournamentId, canonical, token);
                 await using var insert = Cmd(connection, tx, $"""
                     INSERT INTO {Schema}.tournament_submission_aliases(tournament_id,user_id,request_id,submission_id)
                     VALUES($1,$2,$3,$4)

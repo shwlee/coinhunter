@@ -14,6 +14,17 @@ public sealed class TournamentCoordinator(ITournamentStore store, ITournamentExe
     private readonly FileSourceStore exchange = new(settings.ExchangeRoot);
     private readonly int maxRetries = Math.Clamp(configuration.GetValue("Backend:Tournaments:AutomaticRecoveryRetries", 1), 0, 3);
     private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, DateTimeOffset> executionReadRetries = new();
+    private readonly SemaphoreSlim[] startGates = Enumerable.Range(0, 64).Select(_ => new SemaphoreSlim(1)).ToArray();
+
+    private SemaphoreSlim StartGate(Guid tournamentId) => startGates[(uint)tournamentId.GetHashCode() % (uint)startGates.Length];
+
+    public async Task<T> ChangeStartControl<T>(Guid tournamentId, Func<TournamentState, T> change, CancellationToken token)
+    {
+        var gate = StartGate(tournamentId);
+        await gate.WaitAsync(token);
+        try { return await store.ChangeAsync(tournamentId, change, token); }
+        finally { gate.Release(); }
+    }
 
     public async Task<SourceReference> FreezeSource(Guid id, SourceReference source, string language, CancellationToken token = default)
     {
@@ -229,7 +240,7 @@ public sealed class TournamentCoordinator(ITournamentStore store, ITournamentExe
         var exact = record.Result?.Result.ResultVersion == notice.ResultVersion ? record.Result :
             await execution.Result(notice.ExecutionId, notice.ResultVersion, token);
         if (exact is null) throw new ServiceFault(503, "지정된 결과 버전을 기다리고 있습니다.");
-        await store.ChangeAsync(locator.TournamentId, state =>
+        await ChangeStartControl(locator.TournamentId, state =>
             TournamentTransitions.Adopt(state, notice.ExecutionId, record, notice, DateTimeOffset.UtcNow, exact), token);
         // No acknowledgement is sent before the single Operations transaction
         // commits. Replaying after either database's lost response is safe.
@@ -267,7 +278,7 @@ public sealed class TournamentCoordinator(ITournamentStore store, ITournamentExe
                 {
                     var notice = stored.Verification == "verified" && stored.NotificationId is { } id ?
                         new GameResultNotification(id, attempt.ExecutionId, stored.Result.ResultVersion, stored.FinalizedAt) : null;
-                    await store.ChangeAsync(locator.TournamentId, current =>
+                    await ChangeStartControl(locator.TournamentId, current =>
                         TournamentTransitions.Adopt(current, attempt.ExecutionId, record, notice, DateTimeOffset.UtcNow), token);
                     if (notice is not null) await execution.Acknowledge(notice, token);
                     return;
@@ -356,17 +367,38 @@ public sealed class TournamentCoordinator(ITournamentStore store, ITournamentExe
         }
         if (view.Text("state") == "prepared")
         {
-            if (mainReview)
+            var gate = StartGate(locator.TournamentId);
+            await gate.WaitAsync(token);
+            try
             {
-                await RequestReview(locator, "result-review", fenceRequired: true, token);
-                await Fence(locator, request, token, fenceReason);
-                return;
+                // The view may have been in flight when an administrator
+                // cancelled the trial or a result entered review. Reserve the
+                // start decision against current durable state, not that view.
+                var decision = await store.ChangeAsync(locator.TournamentId, current =>
+                {
+                    var latest = TournamentTransitions.Attempt(current, attempt.ExecutionId);
+                    if (latest.State == "cancelling")
+                        return (Start: false, Fence: true, Reason: latest.Purpose == "test" &&
+                            current.RecoveryEvents.Any(e => e.ExecutionId == latest.ExecutionId && e.Kind == "test-cancelled")
+                                ? "user-stopped" : "server-shutdown");
+                    if (latest.State is not ("reserved" or "prepared" or "running"))
+                        return (Start: false, Fence: false, Reason: "server-shutdown");
+                    if (latest.Purpose == "official" &&
+                        current.Plan.Fixtures.Any(f => f.Id == latest.FixtureId && f.Kind != "qualifier") &&
+                        TournamentMainRounds.RequiresReview(current))
+                    {
+                        TournamentTransitions.RequestReview(current, latest.ExecutionId, "result-review", fenceRequired: true);
+                        return (Start: false, Fence: true, Reason: "server-shutdown");
+                    }
+                    TournamentTransitions.Observe(current, latest.ExecutionId, "prepared", DateTimeOffset.UtcNow.AddSeconds(1));
+                    return (Start: true, Fence: false, Reason: "server-shutdown");
+                }, token);
+                if (decision.Fence) await Fence(locator, request, token, decision.Reason);
+                if (!decision.Start) return;
+                await execution.Start(request, token);
+                await Observe(locator, "running", null, token);
             }
-            // Store prepared intent before sending start; redundant start
-            // requests are harmless at the host's normal entry point.
-            await Observe(locator, "prepared", null, token);
-            await execution.Start(request, token);
-            await Observe(locator, "running", null, token);
+            finally { gate.Release(); }
         }
         else if (view.Text("state") == "running") await Observe(locator, "running", null, token);
         else await Observe(locator, attempt.State, view.Text("state"), token);

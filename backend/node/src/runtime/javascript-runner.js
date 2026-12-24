@@ -86,6 +86,7 @@ export class JavaScriptRunner {
       });
     } catch (error) {
       const fault = faultFor(error, 'initialize');
+      if (error?.initializationFailure) fault.initializationFailure = error.initializationFailure;
       if (this.diagnostics && error?.validation) fault.validation = error.validation;
       if (this.state !== 'closed') this.lifecycle.fail(fault);
       await this.close();

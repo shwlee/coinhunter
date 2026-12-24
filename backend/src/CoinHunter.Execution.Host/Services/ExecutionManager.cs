@@ -85,8 +85,19 @@ public sealed class ExecutionManager : IHostedService, IDisposable
     private readonly GameRecordIngestion? ingestion;
     private readonly ILogger<ExecutionManager>? logger;
     private readonly string? engineVersion;
-    public object ResourceStatus => resources.Status;
+    public object ResourceStatus
+    {
+        get
+        {
+            var status = JsonSerializer.SerializeToNode(resources.Status, Protocol.JsonOptions)!.AsObject();
+            status["retainedExecutions"] = records.Count;
+            status["activeExecutions"] = records.Values.Count(record => !record.Closed.Task.IsCompleted);
+            return status;
+        }
+    }
     private readonly ConcurrentDictionary<Guid, ExecutionRecord> records = new();
+    // Keep only the compact request identity of locally archived executions.
+    private readonly ConcurrentDictionary<Guid, Guid> requestIds = new();
     private readonly SemaphoreSlim admission = new(1);
     // An official request refreshes its admission lease on every capacity retry.
     // Expiry releases the priority gate if Operations stops sending requests.
@@ -169,6 +180,7 @@ public sealed class ExecutionManager : IHostedService, IDisposable
 
     private async Task RecoverRecord(ExecutionRequest request, string directory, DateTimeOffset createdAt, CancellationToken token)
     {
+        RememberRequest(request);
         var state = await ReadRecoveryDocument(Path.Combine(directory, "status.json"), request.MatchId);
         var record = new ExecutionRecord { Request = request, Fingerprint = Fingerprint(request), State = state.Text("state", "failed"),
             Snapshot = state["snapshot"] as JsonObject, Result = state["result"] as JsonObject, Acknowledged = state.Bool("acknowledged") };
@@ -210,8 +222,95 @@ public sealed class ExecutionManager : IHostedService, IDisposable
             ingestion?.Track(request, createdAt, record.Result!);
         record.Closed.TrySetResult();
         TryPrivateCleanup(record);
-        if (!JsonNode.DeepEquals(state, View(record, finalizedOnly:false)))
-            await PersistTerminal(record);
+        if (JsonNode.DeepEquals(state, View(record, finalizedOnly:false)) || await PersistTerminal(record))
+            ReleaseCompletedRecord(record);
+    }
+
+    private void RememberRequest(ExecutionRequest request)
+    {
+        if (requestIds.GetOrAdd(request.RequestId, request.MatchId) != request.MatchId)
+            throw new InvalidDataException("Execution request identity conflict.");
+    }
+
+    private async Task CheckRequestIdentity(ExecutionRequest request, CancellationToken token, bool fencing = false)
+    {
+        var existing = requestIds.TryGetValue(request.RequestId, out var id) ? id :
+            ingestion is null ? (Guid?)null : await ingestion.FindExecutionByRequest(request.RequestId, token);
+        if (existing.HasValue && existing.Value != request.MatchId)
+            throw new ServiceFault(409, "실행 요청 ID가 이미 사용되었습니다.");
+        if (existing.HasValue && !fencing)
+            throw new ServiceFault(503, "기존 경기 기록 복구 확인이 필요합니다.", Protocol.ExecutionRecoveryQuarantinedCode);
+    }
+
+    private void ReleaseCompletedRecord(ExecutionRecord record)
+    {
+        var id = record.Request.MatchId;
+        if (record.Closed.Task.IsCompletedSuccessfully && !record.PrivateCleanupPending &&
+            !pendingPersistence.ContainsKey(id) && record.Result is not null && record.State is "closed" or "failed" &&
+            records.TryRemove(new KeyValuePair<Guid, ExecutionRecord>(id, record)))
+            record.Process?.Dispose();
+    }
+
+    private static ExecutionRecord ArchivedRecord(ExecutionRequest request, JsonObject status, JsonObject result)
+    {
+        var record = new ExecutionRecord
+        {
+            Request = request, Fingerprint = Fingerprint(request), Result = result,
+            State = status.Text("state") is "closed" or "failed" ? status.Text("state") :
+                result.Text("outcome") == "failed" ? "failed" : "closed",
+            Snapshot = status["snapshot"] as JsonObject ?? result["snapshot"] as JsonObject,
+            Acknowledged = status.Bool("acknowledged"),
+            EnginePid = status["enginePid"]?.GetValue<int>(),
+            ResourceUsage = status["resourceUsage"]?.Deserialize<ResourceObservation>(Protocol.JsonOptions)
+        };
+        record.Prepared.TrySetResult();
+        record.Closed.TrySetResult();
+        return record;
+    }
+
+    private async Task<ExecutionRecord?> FindRecord(Guid id, CancellationToken token, ExecutionRequest? fenceRequest = null)
+    {
+        if (records.TryGetValue(id, out var active)) return active;
+        if (quarantined.ContainsKey(id))
+            throw new ServiceFault(503, "경기 기록 복구 확인이 필요합니다.", Protocol.ExecutionRecoveryQuarantinedCode);
+        var directory = DirectoryFor(id);
+        var path = Path.Combine(directory, "request.json");
+        if (File.Exists(path))
+        {
+            try
+            {
+                var request = JsonSerializer.Deserialize<ExecutionRequest>(await File.ReadAllTextAsync(path, token), Protocol.JsonOptions)
+                    ?? throw new InvalidDataException("Missing execution identity.");
+                if (request.MatchId != id) throw new InvalidDataException("Execution identity mismatch.");
+                var status = await AtomicFile.Read(Path.Combine(directory, "status.json"), new JsonObject());
+                if (status.Bool("resultFinalized") && status["result"] is JsonObject result && ValidResult(result, request))
+                    return ArchivedRecord(request, status, result);
+                // Admission can publish the request file before the live record.
+                if (records.TryGetValue(id, out active)) return active;
+                throw new ServiceFault(503, "경기 기록 복구 확인이 필요합니다.", Protocol.ExecutionRecoveryQuarantinedCode);
+            }
+            catch (Exception error) when (RecoveryError(error))
+            {
+                throw new ServiceFault(503, "경기 기록 복구 확인이 필요합니다.", Protocol.ExecutionRecoveryQuarantinedCode);
+            }
+        }
+        // Archived request directories are optional once the game DB contains
+        // the durable terminal identity. Never re-admit that execution ID.
+        if (ingestion is not null && await ingestion.FindGame(id, token) is { } stored)
+        {
+            var request = stored.Registration.Request;
+            if (stored.Result is null)
+            {
+                if (fenceRequest is not null && Fingerprint(request) == Fingerprint(fenceRequest)) return null;
+                throw new ServiceFault(503, "게임 DB의 기존 실행 종료를 확인해야 합니다.", Protocol.ExecutionRecoveryQuarantinedCode);
+            }
+            var final = stored.Result.Result with { ResultVersion = 1 };
+            if (request.Options.Mode == "public-duel")
+                final = final with { OfficialTiming = final.OfficialTiming?.Where(t => t.PlayerId != 1).ToArray() };
+            ContractValidation.FinalResult(final, request);
+            return ArchivedRecord(request, new JsonObject(), JsonSerializer.SerializeToNode(final, Protocol.JsonOptions)!.AsObject());
+        }
+        return null;
     }
 
     private static JsonObject MissingRecording(Guid id) => new() { ["status"] = "failed", ["key"] = id.ToString(), ["durableThroughSeq"] = 0 };
@@ -277,7 +376,7 @@ public sealed class ExecutionManager : IHostedService, IDisposable
                 throw new ServiceFault(409, "복구 확인이 필요한 경기 ID입니다.");
             // Exact retries and terminal cancellation fences are lookups, even after
             // language disablement. Never start another process for an existing ID.
-            if (records.TryGetValue(request.MatchId, out var found))
+            if (await FindRecord(request.MatchId, cancellationToken) is { } found)
             {
                 if (found.Fingerprint != Fingerprint(request)) throw new ServiceFault(409, "경기 ID와 요청 내용이 충돌합니다.");
                 waitingOfficialAdmissions.Remove(request.MatchId);
@@ -315,8 +414,7 @@ public sealed class ExecutionManager : IHostedService, IDisposable
             candidate |= beta;
             var map = JsonSerializer.SerializeToNode(request.Map, Protocol.JsonOptions)!.AsObject(); map["schemaVersion"] = 1; map["name"] = "Execution snapshot"; map["description"] = "";
             MapRules.Validate(map, content, true);
-            if (records.Values.Any(value => value.Request.RequestId == request.RequestId)) throw new ServiceFault(409, "실행 요청 ID가 이미 사용되었습니다.");
-            if (records.Count >= 10000) throw new ServiceFault(request.Tournament is null ? 503 : 409, "실행 기록 보존 한도입니다. 오프라인 보관 정리가 필요합니다.");
+            await CheckRequestIdentity(request, cancellationToken);
             if (HasWaitingOfficialAdmission() && !official)
                 throw new ServiceFault(429, "공식 대회 경기가 실행 자원을 기다리고 있습니다.");
             if (official)
@@ -350,6 +448,7 @@ public sealed class ExecutionManager : IHostedService, IDisposable
             }
             catch { record.Preparation.Dispose(); record.ResourceGroup.Dispose(); throw; }
             records[request.MatchId] = record;
+            RememberRequest(request);
             waitingOfficialAdmissions.Remove(request.MatchId);
             ingestion?.Track(request, record.CreatedAt);
         }
@@ -519,7 +618,16 @@ public sealed class ExecutionManager : IHostedService, IDisposable
                 if (resourcesReleased && record.Result is { } result) ingestion?.Terminal(record.Request.MatchId, result);
                 await PersistTerminal(record);
             }
-            finally { if (resourcesReleased) record.Closed.TrySetResult(); record.NotifySnapshotChanged(); }
+            finally
+            {
+                if (resourcesReleased)
+                {
+                    record.Closed.TrySetResult();
+                    // Persist the terminal cleanup confirmation before eviction.
+                    if (await PersistTerminal(record)) ReleaseCompletedRecord(record);
+                }
+                record.NotifySnapshotChanged();
+            }
         }
     }
     private static async Task DiscardDiagnostics(StreamReader reader) { var buffer = new char[4096]; while (await reader.ReadAsync(buffer) != 0) { } }
@@ -615,9 +723,10 @@ public sealed class ExecutionManager : IHostedService, IDisposable
         }
         finally { record.Input.Release(); }
     }
-    public ExecutionRecord Get(Guid id) => records.GetValueOrDefault(id) ??
-        (quarantined.ContainsKey(id) ? throw new ServiceFault(503, "경기 기록 복구 확인이 필요합니다.", Protocol.ExecutionRecoveryQuarantinedCode) :
-            throw new ServiceFault(404, "실행을 찾을 수 없습니다."));
+    public async Task<ExecutionRecord> GetAsync(Guid id, CancellationToken token = default) =>
+        await FindRecord(id, token) ?? throw new ServiceFault(404, "실행을 찾을 수 없습니다.");
+
+    public ExecutionRecord Get(Guid id) => GetAsync(id).GetAwaiter().GetResult();
     public async Task<ExecutionRecord> Cancel(ExecutionRequest request, string reason, CancellationToken token)
     {
         ContractValidation.Execution(request, allowCSharpCandidate: true);
@@ -628,14 +737,15 @@ public sealed class ExecutionManager : IHostedService, IDisposable
         {
             if (quarantined.ContainsKey(request.MatchId))
                 throw new ServiceFault(409, "복구 확인이 필요한 경기 ID입니다.", Protocol.ExecutionRecoveryQuarantinedCode);
-            if (records.TryGetValue(request.MatchId, out var existing))
+            if (await FindRecord(request.MatchId, token, request) is { } existing)
             {
                 if (existing.Fingerprint != Fingerprint(request)) throw new ServiceFault(409, "경기 ID와 요청 내용이 충돌합니다.");
                 record = existing;
             }
             else
             {
-                if (stopping || records.Count >= 10000) throw new ServiceFault(503, "취소 기록을 보관할 수 없습니다. 다시 시도하세요.");
+                if (stopping) throw new ServiceFault(503, "취소 기록을 보관할 수 없습니다. 다시 시도하세요.");
+                await CheckRequestIdentity(request, token, fencing: true);
                 record = new ExecutionRecord { Request = request, Fingerprint = Fingerprint(request), State = "closed", StopReason = reason };
                 record.Result = Failure(record, reason, new JsonObject { ["status"] = "failed", ["key"] = request.MatchId.ToString(), ["durableThroughSeq"] = 0 });
                 record.Result["outcome"] = "aborted";
@@ -651,10 +761,12 @@ public sealed class ExecutionManager : IHostedService, IDisposable
                 if (request.Tournament is not null)
                     await TryRecoverPrivate(record, MissingRecording(request.MatchId), token);
                 records[request.MatchId] = record;
+                RememberRequest(request);
                 ingestion?.Track(request, record.CreatedAt);
                 ingestion?.Terminal(request.MatchId, record.Result);
                 if (!await PersistTerminal(record))
                     throw new ServiceFault(503, "종료 상태 저장을 재시도하고 있습니다.");
+                ReleaseCompletedRecord(record);
                 waitingOfficialAdmissions.Remove(request.MatchId);
                 return record;
             }
@@ -703,12 +815,16 @@ public sealed class ExecutionManager : IHostedService, IDisposable
     }
     public async Task Acknowledge(Guid id, ResultAcknowledgement acknowledgement)
     {
-        var record = Get(id);
+        var record = await GetAsync(id);
         if (record.State == "cleanup-unconfirmed") throw new ServiceFault(503, "실행 자원 정리를 확인하지 못했습니다.");
         try { await record.Closed.Task.WaitAsync(TimeSpan.FromSeconds(5)); }
         catch (TimeoutException) { throw new ServiceFault(503, "실행 자원 정리를 기다리고 있습니다."); }
         if (acknowledgement.MatchId != id || acknowledgement.ResultVersion != 1) throw new ServiceFault(409, "결과 버전이 일치하지 않습니다.");
-        record.Acknowledged = true; await Persist(record);
+        record.Acknowledged = true;
+        if (!File.Exists(Path.Combine(DirectoryFor(id), "request.json")))
+            await AtomicFile.Json(Path.Combine(DirectoryFor(id), "request.json"), JsonSerializer.SerializeToNode(record.Request, Protocol.JsonOptions)!);
+        await Persist(record);
+        ReleaseCompletedRecord(record);
     }
     private async Task Persist(ExecutionRecord record)
     {
@@ -762,7 +878,7 @@ public sealed class ExecutionManager : IHostedService, IDisposable
                     if (record.Closed.Task.IsCompletedSuccessfully && privateCleanup.ContainsKey(id))
                         TryPrivateCleanup(record);
                     if (record.Closed.Task.IsCompletedSuccessfully || pendingPersistence.ContainsKey(id))
-                        await PersistTerminal(record);
+                        if (await PersistTerminal(record)) ReleaseCompletedRecord(record);
                 }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }

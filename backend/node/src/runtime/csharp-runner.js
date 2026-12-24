@@ -80,6 +80,9 @@ export class PipeChannel {
             const fault = new RunnerFault('host-exited', 'move');
             fault.hostFailure = value.error;
             fault.userStatus = value.error.status;
+            if (pending.method === 'initialize' &&
+                /^(construct|initialize|getName):(exception|timeout|invalid-result|operation-limit)$/.test(value.error.initializationFailure))
+              fault.initializationFailure = value.error.initializationFailure;
             if (
               typeof value.error.code === 'string' &&
               /^[A-Za-z0-9-]{1,80}$/.test(value.error.code)

@@ -9,7 +9,7 @@ public sealed record TournamentMapRequirement(string Round, int Regular, int Tie
 }
 
 public sealed record TournamentQualificationRank(Guid EntryId, int Rank, int Score, bool Selected,
-    long? TimingNs, long? SubmissionOrder, TournamentResultReference Result);
+    long? TimingNs, long? SubmissionOrder, TournamentResultReference Result, string? InitializationFailure = null);
 public sealed record TournamentQualificationSelection(TournamentQualificationRank[] Rankings);
 public sealed record TournamentQualificationProgress(int Total, int Waiting, int Active, int Completed, int NeedsReview,
     Guid[] MissingTiming, Guid[] RetryableEntries, TournamentQualificationSelection? Selection);
@@ -25,7 +25,7 @@ public static class TournamentCompetition
 
     private sealed record RoundShape(string Kind, int Groups, int Advance, int Legs);
     private sealed record QualifierResult(Guid EntryId, int Score, long? TimingNs, long SubmissionOrder,
-        TournamentResultReference Result);
+        TournamentResultReference Result, string? InitializationFailure);
 
     private static Guid Id(Guid tournament, string part) =>
         new(SHA256.HashData(Encoding.UTF8.GetBytes($"{tournament:D}/{part}"))[..16]);
@@ -148,7 +148,7 @@ public static class TournamentCompetition
             var player = result.Players.Single(p => p.EntryId.HasValue);
             var entry = player.EntryId!.Value;
             return new QualifierResult(entry, player.Score, result.TimingVerified ? player.Timing?.TotalNs : null,
-                submissions[entry].SubmissionOrder, new(a.ExecutionId, result.ResultVersion));
+                submissions[entry].SubmissionOrder, new(a.ExecutionId, result.ResultVersion), player.InitializationFailure);
         }).ToArray();
         var missing = Array.Empty<Guid>();
         TournamentQualificationSelection? selection = null;
@@ -162,14 +162,25 @@ public static class TournamentCompetition
     {
         var rows = new List<TournamentQualificationRank>();
         int position = 1;
-        foreach (var scoreGroup in results.GroupBy(r => r.Score).OrderByDescending(g => g.Key))
+        foreach (var scoreGroup in results.GroupBy(r => (r.Score, Failed: r.InitializationFailure is not null))
+            .OrderByDescending(g => g.Key.Score).ThenBy(g => g.Key.Failed))
         {
             var tied = scoreGroup.OrderBy(r => r.EntryId).ToArray();
             int remaining = Math.Max(0, QualifierLimit - position + 1);
             if (remaining == 0 || remaining >= tied.Length)
             {
                 rows.AddRange(tied.Select(r => new TournamentQualificationRank(r.EntryId, position, r.Score,
-                    remaining > 0, null, null, r.Result)));
+                    remaining > 0, null, null, r.Result, r.InitializationFailure)));
+                position += tied.Length;
+                continue;
+            }
+            if (scoreGroup.Key.Failed)
+            {
+                // No call was executed. Do not compare its zero measured time
+                // against a valid participant's algorithm time.
+                foreach (var (row, i) in tied.OrderBy(r => r.SubmissionOrder).Select((r, i) => (r, i)))
+                    rows.Add(new(row.EntryId, position + Math.Min(i, remaining), row.Score, i < remaining,
+                        null, row.SubmissionOrder, row.Result, row.InitializationFailure));
                 position += tied.Length;
                 continue;
             }

@@ -89,6 +89,9 @@ export class AlgorithmSandbox {
     const error = new Error(
       `${label} 실패: ${result.status}${result.exceptionMessage ? ' · ' + result.exceptionMessage : ''}`,
     );
+    // This flag is emitted only from a completed guest invocation, not a
+    // transport, source-integrity or sandbox setup failure.
+    error.initializationFailure = `${stage}:${result.status}`;
     if (this.diagnostics)
       error.validation = {
         stage,

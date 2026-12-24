@@ -224,6 +224,7 @@ internal static class GameRecordStoreChecks
             return inner.RegisterAsync(registration, token);
         }
         public Task<GameRecordHeader?> GetAsync(Guid id, CancellationToken token = default) => inner.GetAsync(id, token);
+        public Task<Guid?> FindExecutionByRequestAsync(Guid id, CancellationToken token = default) => inner.FindExecutionByRequestAsync(id, token);
         public Task<GameRecordSummary[]> ListAsync(string? state, int offset = 0, int limit = 100, CancellationToken token = default) => inner.ListAsync(state, offset, limit, token);
         public async Task ApplyAsync(Guid id, GameRecordBatch batch, CancellationToken token = default)
         {

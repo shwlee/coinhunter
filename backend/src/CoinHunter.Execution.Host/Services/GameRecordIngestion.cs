@@ -64,6 +64,9 @@ public sealed class GameRecordIngestion(StorageSettings settings, IGameRecordSto
             Volatile.Write(ref work.Terminal, result.Deserialize<FinalExecutionResult>(Protocol.JsonOptions));
     }
 
+    internal Task<GameRecordHeader?> FindGame(Guid id, CancellationToken token) => store.GetAsync(id, token);
+    internal Task<Guid?> FindExecutionByRequest(Guid id, CancellationToken token) => store.FindExecutionByRequestAsync(id, token);
+
     public string Status(Guid id, GameIngestionState? persisted = null) =>
         CurrentState(id, persisted)?.Status ?? (pending.ContainsKey(id) ? "pending" : "idle");
 

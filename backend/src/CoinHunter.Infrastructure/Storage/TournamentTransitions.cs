@@ -263,11 +263,17 @@ public static class TournamentTransitions
             // certified timing total a tie-break may depend on.
             var timing = stored.Verification == "verified" ?
                 stored.Result.OfficialTiming?.SingleOrDefault(t => t.PlayerId == player.PlayerId) : null;
+            var failure = record.Participants.SingleOrDefault(p => p.Participant.PlayerId == player.PlayerId)?.InitializationFailure;
+            var score = stored.Result.Scores.Single(s => s.PlayerId == player.PlayerId).Score;
+            TournamentRecords.Require(failure is null || entryId.HasValue && ContractValidation.InitializationFailure(failure) &&
+                score == 0 && (timing is null || timing.Invoked == 0 && timing.Unknown == 0),
+                "초기화 실패 참가자의 점수 또는 호출 기록이 올바르지 않습니다.");
             return new TournamentPlayerResult(player.PlayerId, binding.SlotId, entryId, binding.BotId,
-                stored.Result.Scores.Single(s => s.PlayerId == player.PlayerId).Score, timing);
+                score, timing, failure);
         }).ToArray();
         bool timingVerified = stored.Verification == "verified";
-        bool completeTiming = timingVerified && players.Where(p => p.EntryId.HasValue).All(p => p.Timing?.TotalNs is not null);
+        bool completeTiming = timingVerified && players.Where(p => p.EntryId.HasValue && p.InitializationFailure is null)
+            .All(p => p.Timing?.TotalNs is not null);
         var result = new TournamentOfficialResult(executionId, stored.Result.ResultVersion, stored.NotificationId, timingVerified, players, now);
         if (attempt.Result is { } existing)
         {

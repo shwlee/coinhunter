@@ -79,13 +79,14 @@ public static class TournamentEventTransitions
         var previous = ReuseSubmission(state, userId, requestId, algorithmId, revision, now, previousReceipt);
         if (previous is not null) return previous;
         var entry = state.Plan.Entries.SingleOrDefault(e => e.UserId == userId) ?? new(Guid.NewGuid(), userId, nickname);
-        var order = state.SubmissionReceipts.Select(r => r.Submission.SubmissionOrder)
-            .Concat(state.Plan.Submissions.Select(s => s.SubmissionOrder)).DefaultIfEmpty().Max() + 1;
+        var order = Math.Max(state.LastSubmissionOrder, state.SubmissionReceipts.Select(r => r.Submission.SubmissionOrder)
+            .Concat(state.Plan.Submissions.Select(s => s.SubmissionOrder)).DefaultIfEmpty().Max()) + 1;
         var submission = new TournamentSubmission(submissionId, entry.Id, algorithmId, revision, name, language, source, now, order);
         var plan = state.Plan with { Entries = [.. state.Plan.Entries.Where(e => e.Id != entry.Id), entry],
             Submissions = [.. state.Plan.Submissions.Where(s => s.EntryId != entry.Id), submission] };
         TournamentRecords.Validate(plan);
         state.Plan = plan;
+        state.LastSubmissionOrder = order;
         var receipt = new TournamentSubmissionReceipt(requestId, userId, submission);
         state.SubmissionReceipts.Add(receipt);
         return receipt;

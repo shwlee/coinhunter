@@ -7,7 +7,7 @@ namespace CoinHunter.Infrastructure.Storage;
 
 public sealed record GameRegistration(ExecutionRequest Request, DateTimeOffset CreatedAt);
 public sealed record GameParticipant(ParticipantRequest Participant, string? Role = null, JsonElement? Runner = null,
-    JsonElement? Artifact = null);
+    JsonElement? Artifact = null, string? InitializationFailure = null);
 public sealed record GameExecutionEnvironment(string? EngineVersion, string? OperatingSystem, string? Architecture,
     int? LogicalProcessors, long? MemoryBytes, string? HostIdentity, string? NodeVersion = null);
 public sealed record GameProgress(string State, double? StartedEventMs = null, double? FinishedEventMs = null,
@@ -41,6 +41,7 @@ public interface IGameRecordStore : IAsyncDisposable
     Task VerifyAsync(CancellationToken token = default);
     Task RegisterAsync(GameRegistration registration, CancellationToken token = default);
     Task<GameRecordHeader?> GetAsync(Guid executionId, CancellationToken token = default);
+    Task<Guid?> FindExecutionByRequestAsync(Guid requestId, CancellationToken token = default);
     Task<GameRecordSummary[]> ListAsync(string? state, int offset = 0, int limit = 100, CancellationToken token = default);
     Task ApplyAsync(Guid executionId, GameRecordBatch batch, CancellationToken token = default);
     IAsyncEnumerable<GameJournalEntry> ReadJournalAsync(Guid executionId, CancellationToken token = default);
@@ -145,7 +146,10 @@ internal static class GameRecordValidation
             throw Invalid("Duplicate projection key.");
         foreach (var participant in batch.Participants)
             if (!players.TryGetValue(participant.Participant.PlayerId, out var original) ||
-                !Same(original, participant.Participant) || participant.Role?.Length > 32)
+                !Same(original, participant.Participant) || participant.Role?.Length > 32 ||
+                participant.InitializationFailure is { } failure &&
+                (request.Tournament is null || original.Tournament?.SubmissionId is null ||
+                    !ContractValidation.InitializationFailure(failure) || participant.Runner is not null))
                 throw Invalid("Participant projection does not match request.");
         int size = request.Map.Tiles.Length;
         foreach (var turn in batch.Turns)

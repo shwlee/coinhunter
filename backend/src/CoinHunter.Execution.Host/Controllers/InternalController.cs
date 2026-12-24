@@ -35,7 +35,7 @@ public sealed class InternalController(ExecutionManager manager, StorageSettings
     [HttpGet("matches/{id:guid}")]
     public async Task<IActionResult> Get(Guid id, [FromQuery] int? afterSequence = null)
     {
-        var record = manager.Get(id);
+        var record = await manager.GetAsync(id, HttpContext.RequestAborted);
         if (afterSequence < -1) throw new ServiceFault(400, "Snapshot sequence is invalid.");
         if (afterSequence.HasValue) await record.WaitForSnapshot(afterSequence.Value, HttpContext.RequestAborted);
         if (record.Snapshot?["game"]?.Text("status") == "finished" && !record.Closed.Task.IsCompleted)
@@ -46,7 +46,7 @@ public sealed class InternalController(ExecutionManager manager, StorageSettings
     public async Task<IActionResult> Start(Guid id, [FromBody] StartPayload request)
     {
         if (request.RequestId == Guid.Empty) throw new ServiceFault(400, "요청 ID가 필요합니다.");
-        await manager.Start(manager.Get(id)); return Ok(new { state = "running" });
+        await manager.Start(await manager.GetAsync(id, HttpContext.RequestAborted)); return Ok(new { state = "running" });
     }
     [HttpPost("matches/{id:guid}/stop")]
     public async Task<IActionResult> Stop(Guid id, [FromBody] ExecutionStop request)
@@ -57,7 +57,7 @@ public sealed class InternalController(ExecutionManager manager, StorageSettings
             if (execution.MatchId != id) throw new ServiceFault(400, "취소 대상 경기가 일치하지 않습니다.");
             await manager.Cancel(execution, request.Reason, HttpContext.RequestAborted);
         }
-        else await manager.Stop(manager.Get(id), request.Reason);
+        else await manager.Stop(await manager.GetAsync(id, HttpContext.RequestAborted), request.Reason);
         return Ok(new { ok = true });
     }
     [HttpPost("validations")]
@@ -67,7 +67,7 @@ public sealed class InternalController(ExecutionManager manager, StorageSettings
     [HttpGet("matches/{id:guid}/events")]
     public async Task Events(Guid id)
     {
-        var record = manager.Get(id); Response.ContentType = "text/event-stream"; var previous = "";
+        var record = await manager.GetAsync(id, HttpContext.RequestAborted); Response.ContentType = "text/event-stream"; var previous = "";
         while (!HttpContext.RequestAborted.IsCancellationRequested)
         {
             var value = manager.View(record).ToJsonString();
@@ -81,9 +81,9 @@ public sealed class InternalController(ExecutionManager manager, StorageSettings
         }
     }
     [HttpGet("matches/{id:guid}/recording")]
-    public IActionResult Recording(Guid id)
+    public async Task<IActionResult> Recording(Guid id)
     {
-        var record = manager.Get(id); if (!record.Closed.Task.IsCompleted) throw new ServiceFault(409, "실행 기록이 아직 완결되지 않았습니다.");
+        var record = await manager.GetAsync(id, HttpContext.RequestAborted); if (!record.Closed.Task.IsCompleted) throw new ServiceFault(409, "실행 기록이 아직 완결되지 않았습니다.");
         var path = Path.Combine(settings.ExecutionRoot, "journals", id + ".jsonl");
         if (!System.IO.File.Exists(path)) path = Path.Combine(settings.ExecutionRoot, "journals", id + ".partial.jsonl");
         if (!System.IO.File.Exists(path)) throw new ServiceFault(404, "실행 기록이 없습니다.");

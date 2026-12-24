@@ -148,6 +148,14 @@ public sealed class PostgreSqlGameRecordStore : IGameRecordStore
                 registration.Value.Ingestion);
         }, token);
 
+    public Task<Guid?> FindExecutionByRequestAsync(Guid requestId, CancellationToken token = default) =>
+        Transaction<Guid?>(false, async (connection, transaction) =>
+        {
+            await using var command = Command(connection, transaction,
+                $"SELECT execution_id FROM {Schema}.executions WHERE request_id=$1", requestId);
+            return await command.ExecuteScalarAsync(token) is Guid id ? id : null;
+        }, token);
+
     public Task<GameRecordSummary[]> ListAsync(string? state, int offset = 0, int limit = 100, CancellationToken token = default)
     {
         GameRecordValidation.ListPage(state, offset, limit);

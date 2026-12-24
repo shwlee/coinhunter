@@ -77,7 +77,7 @@ public static class TournamentMainRounds
         var ties = new List<Tie>();
         var missing = new List<Guid>();
         var rankings = new List<TournamentRank>();
-        bool useTime = false, useOrder = false;
+        bool useTime = false, useOrder = false, useFailure = false;
         int position = 1;
         foreach (var regularScore in sums.GroupBy(s => s.Total).OrderByDescending(g => g.Key))
         {
@@ -93,30 +93,44 @@ public static class TournamentMainRounds
                 if (tie.Accepted is { } accepted)
                 {
                     references.Add(Reference(accepted));
-                    ResolveTie(state, accepted, entries, regularScore.Key, position, advancing, rankings, missing, ref useTime, ref useOrder);
+                    ResolveTie(state, accepted, entries, regularScore.Key, position, advancing, rankings, missing, ref useTime, ref useOrder, ref useFailure);
                 }
             }
             position += entries.Length;
         }
         bool finished = ties.All(t => t.Accepted is not null) && missing.Count == 0 && rankings.Count == totals.Length;
         return new(expected, regular, totals, ties.ToArray(), missing.ToArray(), finished ? rankings.ToArray() : null,
-            useOrder ? "submission-order" : useTime ? "tiebreak-time" : ties.Count > 0 ? "tiebreak-score" : "score", references.ToArray());
+            useOrder ? "submission-order" : useTime ? "tiebreak-time" : useFailure ? "initialization-failure" :
+                ties.Count > 0 ? "tiebreak-score" : "score", references.ToArray());
     }
 
     private static void ResolveTie(TournamentState state, TournamentAttempt accepted, Guid[] entries, long regularScore,
-        int position, int advancing, List<TournamentRank> rankings, List<Guid> missing, ref bool useTime, ref bool useOrder)
+        int position, int advancing, List<TournamentRank> rankings, List<Guid> missing, ref bool useTime, ref bool useOrder, ref bool useFailure)
     {
         var result = accepted.Result!;
         var players = result.Players.Where(p => p.EntryId.HasValue).ToArray();
         TournamentRecords.Require(players.Length == entries.Length && entries.ToHashSet().SetEquals(players.Select(p => p.EntryId!.Value)),
             "결정전 결과의 동점 참가자 구성이 일치하지 않습니다.");
         var reference = Reference(accepted);
-        foreach (var scoreGroup in players.GroupBy(p => p.Score).OrderByDescending(g => g.Key))
+        useFailure |= players.GroupBy(p => p.Score).Any(g => g.Any(p => p.InitializationFailure is null) &&
+            g.Any(p => p.InitializationFailure is not null));
+        foreach (var scoreGroup in players.GroupBy(p => (p.Score, Failed: p.InitializationFailure is not null))
+            .OrderByDescending(g => g.Key.Score).ThenBy(g => g.Key.Failed))
         {
             var tied = scoreGroup.OrderBy(p => p.EntryId).ToArray();
             if (tied.Length == 1 || position > advancing)
             {
                 rankings.AddRange(tied.Select(p => new TournamentRank(p.EntryId!.Value, position, regularScore, p.Score, TiebreakResult: reference)));
+                position += tied.Length;
+                continue;
+            }
+            if (scoreGroup.Key.Failed)
+            {
+                useOrder = true;
+                foreach (var (player, i) in tied.OrderBy(p => state.Plan.Submissions.Single(s => s.EntryId == p.EntryId).SubmissionOrder)
+                    .Select((p, i) => (p, i)))
+                    rankings.Add(new(player.EntryId!.Value, position + Math.Min(i, advancing - position + 1), regularScore,
+                        player.Score, null, state.Plan.Submissions.Single(s => s.EntryId == player.EntryId).SubmissionOrder, reference));
                 position += tied.Length;
                 continue;
             }

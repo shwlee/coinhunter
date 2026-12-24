@@ -7,7 +7,7 @@ using CoinHunter.Infrastructure.Storage;
 namespace CoinHunter.Operations.Api.Services;
 
 public sealed record TournamentPublicPlayer(int? PlayerId, int StartSlot, string CharacterId, string Nickname,
-    string? AlgorithmName, string Language, bool Bot, bool Mine, int? Score);
+    string? AlgorithmName, string Language, bool Bot, bool Mine, int? Score, bool InitializationFailed = false);
 public sealed record TournamentPublicGame(Guid ExecutionId, Guid GroupId, string Round, int GroupOrder, string Kind,
     int Leg, string State, bool ReplayAvailable, TournamentPublicPlayer[] Players, int? ResultVersion, bool ReviewRequired);
 public sealed record TournamentSpectatorUpdate(string State, SpectatorSnapshot? Snapshot, bool Terminal);
@@ -59,8 +59,13 @@ public sealed class TournamentSpectatingService(TournamentEventService events, E
     private static bool Viewable(TournamentAttempt attempt) => attempt.Purpose == "official" &&
         (attempt.State == "accepted" && attempt.Result is not null || attempt.State is "reserved" or "prepared" or "running" or "awaiting-records" or "cancelling");
 
+    private static bool ReviewRequired(TournamentState state, TournamentAttempt attempt) =>
+        state.MainResultConflicts.Any(conflict => conflict.ExecutionId == attempt.ExecutionId) ||
+        state.Plan.Fixtures.Any(f => f.Id == attempt.FixtureId && f.Kind == "qualifier") && state.QualificationReviewRequired &&
+        (state.QualificationConflicts.Count == 0 || state.QualificationConflicts.Any(conflict => conflict.ExecutionId == attempt.ExecutionId));
+
     private static TournamentPublicPlayer Player(TournamentState state, Guid user, int? playerId, int startSlot, string character,
-        Guid? entryId, Guid? botId, int? score)
+        Guid? entryId, Guid? botId, int? score, bool initializationFailed = false)
     {
         if (botId is { } bot)
         {
@@ -70,7 +75,7 @@ public sealed class TournamentSpectatingService(TournamentEventService events, E
         var entry = state.Plan.Entries.Single(e => e.Id == entryId);
         var submission = state.Plan.Submissions.Single(s => s.EntryId == entry.Id);
         return new(playerId, startSlot, character, entry.Nickname, submission.Name, submission.Language,
-            false, entry.UserId == user, score);
+            false, entry.UserId == user, score, initializationFailed);
     }
 
     private static TournamentPublicGame Describe(TournamentState state, TournamentAttempt attempt, Guid user)
@@ -78,15 +83,16 @@ public sealed class TournamentSpectatingService(TournamentEventService events, E
         var fixture = state.Plan.Fixtures.Single(f => f.Id == attempt.FixtureId);
         var group = state.Plan.Groups.Single(g => g.Id == fixture.GroupId);
         var round = state.Plan.Rounds.Single(r => r.Id == group.RoundId);
-        bool reviewRequired = state.MainResultConflicts.Any(conflict => conflict.ExecutionId == attempt.ExecutionId);
+        bool reviewRequired = ReviewRequired(state, attempt);
         return new(attempt.ExecutionId, group.Id, round.Kind, group.Order, fixture.Kind, fixture.Leg, attempt.State,
             attempt.State == "accepted" && attempt.Result is not null && !reviewRequired,
             attempt.Participants.OrderBy(p => p.PlayerId).Select(p =>
             {
                 var binding = p.Tournament!;
                 var entry = binding.SubmissionId is { } submission ? state.Plan.Submissions.Single(s => s.Id == submission).EntryId : (Guid?)null;
-                var score = attempt.State == "accepted" ? attempt.Result?.Players.Single(r => r.PlayerId == p.PlayerId).Score : null;
-                return Player(state, user, p.PlayerId, p.StartSlot, p.CharacterId, entry, binding.BotId, score);
+                var result = attempt.State == "accepted" ? attempt.Result?.Players.Single(r => r.PlayerId == p.PlayerId) : null;
+                return Player(state, user, p.PlayerId, p.StartSlot, p.CharacterId, entry, binding.BotId, result?.Score,
+                    result?.InitializationFailure is not null);
             }).ToArray(), attempt.State == "accepted" ? attempt.Result?.ResultVersion : null, reviewRequired);
     }
 
@@ -131,6 +137,9 @@ public sealed class TournamentSpectatingService(TournamentEventService events, E
                 nickname = entries[s.EntryId].Nickname, algorithmName = s.Name, s.Language, mine = entries[s.EntryId].UserId == user,
                 state = attempt?.State ?? "waiting", score = player?.Score, rank = rank?.Rank, selected = rank?.Selected,
                 timingNs = rank?.TimingNs, submissionOrder = rank?.SubmissionOrder,
+                reviewRequired = state.QualificationReviewRequired,
+                gameReviewRequired = attempt is not null && ReviewRequired(state, attempt),
+                initializationFailed = player?.InitializationFailure is not null,
                 executionId = attempt is not null && Viewable(attempt) ? (Guid?)attempt.ExecutionId : null
             };
         }).OrderBy(r => r.rank ?? int.MaxValue).ThenByDescending(r => r.score).ThenBy(r => r.nickname, StringComparer.Ordinal);

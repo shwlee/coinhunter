@@ -504,7 +504,10 @@ async function refreshOperations() {
               operationName(item),
               item.number,
               `${statusNames[item.state] || item.state}${item.connectionRetryPending ? ' · 재연결 대기' : ''}`,
-              mainReason(item.reviewReason || item.reason) || '—',
+              [
+                mainReason(item.reviewReason || item.reason),
+                ...(item.initializationFailures || []).map((p) => `${p.nickname} · 초기화 실패 (${p.reason})`),
+              ].filter(Boolean).join(' / ') || '—',
               `${date(item.reservedAt)}${item.retryAfter ? ` / ${date(item.retryAfter)}` : ''}`,
               item.resultVersion == null
                 ? '—'
@@ -588,7 +591,7 @@ function renderQualificationRanking() {
     for (const value of [
       row.rank,
       row.nickname,
-      row.score,
+      row.initializationFailure ? `${row.score} · 초기화 실패 (${row.initializationFailure})` : row.score,
       row.selected ? '본선 진출' : '탈락',
       row.timingNs == null ? '—' : `${(row.timingNs / 1000000).toFixed(6)} ms`,
       row.submissionOrder ?? '—',
@@ -610,6 +613,7 @@ function renderMainProgress(card, progress) {
     'tiebreak-score': '결정전 점수',
     'tiebreak-time': '결정전 호출시간 합',
     'submission-order': '출전본 접수 순번',
+    'initialization-failure': '초기화 성공 여부',
   };
   if (progress.decision)
     card.append(node('p', `판정 기준 · ${basis[progress.decision.basis]}`, 'event-muted'));
@@ -661,7 +665,7 @@ function renderMainProgress(card, progress) {
     if (fixture.players?.length) {
       const list = node('ul');
       for (const player of [...fixture.players].sort((a, b) => b.score - a.score))
-        list.append(node('li', `${player.name}${player.bot ? ' (봇)' : ''} · ${player.score}점`));
+        list.append(node('li', `${player.name}${player.bot ? ' (봇)' : ''} · ${player.score}점${player.initializationFailure ? ` · 초기화 실패 (${player.initializationFailure})` : ''}`));
       card.append(list);
     }
   }

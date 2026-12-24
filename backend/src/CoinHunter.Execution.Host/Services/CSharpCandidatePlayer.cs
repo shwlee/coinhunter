@@ -86,7 +86,17 @@ internal sealed class CSharpCandidatePlayer:ICSharpGamePlayer
                         if (command.Method == "initialize")
                         {
                             if (session is not null || command.Input.GetProperty("playerNumber").GetInt32() != player.PlayerId || command.Input.GetProperty("columns").GetInt32() != game.Map.Columns || command.Input.GetProperty("rows").GetInt32() != game.Map.Rows) throw new InvalidDataException("Invalid initialization binding.");
-                            session = await manager.CreatePreparedAsync(store, launch, stopping.Token); var identity = session.Identity!;
+                            try { session = await manager.CreatePreparedAsync(store, launch, stopping.Token); }
+                            catch (CSharpHostFailure error) when (!error.CleanupConfirmed) { cleanupUnknown=true; throw; }
+                            catch (CSharpHostFailure error) when (error.CleanupConfirmed &&
+                                error.Fault is { Status: "exception" or "timeout" or "invalid-result" or "operation-limit" } fault)
+                            {
+                                Interlocked.Exchange(ref busy, 0);
+                                await Send(new { version=1, id=command.Id, ok=false,
+                                    error=new { status="exception", initializationFailure=$"{fault.Phase}:{fault.Status}" } });
+                                continue;
+                            }
+                            var identity = session.Identity!;
                             result = new { contractVersion = 1, gameId = game.MatchId, playerId = player.PlayerId, runId = player.RunId, instanceId = identity.InstanceId, hostId = identity.Generation, language = "csharp", name = session.Name, runtime = artifact["runtime"]!.DeepClone(), adapterVersion = "csharp-direct-pipe-v2" };
                         }
                         else if(command.Method=="failure"&&session is not null)

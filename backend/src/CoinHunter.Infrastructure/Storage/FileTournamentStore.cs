@@ -19,8 +19,13 @@ public sealed class FileTournamentStore : ITournamentStore, IDisposable
         lease = new FileStream(Path.Combine(root, ".writer.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
     }
     private string PathFor(Guid id) => Path.Combine(root, id.ToString("N") + ".json");
-    private async Task<TournamentState?> Load(Guid id, CancellationToken token) => File.Exists(PathFor(id))
-        ? TournamentRecords.ReadState(id, await File.ReadAllTextAsync(PathFor(id), token)) : null;
+    private async Task<TournamentState?> Load(Guid id, CancellationToken token)
+    {
+        if (!File.Exists(PathFor(id))) return null;
+        var state = TournamentRecords.ReadState(id, await File.ReadAllTextAsync(PathFor(id), token));
+        if (await ArchiveRetiredSubmissions(state, token)) await Save(state);
+        return state;
+    }
     private async Task<TournamentState?> LoadForScan(Guid id, CancellationToken token)
     {
         try
@@ -36,6 +41,54 @@ public sealed class FileTournamentStore : ITournamentStore, IDisposable
         }
     }
     private Task Save(TournamentState state) => AtomicFile.Json(PathFor(state.Plan.Id), JsonNode.Parse(TournamentRecords.Json(state))!);
+    private string SubmissionPath(string directory, Guid tournament, Guid user) =>
+        Path.Combine(root, directory, tournament.ToString("N"), user.ToString("N") + ".json");
+
+    private async Task<Dictionary<Guid, T>> ReadSubmissionIndex<T>(string path, CancellationToken token) =>
+        File.Exists(path) ? TournamentRecords.Read<Dictionary<Guid, T>>(await File.ReadAllTextAsync(path, token)) : [];
+
+    private async Task<bool> ArchiveRetiredSubmissions(TournamentState state, CancellationToken token)
+    {
+        var groups = state.SubmissionReceipts.GroupBy(r => (r.UserId, r.Submission.Id)).ToArray();
+        var retired = groups.Where(g => !TournamentRecords.CurrentSubmission(state, g.First()) || g.Count() > 1).ToArray();
+        if (retired.Length == 0) return false;
+        state.LastSubmissionOrder = Math.Max(state.LastSubmissionOrder,
+            state.SubmissionReceipts.Max(r => r.Submission.SubmissionOrder));
+        foreach (var user in retired.GroupBy(g => g.Key.UserId))
+        {
+            var historyPath = SubmissionPath("submission-history", state.Plan.Id, user.Key);
+            var aliasPath = SubmissionPath("submission-aliases", state.Plan.Id, user.Key);
+            var history = await ReadSubmissionIndex<TournamentSubmissionReceipt>(historyPath, token);
+            var aliases = await ReadSubmissionIndex<Guid>(aliasPath, token);
+            foreach (var group in user)
+            {
+                var canonical = group.First();
+                foreach (var duplicate in group.Skip(1)) aliases[duplicate.RequestId] = canonical.Submission.Id;
+                if (!TournamentRecords.CurrentSubmission(state, canonical))
+                {
+                    history.TryAdd(canonical.Submission.Id, canonical);
+                    state.SubmissionReceipts.Remove(canonical);
+                }
+                foreach (var duplicate in group.Skip(1)) state.SubmissionReceipts.Remove(duplicate);
+            }
+            // History only contains already committed receipts. Both sidecars
+            // are saved before compacting the aggregate, so retries survive a
+            // crash at any point and no uncommitted new submission is exposed.
+            await AtomicFile.Json(historyPath, JsonSerializer.SerializeToNode(history, CoinHunter.Contracts.Protocol.JsonOptions)!);
+            await AtomicFile.Json(aliasPath, JsonSerializer.SerializeToNode(aliases, CoinHunter.Contracts.Protocol.JsonOptions)!);
+        }
+        return true;
+    }
+
+    public Task<TournamentSubmission?> FindSubmissionVersionAsync(Guid tournamentId, Guid userId, string algorithmId, int revision,
+        string language, string sourceHash, CancellationToken token = default) => Locked(async () =>
+        {
+            var state = await Load(tournamentId, token) ?? throw new ServiceFault(404, "대회를 찾을 수 없습니다.");
+            var history = await ReadSubmissionIndex<TournamentSubmissionReceipt>(SubmissionPath("submission-history", tournamentId, userId), token);
+            return state.SubmissionReceipts.Where(r => r.UserId == userId).Concat(history.Values)
+                .Where(r => TournamentRecords.SameVersion(r, algorithmId, revision, language, sourceHash))
+                .MaxBy(r => r.Submission.SubmissionOrder)?.Submission;
+        }, token);
     private async Task<T> Locked<T>(Func<Task<T>> action, CancellationToken token)
     {
         await gate.WaitAsync(token);
@@ -131,19 +184,15 @@ public sealed class FileTournamentStore : ITournamentStore, IDisposable
         Locked(async () =>
         {
             var state = await Load(tournamentId, token) ?? throw new ServiceFault(404, "대회를 찾을 수 없습니다.");
-            var aliasPath = Path.Combine(root, "submission-aliases", tournamentId.ToString("N"), userId.ToString("N") + ".json");
-            var aliases = File.Exists(aliasPath)
-                ? TournamentRecords.Read<Dictionary<Guid, Guid>>(await File.ReadAllTextAsync(aliasPath, token)) : [];
-            // Legacy records carried the same submission for every retry. Move
-            // redundant IDs first; a crash before aggregate compaction is safe.
-            var duplicates = state.SubmissionReceipts.Where(r => r.UserId == userId)
-                .GroupBy(r => r.Submission.Id).SelectMany(g => g.Skip(1)).ToArray();
-            foreach (var duplicate in duplicates) aliases[duplicate.RequestId] = duplicate.Submission.Id;
-            foreach (var duplicate in duplicates) state.SubmissionReceipts.Remove(duplicate);
-            var previous = state.SubmissionReceipts.SingleOrDefault(r => r.UserId == userId && r.RequestId == requestId);
+            var aliasPath = SubmissionPath("submission-aliases", tournamentId, userId);
+            var aliases = await ReadSubmissionIndex<Guid>(aliasPath, token);
+            var history = await ReadSubmissionIndex<TournamentSubmissionReceipt>(SubmissionPath("submission-history", tournamentId, userId), token);
+            var receipts = state.SubmissionReceipts.Where(r => r.UserId == userId).Concat(history.Values)
+                .DistinctBy(r => r.Submission.Id).ToArray();
+            var previous = receipts.SingleOrDefault(r => r.RequestId == requestId);
             if (previous is null && aliases.TryGetValue(requestId, out var submissionId))
             {
-                var canonical = state.SubmissionReceipts.Single(r => r.UserId == userId && r.Submission.Id == submissionId);
+                var canonical = receipts.Single(r => r.Submission.Id == submissionId);
                 previous = canonical with { RequestId = requestId };
             }
             int count = state.SubmissionReceipts.Count;
@@ -151,11 +200,12 @@ public sealed class FileTournamentStore : ITournamentStore, IDisposable
             bool newSubmission = state.SubmissionReceipts.Count != count;
             bool newAlias = receipt is not null && previous is null && !newSubmission;
             if (newAlias) aliases.Add(requestId, receipt!.Submission.Id);
-            if (newAlias || duplicates.Length > 0)
+            if (newAlias)
                 await AtomicFile.Json(aliasPath, JsonSerializer.SerializeToNode(aliases, CoinHunter.Contracts.Protocol.JsonOptions)!);
-            if (newSubmission || duplicates.Length > 0)
+            if (newSubmission)
             {
-                if (newSubmission) state.Revision++;
+                await ArchiveRetiredSubmissions(state, token);
+                state.Revision++;
                 await Save(state);
             }
             return (state, receipt);

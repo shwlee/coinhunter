@@ -22,7 +22,7 @@ public sealed record TournamentPlan(Guid Id, Guid AdministratorId, string Name, 
 // The immutable result contains participant identities, points and exact
 // integer timing observations; the full event stream stays in the game DB.
 public sealed record TournamentPlayerResult(int PlayerId, Guid SlotId, Guid? EntryId, Guid? BotId, int Score,
-    ParticipantOfficialTiming? Timing);
+    ParticipantOfficialTiming? Timing, string? InitializationFailure = null);
 public sealed record TournamentOfficialResult(Guid ExecutionId, int ResultVersion, Guid? NotificationId,
     bool TimingVerified, TournamentPlayerResult[] Players, DateTimeOffset AdoptedAt);
 public sealed record TournamentRank(Guid EntryId, int Rank, long Score, int? TiebreakScore = null,
@@ -64,6 +64,7 @@ public sealed class TournamentState(TournamentPlan plan)
     public long EventRevision { get; set; } = 1;
     public List<System.Text.Json.Nodes.JsonObject> PrivateMaps { get; init; } = [];
     public List<TournamentSubmissionReceipt> SubmissionReceipts { get; init; } = [];
+    public long LastSubmissionOrder { get; set; }
     public Dictionary<Guid, DateTimeOffset> ConfirmedEntries { get; init; } = [];
     public TournamentQualificationSelection? Qualification { get; set; }
     public TournamentBracketConfirmation? Bracket { get; set; }
@@ -114,6 +115,8 @@ public interface ITournamentStore
     Task<TournamentExecutionIndex[]> PendingAsync(int limit = 32, CancellationToken token = default, Guid[]? excludedTournaments = null);
     Task<(TournamentState State, TournamentSubmissionReceipt? Receipt)> ChangeSubmissionAsync(Guid tournamentId, Guid userId,
         Guid requestId, Func<TournamentState, TournamentSubmissionReceipt?, TournamentSubmissionReceipt?> change, CancellationToken token = default);
+    Task<TournamentSubmission?> FindSubmissionVersionAsync(Guid tournamentId, Guid userId, string algorithmId, int revision,
+        string language, string sourceHash, CancellationToken token = default);
     // Mutations are synchronous and confined to a single tournament transaction.
     // All execution I/O and source copying occur outside that transaction.
     Task<T> ChangeAsync<T>(Guid tournamentId, Func<TournamentState, T> change, CancellationToken token = default);
@@ -126,6 +129,11 @@ internal static class TournamentRecords
     internal static TournamentExecutionIndex Index(Guid tournament, TournamentAttempt attempt) =>
         new(tournament, attempt.FixtureId, attempt.ExecutionId, attempt.State, attempt.RetryAfter);
     internal static string Json<T>(T value) => JsonSerializer.Serialize(value, Protocol.JsonOptions);
+    internal static bool CurrentSubmission(TournamentState state, TournamentSubmissionReceipt receipt) =>
+        state.Plan.Submissions.Any(s => s.Id == receipt.Submission.Id);
+    internal static bool SameVersion(TournamentSubmissionReceipt receipt, string algorithmId, int revision, string language, string sourceHash) =>
+        receipt.Submission.AlgorithmId == algorithmId && receipt.Submission.Revision == revision &&
+        receipt.Submission.Language == language && receipt.Submission.Source.Sha256 == sourceHash;
     internal static T Read<T>(string json) => JsonSerializer.Deserialize<T>(json, Protocol.JsonOptions)
         ?? throw new InvalidDataException("Invalid stored tournament record.");
     internal static TournamentState ReadState(Guid id, string json)

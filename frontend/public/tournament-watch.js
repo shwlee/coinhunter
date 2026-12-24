@@ -77,7 +77,7 @@ function renderScores(host, board = null) {
         'small',
         player.bot
           ? '봇'
-          : `${player.algorithmName} · ${player.language === 'csharp' ? 'C#' : 'JS'}`,
+          : `${player.algorithmName} · ${player.language === 'csharp' ? 'C#' : 'JS'}${player.initializationFailed ? ' · 초기화 실패' : ''}`,
       ),
       node('b', `${player.score}점`, 'watch-score'),
     );

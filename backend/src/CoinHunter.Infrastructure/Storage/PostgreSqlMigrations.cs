@@ -317,7 +317,10 @@ internal static class PostgreSqlMigrations
                 ('tournament_home_banner','singleton','boolean','NO',9),('tournament_home_banner','tournament_id','uuid','NO',9),
                 ('tournament_home_banner','payload','jsonb','NO',9),
                 ('tournament_submission_aliases','tournament_id','uuid','NO',10),('tournament_submission_aliases','user_id','uuid','NO',10),
-                ('tournament_submission_aliases','request_id','uuid','NO',10),('tournament_submission_aliases','submission_id','uuid','NO',10)
+                ('tournament_submission_aliases','request_id','uuid','NO',10),('tournament_submission_aliases','submission_id','uuid','NO',10),
+                ('tournament_submission_history','tournament_id','uuid','NO',11),('tournament_submission_history','user_id','uuid','NO',11),
+                ('tournament_submission_history','request_id','uuid','NO',11),('tournament_submission_history','submission_id','uuid','NO',11),
+                ('tournament_submission_history','payload','jsonb','NO',11)
             ), expected_keys(table_name,kind,columns,ref_table,ref_columns) AS (VALUES
                 ('tournaments','p',ARRAY['id'],NULL::text,NULL::text[]),
                 ('tournament_execution_refs','p',ARRAY['execution_id'],NULL,NULL),
@@ -329,7 +332,12 @@ internal static class PostgreSqlMigrations
                 ('tournament_home_banner','p',ARRAY['singleton'],NULL,NULL),
                 ('tournament_home_banner','f',ARRAY['tournament_id'],'tournaments',ARRAY['id']),
                 ('tournament_submission_aliases','p',ARRAY['tournament_id','user_id','request_id'],NULL,NULL),
-                ('tournament_submission_aliases','f',ARRAY['tournament_id'],'tournaments',ARRAY['id'])
+                ('tournament_submission_aliases','f',ARRAY['tournament_id'],'tournaments',ARRAY['id']),
+                ('tournament_submission_history','p',ARRAY['tournament_id','user_id','request_id'],NULL,NULL),
+                ('tournament_submission_history','u',ARRAY['tournament_id','user_id','submission_id'],NULL,NULL),
+                ('tournament_submission_history','f',ARRAY['tournament_id'],'tournaments',ARRAY['id']),
+                ('tournament_submission_aliases','f',ARRAY['tournament_id','user_id','submission_id'],
+                    'tournament_submission_history',ARRAY['tournament_id','user_id','submission_id'])
             ), expected_checks(table_name,expression) AS (VALUES
                 ('tournaments','(revision > 0)'),('tournament_execution_refs','(attempt_number > 0)'),
                 ('tournament_execution_refs','(purpose = ANY (ARRAY[''official''::text, ''test''::text]))'),
@@ -342,7 +350,8 @@ internal static class PostgreSqlMigrations
                 SELECT FROM information_schema.columns c WHERE c.table_schema='{Schema}' AND c.table_name=e.table_name
                     AND c.column_name=e.column_name AND c.data_type=e.data_type AND c.is_nullable=e.nullable
             )) AND NOT EXISTS (SELECT FROM expected_keys e WHERE (e.table_name<>'tournament_home_banner' OR $1>=9)
-                AND (e.table_name<>'tournament_submission_aliases' OR $1>=10) AND NOT EXISTS (
+                AND (e.table_name<>'tournament_submission_aliases' OR $1>=10)
+                AND (e.table_name<>'tournament_submission_history' AND e.ref_table IS DISTINCT FROM 'tournament_submission_history' OR $1>=11) AND NOT EXISTS (
                 SELECT FROM pg_catalog.pg_constraint c
                 WHERE c.conrelid=to_regclass(format('%I.%I','{Schema}',e.table_name)) AND c.contype::text=e.kind
                     AND c.convalidated AND NOT c.condeferrable AND e.columns=ARRAY(

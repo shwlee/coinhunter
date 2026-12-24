@@ -183,7 +183,7 @@ public sealed class TournamentEventService(ITournamentStore store, TournamentCoo
                 missingTiming = progress.MissingTiming.Select(id => new { entryId = id, nickname = entries[id].Nickname }),
                 retryableEntries = progress.RetryableEntries.Select(id => new { entryId = id, nickname = entries[id].Nickname }),
                 rankings = state.Qualification?.Rankings.Select(r => new { r.EntryId, nickname = entries[r.EntryId].Nickname,
-                    r.Rank, r.Score, r.Selected, r.TimingNs, r.SubmissionOrder, r.Result })
+                    r.Rank, r.Score, r.Selected, r.TimingNs, r.SubmissionOrder, r.Result, r.InitializationFailure })
             },
             confirmation = state.Bracket,
             reviewRequired = TournamentMainRounds.RequiresReview(state),
@@ -235,7 +235,7 @@ public sealed class TournamentEventService(ITournamentStore store, TournamentCoo
                 decision = group.Decision is { } d ? new { d.Basis, d.Results, d.DecidedAt } : null,
                 fixtures = group.Fixtures.Select(f => new { f.FixtureId, f.Kind, f.Leg, f.ExecutionId, f.State, f.Reason, f.Attempts,
                     f.CanRetry, players = f.Players?.Select(p => new { name = p.EntryId is { } entry ? entries[entry].Nickname : bots[p.BotId!.Value].Name,
-                        p.Score, bot = p.BotId.HasValue }) })
+                        p.Score, bot = p.BotId.HasValue, p.InitializationFailure }) })
             })
         };
     }
@@ -252,7 +252,9 @@ public sealed class TournamentEventService(ITournamentStore store, TournamentCoo
         {
             qualification = new { progress.Total, progress.Waiting, progress.Active, progress.Completed, progress.NeedsReview,
                 selectionReady = state.Qualification is not null,
-                mine = rank is null ? null : new { rank.Rank, rank.Score, rank.Selected, rank.TimingNs, rank.SubmissionOrder } },
+                reviewRequired = state.QualificationReviewRequired,
+                mine = rank is null ? null : new { rank.Rank, rank.Score, rank.Selected, rank.TimingNs, rank.SubmissionOrder,
+                    initializationFailed = rank.InitializationFailure is not null } },
             bracketConfirmed = state.Bracket is not null,
             main = new
             {
@@ -333,7 +335,7 @@ public sealed class TournamentEventService(ITournamentStore store, TournamentCoo
         CancellationToken token)
     {
         await Get(id, true, token);
-        await store.ChangeAsync(id, state =>
+        await coordinator.ChangeStartControl(id, state =>
         {
             TournamentCompetition.ResolveReview(state, requestId, administrator, expectedRevision, action, reason?.Trim() ?? "", DateTimeOffset.UtcNow);
             return true;
@@ -368,7 +370,9 @@ public sealed class TournamentEventService(ITournamentStore store, TournamentCoo
                 a.Number, a.State, a.Reason, a.ReviewReason, a.ReservedAt, a.RetryAfter, a.ConnectionRetryPending,
                 a.CleanupConfirmed, a.FinalizationComplete, canRecheck = a.State == "needs-review" && !a.CleanupConfirmed && a.Result is null,
                 resultVersion = a.Result?.ResultVersion, adoptedAt = a.Result?.AdoptedAt,
-                timingMissing = a.Result?.Players.Count(p => p.EntryId.HasValue && p.Timing?.TotalNs is null) };
+                timingMissing = a.Result?.Players.Count(p => p.EntryId.HasValue && p.InitializationFailure is null && p.Timing?.TotalNs is null),
+                initializationFailures = a.Result?.Players.Where(p => p.EntryId.HasValue && p.InitializationFailure is not null)
+                    .Select(p => new { nickname = entries[p.EntryId!.Value].Nickname, reason = p.InitializationFailure }) };
         }
         var last = attempts.Where(a => a.State == "accepted" && a.Result is not null).MaxBy(a => a.Result!.AdoptedAt);
         var summary = new { queued = attempts.Count(a => a.State == "reserved"), resourceWaiting = attempts.Count(a => a.State == "reserved" && a.Reason == "resource-waiting"),
@@ -505,9 +509,8 @@ public sealed class TournamentEventService(ITournamentStore store, TournamentCoo
         if (previous is not null) return ReceiptView(previousState, previous);
         var (code, source, language) = await ReadApproved(user, input.AlgorithmId, input.Revision);
         var submissionId = StableId(id.ToString(), user.ToString(), input.RequestId.ToString(), "submission");
-        var sourceId = previousState.SubmissionReceipts.FirstOrDefault(r => r.UserId == user &&
-            r.Submission.AlgorithmId == input.AlgorithmId.ToString() && r.Submission.Revision == input.Revision &&
-            r.Submission.Language == language && r.Submission.Source.Sha256 == source.Sha256)?.Submission.Source.SourceKey ??
+        var version = await store.FindSubmissionVersionAsync(id, user, input.AlgorithmId.ToString(), input.Revision, language, source.Sha256, token);
+        var sourceId = version?.Source.SourceKey ??
             StableId(id.ToString(), user.ToString(), input.AlgorithmId.ToString(),
             input.Revision.ToString(System.Globalization.CultureInfo.InvariantCulture), language, source.Sha256, "submission-source");
         var pinned = await coordinator.FreezeSource(sourceId, source, language, token);
@@ -615,7 +618,7 @@ public sealed class TournamentEventService(ITournamentStore store, TournamentCoo
     public async Task CancelTest(Guid id, Guid executionId, Guid administrator, CancellationToken token)
     {
         await Get(id, true, token);
-        await store.ChangeAsync(id, state =>
+        await coordinator.ChangeStartControl(id, state =>
         {
             TournamentTransitions.CancelTest(state, executionId, administrator, DateTimeOffset.UtcNow);
             return true;

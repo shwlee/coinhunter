@@ -180,6 +180,13 @@ internal static class TournamentEventChecks
                 await Send(first, HttpMethod.Post, publicPath + "/submissions", a with { RequestId = Guid.NewGuid() });
             Check((await store.GetAsync(id)) is { SubmissionReceipts.Count: 2 } unchanged && unchanged.Revision == beforeAliases,
                 "Repeated request IDs enlarged the tournament aggregate.");
+            var orderBeforeAlternating = (await store.GetAsync(id))!.LastSubmissionOrder;
+            for (int i = 0; i < 200; ++i)
+                await Send(first, HttpMethod.Post, publicPath + "/submissions", Submission(i % 2 == 0 ? replacementCode : firstCode));
+            var compacted = (await store.GetAsync(id))!;
+            Check(compacted.SubmissionReceipts.Count == 2 && compacted.LastSubmissionOrder == orderBeforeAlternating + 200 &&
+                Directory.GetFiles(Path.Combine(settings.DataRoot, "tournament-sources")).Length == frozenCount + 1,
+                "Alternating approved versions enlarged the aggregate or duplicated the source.");
             var replacement = Submission(replacementCode);
             var changed = (await Send(first, HttpMethod.Post, publicPath + "/submissions", replacement))["submission"]!;
             var old = (await Send(first, HttpMethod.Post, publicPath + "/submissions", a))["submission"]!;
