@@ -3,6 +3,8 @@ export async function api(path, options = {}) {
     ...options,
     headers: { 'Content-Type': 'application/json', ...options.headers },
   });
+  if (response.status === 401 || (response.status === 403 && path.startsWith('/api/admin/')))
+    redirectAdminAccess(response.status);
   const data = await response.json();
   if (!response.ok)
     throw Object.assign(new Error(data.error || '요청에 실패했습니다.'), {
@@ -11,6 +13,122 @@ export async function api(path, options = {}) {
       status: response.status,
     });
   return data;
+}
+
+function adminErrorPath(status, path) {
+  return status === 401 ? `/errors/401?next=${encodeURIComponent(path)}` : '/errors/403';
+}
+
+export function redirectAdminAccess(status) {
+  const path = location.pathname;
+  if ((path !== '/admin' && !path.startsWith('/admin/')) || (status !== 401 && status !== 403))
+    return false;
+  if (!document.body.hidden) {
+    document.body.hidden = true;
+    location.replace(adminErrorPath(status, path));
+  }
+  return true;
+}
+
+export function requireAdminSession(session) {
+  if (session.user?.role !== 'admin') {
+    redirectAdminAccess(session.user ? 403 : 401);
+    return false;
+  }
+  watchAdminSession();
+  return true;
+}
+
+function watchAdminSession() {
+  const status = document.createElement('p');
+  status.className = 'admin-session-status';
+  status.setAttribute('role', 'status');
+  status.hidden = true;
+  document.body.append(status);
+  let timer;
+  let request;
+
+  function conceal(message = '관리자 권한을 확인하고 있습니다.') {
+    document.body.dataset.adminSessionPending = '';
+    status.textContent = message;
+    status.hidden = false;
+  }
+
+  async function check() {
+    if (document.hidden || document.body.hidden || request) return;
+    clearTimeout(timer);
+    const controller = new AbortController();
+    request = controller;
+    const deadline = setTimeout(() => controller.abort(), 5000);
+    try {
+      const { user } = await api('/api/session', { cache: 'no-store', signal: controller.signal });
+      if (request !== controller || document.body.hidden) return;
+      if (user?.role !== 'admin') redirectAdminAccess(user ? 403 : 401);
+      else {
+        status.hidden = true;
+        delete document.body.dataset.adminSessionPending;
+      }
+    } catch {
+      if (request === controller && !document.body.hidden)
+        conceal('서버에 연결하는 중입니다. 연결이 복구되면 관리자 권한을 다시 확인합니다.');
+    } finally {
+      clearTimeout(deadline);
+      if (request === controller) {
+        request = undefined;
+        if (!document.hidden && !document.body.hidden) timer = setTimeout(check, 5000);
+      }
+    }
+  }
+
+  function suspend() {
+    clearTimeout(timer);
+    request?.abort();
+    request = undefined;
+    conceal();
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) suspend();
+    else void check();
+  });
+  window.addEventListener('pagehide', suspend);
+  window.addEventListener('pageshow', (event) => {
+    if (event.persisted) void check();
+  });
+  window.addEventListener('focus', () => {
+    if (!document.hidden && !document.body.hidden) {
+      conceal();
+      void check();
+    }
+  });
+  if (document.hidden) suspend();
+  else timer = setTimeout(check, 5000);
+}
+
+export function configureAdminLink(link, user) {
+  link.hidden = user?.role !== 'admin';
+  if (link.hidden) return;
+  let checking = false;
+  link.onclick = async (event) => {
+    if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)
+      return;
+    event.preventDefault();
+    if (checking) return;
+    checking = true;
+    try {
+      const current = await api('/api/session');
+      if (current.user?.role === 'admin') location.assign(link.href);
+      else {
+        link.hidden = true;
+        const status = current.user ? 403 : 401;
+        if (!redirectAdminAccess(status)) location.assign(adminErrorPath(status, '/admin'));
+      }
+    } catch {
+      link.hidden = true;
+    } finally {
+      checking = false;
+    }
+  };
 }
 
 export function writeAlgorithm({ id, revision, name, language, source }) {
@@ -64,6 +182,7 @@ export async function accountBar(onChange = () => {}) {
       admin.className = 'admin-link';
       admin.href = '/admin';
       admin.textContent = '관리자 페이지';
+      configureAdminLink(admin, session.user);
       host.append(admin);
     }
     const logout = document.createElement('button');

@@ -1,4 +1,4 @@
-import { api, accountBar } from './account.js';
+import { api, accountBar, requireAdminSession } from './account.js';
 import { mapStatus } from './map-status.js';
 import { installMapOptions } from './map-options.js';
 const $ = (id) => document.getElementById(id);
@@ -389,8 +389,7 @@ $('refresh').onclick = async () => {
 $('search').oninput = $('filter').onchange = render;
 try {
   const session = await accountBar();
-  if (!session.user || session.user.role !== 'admin') location.replace('/admin');
-  else {
+  if (requireAdminSession(session)) {
     busy = true;
     render();
     try {

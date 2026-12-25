@@ -42,14 +42,17 @@ try {
       '/events': '이벤트 목록',
       '/admin/tournaments': '대회 관리',
     };
-    $('destination').textContent =
-      `로그인 후 ${destinations[next] || (next.startsWith('/admin') ? '대회 관리' : '대회 페이지')}로 이동합니다.`;
+    $('destination').textContent = next.startsWith('/admin')
+      ? `관리자 계정으로 로그인하면 ${destinations[next] || '대회 관리'}로 이동합니다.`
+      : `로그인 후 ${destinations[next] || '대회 페이지'}로 이동합니다.`;
     if (signup)
       $('auth-description').textContent =
         '별도 비밀번호 없이 회사 계정으로 가입합니다. 기존 계정이면 바로 로그인됩니다.';
     const session = await api('/api/session');
     if (session.user) {
-      location.replace(next.startsWith('/admin') && session.user.role !== 'admin' ? '/' : next);
+      location.replace(
+        next.startsWith('/admin') && session.user.role !== 'admin' ? '/errors/403' : next,
+      );
     } else {
       $('guest-link').hidden = false;
       $('guest-help').hidden = false;
@@ -92,7 +95,9 @@ try {
             method: 'POST',
             body: JSON.stringify({ email: $('identity').value }),
           });
-          location.replace(next.startsWith('/admin') && login.user.role !== 'admin' ? '/' : next);
+          location.replace(
+            next.startsWith('/admin') && login.user.role !== 'admin' ? '/errors/403' : next,
+          );
         } catch (error) {
           status(error.message);
           $('authenticate').disabled = false;

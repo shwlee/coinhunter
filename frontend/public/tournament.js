@@ -18,7 +18,9 @@ const date = (value) => new Date(value).toLocaleString('ko-KR');
 let detail,
   codes = [],
   pending,
+  pollTimer,
   busy = false;
+const eventView = new AbortController();
 const pages = { live: 1, completed: 1, 'qualification-list': 1 };
 const pageRequests = {};
 const roundNames = {
@@ -133,13 +135,13 @@ async function listPage(kind) {
   const request = (pageRequests[kind] || 0) + 1;
   pageRequests[kind] = request;
   const endpoint = kind === 'qualification-list' ? 'qualification?' : `games?state=${kind}&`;
-  let result = await api(`/api/tournaments/${id}/${endpoint}page=${pages[kind]}`);
-  if (pageRequests[kind] !== request) return;
+  let result = await readEvent(`/${endpoint}page=${pages[kind]}`);
+  if (eventView.signal.aborted || pageRequests[kind] !== request) return;
   const last = Math.max(1, Math.ceil(result.total / result.pageSize));
   if (pages[kind] > last) {
     pages[kind] = last;
-    result = await api(`/api/tournaments/${id}/${endpoint}page=${last}`);
-    if (pageRequests[kind] !== request) return;
+    result = await readEvent(`/${endpoint}page=${last}`);
+    if (eventView.signal.aborted || pageRequests[kind] !== request) return;
   }
   $(kind + '-page').textContent = `${result.page} / ${last}`;
   $(kind + '-prev').disabled = result.page <= 1;
@@ -163,6 +165,7 @@ for (const kind of Object.keys(pages)) {
   }
 }
 function renderBracket(data) {
+  if (eventView.signal.aborted) return;
   const host = $('bracket-rounds');
   const scroll = host.scrollLeft;
   host.replaceChildren();
@@ -278,8 +281,7 @@ async function refreshCompetitionViews() {
   $('public-games').hidden = !closed;
   const tasks = [];
   if (!$('qualification-list').hidden) tasks.push(listPage('qualification-list'));
-  if (!$('public-bracket').hidden)
-    tasks.push(api(`/api/tournaments/${id}/bracket`).then(renderBracket));
+  if (!$('public-bracket').hidden) tasks.push(readEvent('/bracket').then(renderBracket));
   if (!$('public-games').hidden) tasks.push(listPage('live'), listPage('completed'));
   await Promise.all(tasks);
 }
@@ -288,9 +290,32 @@ const feedback = (message, error = false) => {
   $('feedback').classList.toggle('error', error);
 };
 function handleError(error) {
+  if (eventView.signal.aborted) return;
   if (error.status === 401)
     location.replace(`/signin?next=${encodeURIComponent(location.pathname)}`);
   else feedback(error.message, true);
+}
+function closeEventView() {
+  eventView.abort();
+  clearTimeout(pollTimer);
+  detail = undefined;
+  codes = [];
+  pending = undefined;
+  const section = $('event-detail');
+  section.hidden = true;
+  section.replaceChildren();
+  document.title = '이벤트전 · Coin Hunter';
+  $('back-link').href = '/events';
+  $('back-link').textContent = '← 전체 이벤트';
+  feedback('대회를 찾을 수 없습니다.', true);
+}
+async function readEvent(suffix = '') {
+  try {
+    return await api(`/api/tournaments/${id}${suffix}`, { signal: eventView.signal });
+  } catch (error) {
+    if (error.status === 404 && !eventView.signal.aborted) closeEventView();
+    throw error;
+  }
 }
 function renderList(items) {
   $('event-list').hidden = false;
@@ -315,6 +340,7 @@ function renderList(items) {
   }
 }
 function renderDetail() {
+  if (eventView.signal.aborted) return;
   const { tournament: e, submission: s } = detail;
   document.title = `${e.name} · Coin Hunter`;
   $('event-detail').hidden = false;
@@ -384,7 +410,9 @@ function renderDetail() {
   }
 }
 async function refresh() {
-  detail = await api(`/api/tournaments/${id}`);
+  const current = await readEvent();
+  if (eventView.signal.aborted) return;
+  detail = current;
   renderDetail();
   await refreshCompetitionViews();
 }
@@ -401,10 +429,11 @@ $('submit-form').onsubmit = async (event) => {
     await api(`/api/tournaments/${id}/submissions`, {
       method: 'POST',
       body: JSON.stringify(pending),
+      signal: eventView.signal,
     });
     pending = null;
     await refresh();
-    feedback('출전 코드를 제출했습니다.');
+    if (!eventView.signal.aborted) feedback('출전 코드를 제출했습니다.');
   } catch (error) {
     handleError(error);
   } finally {
@@ -425,9 +454,10 @@ $('confirm-code').onclick = async () => {
     await api(`/api/tournaments/${id}/submissions/${detail.submission.id}/confirm`, {
       method: 'POST',
       body: '{}',
+      signal: eventView.signal,
     });
     await refresh();
-    feedback('출전 코드를 확정했습니다.');
+    if (!eventView.signal.aborted) feedback('출전 코드를 확정했습니다.');
   } catch (error) {
     handleError(error);
   } finally {
@@ -448,17 +478,18 @@ try {
     renderDetail();
     feedback('');
     async function poll() {
-      if (!busy) {
-        try {
-          await refresh();
-        } catch (error) {
-          handleError(error);
-        }
+      if (eventView.signal.aborted) return;
+      try {
+        if (busy) await readEvent();
+        else await refresh();
+      } catch (error) {
+        handleError(error);
       }
+      if (eventView.signal.aborted) return;
       const active = ['qualifying', 'main-running'].includes(detail?.tournament.status);
-      setTimeout(poll, active ? 5000 : 15000);
+      pollTimer = setTimeout(poll, active ? 5000 : 15000);
     }
-    setTimeout(poll, 5000);
+    pollTimer = setTimeout(poll, 5000);
   } else {
     renderList((await api('/api/tournaments')).tournaments);
     feedback('');

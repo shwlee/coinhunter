@@ -1,4 +1,4 @@
-import { api, accountBar } from './account.js';
+import { api, accountBar, requireAdminSession } from './account.js';
 import { loadCoins, drawCoinSample } from './coin-renderer.js';
 import {
   COIN_VALUES,
@@ -512,7 +512,7 @@ for (const [id, multiplier] of [
   };
 new ResizeObserver(resizeBoard).observe($('board-viewport'));
 window.addEventListener('beforeunload', (event) => {
-  if (dirty()) {
+  if (!document.body.hidden && dirty()) {
     event.preventDefault();
     event.returnValue = '';
   }
@@ -721,8 +721,7 @@ try {
   busy = true;
   updateControls();
   const session = await accountBar();
-  if (!session.user || session.user.role !== 'admin') location.replace('/admin');
-  else {
+  if (requireAdminSession(session)) {
     await loadCoins();
     for (const value of COIN_VALUES) {
       const canvas = document.createElement('canvas');

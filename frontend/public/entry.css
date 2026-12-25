@@ -67,6 +67,33 @@ h1 {
   padding: 32px;
   background: #192331;
 }
+.access-error {
+  max-width: 620px;
+}
+.access-error .intro {
+  margin-bottom: 24px;
+  line-height: 1.65;
+}
+.access-error-action {
+  display: inline-flex;
+  padding: 10px 18px;
+  border-radius: 8px;
+  color: #101722;
+  background: #b6f36e;
+  font-weight: 700;
+}
+.access-error-action:hover {
+  background: #d0ffa0;
+}
+body[data-admin-session-pending] > :not(.admin-session-status) {
+  visibility: hidden !important;
+}
+.admin-session-status {
+  position: fixed;
+  inset: 24px 24px auto;
+  margin: 0;
+  text-align: center;
+}
 .choice {
   display: flex;
   flex-direction: column;

@@ -1,4 +1,4 @@
-import { api, loadAccountList } from './account.js';
+import { api, configureAdminLink, loadAccountList } from './account.js';
 import { algorithmLanguage, DEFAULT_CAPABILITIES } from './algorithm-languages.js';
 import { createAlgorithm, createNewAlgorithmDialog } from './new-algorithm-dialog.js';
 import { drawCharacter, loadPortraits } from './character-renderer.js';
@@ -791,7 +791,7 @@ function configureProfile() {
   const form = $('profile-form');
   profile();
   menu.hidden = false;
-  $('go-admin').hidden = user.role !== 'admin';
+  configureAdminLink($('go-admin'), user);
   for (const character of CHARACTERS) {
     const label = element('label');
     const input = element('input');

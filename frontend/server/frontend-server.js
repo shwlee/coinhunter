@@ -15,6 +15,18 @@ const hopHeaders = new Set([
   'transfer-encoding',
   'upgrade',
 ]);
+const accessErrors = {
+  401: {
+    title: '로그인이 필요합니다',
+    description: '관리자 계정으로 로그인하면 이 화면을 열 수 있습니다.',
+    action: '로그인',
+  },
+  403: {
+    title: '관리자 권한이 필요합니다',
+    description: '현재 계정에는 관리자 화면을 열 수 있는 권한이 없습니다.',
+    action: '홈으로',
+  },
+};
 function cleanHeaders(headers) {
   const excluded = new Set([
     ...hopHeaders,
@@ -177,7 +189,8 @@ export function createFrontendServer({ operationsUrl, publicUrl }) {
         json(res, 403, '동일한 사이트에서 요청해야 합니다.');
         return;
       }
-      const path = new URL(req.url, external).pathname;
+      const url = new URL(req.url, external);
+      const path = url.pathname;
       if (req.method === 'GET' && path === '/health/live') {
         res.writeHead(204).end();
         return;
@@ -189,6 +202,30 @@ export function createFrontendServer({ operationsUrl, publicUrl }) {
       }
       if (path === '/api' || path.startsWith('/api/')) {
         proxy(req, res);
+        return;
+      }
+      if (req.method === 'GET' && (path === '/errors/401' || path === '/errors/403')) {
+        const status = Number(path.slice(-3));
+        const { title, description, action } = accessErrors[status];
+        const next = url.searchParams.get('next') || '/admin';
+        const actionUrl = status === 401 ? `/signin?next=${encodeURIComponent(next)}` : '/';
+        const template = await readFile(
+          new URL('../public/access-error.html', import.meta.url),
+          'utf8',
+        );
+        res.setHeader(
+          'Content-Security-Policy',
+          "default-src 'self'; script-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'self'",
+        );
+        res.writeHead(status, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end(
+          template
+            .replace('__ERROR_STATUS__', String(status))
+            .replaceAll('__ERROR_TITLE__', title)
+            .replace('__ERROR_DESCRIPTION__', description)
+            .replace('__ERROR_ACTION__', action)
+            .replace('__ERROR_ACTION_URL__', actionUrl),
+        );
         return;
       }
       const eventIdPattern =
@@ -214,12 +251,13 @@ export function createFrontendServer({ operationsUrl, publicUrl }) {
         json(res, 404, '페이지를 찾을 수 없습니다.');
         return;
       }
-      const admin =
-        path === '/admin' ||
-        path.startsWith('/admin/') ||
-        ['/admin.js', '/map-editor.js', '/map-management.js', '/tournament-admin.js'].includes(
-          path,
-        );
+      const adminPage = path === '/admin' || path.startsWith('/admin/');
+      const adminScript = [
+        '/admin.js',
+        '/map-editor.js',
+        '/map-management.js',
+        '/tournament-admin.js',
+      ].includes(path);
       if (
         path === '/' ||
         path === '/editor' ||
@@ -227,18 +265,24 @@ export function createFrontendServer({ operationsUrl, publicUrl }) {
         eventPage ||
         eventGamePage ||
         path === '/events/watch' ||
-        admin
+        adminPage ||
+        adminScript
       ) {
         const current = await session(req);
+        if (adminScript && current.user?.role !== 'admin') {
+          json(res, current.user ? 403 : 401, '관리자 권한이 필요합니다.');
+          return;
+        }
         if (!current.user) {
           res.writeHead(302, {
-            Location: '/signin?next=' + encodeURIComponent(path.endsWith('.js') ? '/admin' : path),
+            Location: (adminPage ? '/errors/401' : '/signin') + '?next=' + encodeURIComponent(path),
           });
           res.end();
           return;
         }
-        if (admin && current.user.role !== 'admin') {
-          json(res, 403, '관리자 권한이 필요합니다.');
+        if (adminPage && current.user.role !== 'admin') {
+          res.writeHead(302, { Location: '/errors/403' });
+          res.end();
           return;
         }
       }

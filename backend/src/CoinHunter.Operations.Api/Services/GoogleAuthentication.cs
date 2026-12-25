@@ -197,7 +197,7 @@ public sealed class GoogleAuthentication
             lock (gate) AssertCurrent(flow);
             var user = await accounts.Login(email, claims.Text("sub"));
             lock (gate) { AssertCurrent(flow); sessions.Issue(context, user.Text("id")); }
-            return flow.Next.StartsWith("/admin", StringComparison.Ordinal) && user.Text("role") != "admin" ? "/" : flow.Next;
+            return flow.Next.StartsWith("/admin", StringComparison.Ordinal) && user.Text("role") != "admin" ? "/errors/403" : flow.Next;
         }
         catch (ServiceFault fault) { return "/signin?next=" + Uri.EscapeDataString(flow?.Next ?? "/") + "&authError=" + (fault.Status == 403 ? "denied" : "failed"); }
         finally

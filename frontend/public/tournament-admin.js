@@ -1,4 +1,10 @@
-import { api, accountBar, loadAccountList } from './account.js';
+import {
+  api,
+  accountBar,
+  loadAccountList,
+  redirectAdminAccess,
+  requireAdminSession,
+} from './account.js';
 
 const $ = (id) => document.getElementById(id);
 const eventId = location.pathname.split('/')[3];
@@ -64,8 +70,7 @@ function message(text, error = false) {
   $('feedback').classList.toggle('error', error);
 }
 function error(err) {
-  if (err.status === 401) location.replace(`/signin?next=${encodeURIComponent(location.pathname)}`);
-  else message(err.message, true);
+  message(err.message, true);
 }
 function node(tag, text, className) {
   const e = document.createElement(tag);
@@ -1061,6 +1066,7 @@ $('test-replay').onclick = async () => {
   const id = activeTest;
   try {
     const response = await fetch(`${path(eventId)}/tests/${id}/recording`);
+    if (redirectAdminAccess(response.status)) return;
     if (!response.ok) throw new Error('시험 경기 기록을 불러올 수 없습니다.');
     const recorded = (await response.text())
       .split('\n')
@@ -1115,24 +1121,25 @@ $('test-timeline').oninput = () => {
 };
 try {
   const session = await accountBar();
-  if (session.user?.role !== 'admin') location.replace('/admin');
-  else if (eventId) {
-    codes = (await loadAccountList('/api/algorithms', 'algorithms')).filter(
-      (c) =>
-        ['passed', 'warning'].includes(c.validation?.state) &&
-        (c.language !== 'csharp' || c.validation?.executionAllowed),
-    );
-    await refreshDetail();
-    setInterval(() => {
-      if (
-        !busy &&
-        competition &&
-        !competition.main.mainCompletedAt &&
-        (competition.qualification.total || competition.confirmation)
-      )
-        void refreshCompetition().catch(error);
-    }, 3000);
-  } else await refreshList();
+  if (requireAdminSession(session)) {
+    if (eventId) {
+      codes = (await loadAccountList('/api/algorithms', 'algorithms')).filter(
+        (c) =>
+          ['passed', 'warning'].includes(c.validation?.state) &&
+          (c.language !== 'csharp' || c.validation?.executionAllowed),
+      );
+      await refreshDetail();
+      setInterval(() => {
+        if (
+          !busy &&
+          competition &&
+          !competition.main.mainCompletedAt &&
+          (competition.qualification.total || competition.confirmation)
+        )
+          void refreshCompetition().catch(error);
+      }, 3000);
+    } else await refreshList();
+  }
 } catch (e) {
   error(e);
 }

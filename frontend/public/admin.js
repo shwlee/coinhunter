@@ -1,4 +1,4 @@
-import { api, accountBar } from './account.js';
+import { api, accountBar, requireAdminSession } from './account.js';
 
 const $ = (id) => document.getElementById(id);
 let currentUser;
@@ -149,9 +149,7 @@ $('refresh-users').onclick = async () => {
 try {
   const session = await accountBar();
   currentUser = session.user;
-  if (!currentUser) location.replace('/signin?next=%2Fadmin');
-  else if (currentUser.role !== 'admin') location.replace('/');
-  else {
+  if (requireAdminSession(session)) {
     $('user-management').hidden = false;
     busy = true;
     render();

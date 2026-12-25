@@ -7,7 +7,8 @@ import { join } from 'node:path';
 import { launchSplit } from './backend-integration.js';
 import { DEFAULT_MAP_SETTINGS } from '../../backend/node/src/game/maps.js';
 
-const app = await launchSplit();
+const navigationAdmin = 'navigation-admin@company.test';
+const app = await launchSplit({ testAccounts: [navigationAdmin] });
 const base = `http://127.0.0.1:${app.publicPort}`;
 let browser;
 const errors = [];
@@ -20,7 +21,10 @@ try {
   const adminContext = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
   const admin = await adminContext.newPage();
   admin.on('pageerror', (error) => errors.push(error.message));
-  await admin.goto(base + '/admin/tournaments');
+  assert.equal((await admin.goto(base + '/admin/tournaments')).status(), 401);
+  assert.equal(new URL(admin.url()).pathname, '/errors/401');
+  await admin.getByRole('heading', { name: '로그인이 필요합니다' }).waitFor();
+  await admin.getByRole('link', { name: '로그인', exact: true }).click();
   await admin.waitForURL('**/signin**');
   assert.equal(new URL(admin.url()).searchParams.get('next'), '/admin/tournaments');
   await admin.selectOption('#identity', 'admin@company.test');
@@ -107,6 +111,11 @@ try {
   await admin.getByText('차전별 맵 배정을 저장했습니다.').waitFor();
   await admin.click('#publish');
   await admin.getByText('대회를 게시했습니다.').waitFor();
+  await admin.click('#public-link');
+  await admin.waitForURL(base + `/events/${id}`);
+  await admin.locator('#account-bar .admin-link').click();
+  await admin.waitForURL(base + '/admin');
+  await admin.goto(eventUrl);
   const trialCode = await admin.evaluate(async () => {
     const reply = await fetch('/api/algorithms?name=AdminTrial&language=javascript', {
       method: 'POST',
@@ -158,6 +167,69 @@ try {
   await user.click('#authenticate');
   await user.waitForURL(base + `/events/${id}`);
   await user.locator('#event-name').getByText('Browser tournament').waitFor();
+  assert.equal(await user.locator('#account-bar .admin-link').count(), 0);
+  for (const page of ['/admin', '/admin/tournaments', `/admin/tournaments/${id}/maps/editor`]) {
+    const response = await userContext.request.get(base + page, { maxRedirects: 0 });
+    assert.equal(response.status(), 302);
+    assert.equal(response.headers().location, '/errors/403');
+  }
+  assert.equal((await user.goto(eventUrl)).status(), 403);
+  await user.waitForURL(base + '/errors/403');
+  await user.getByRole('heading', { name: '관리자 권한이 필요합니다' }).waitFor();
+  assert.equal(await user.locator('#settings-panel').count(), 0);
+  await user.getByRole('link', { name: '홈으로', exact: true }).click();
+  await user.waitForURL(base + '/');
+  await user.locator('#home-shell').waitFor();
+  assert.equal((await userContext.request.get(base + eventApi)).status(), 403);
+  await user.goto(base + `/events/${id}`);
+
+  const staleContext = await browser.newContext();
+  const staleLogin = await staleContext.request.post(base + '/api/auth/mock', {
+    data: { email: navigationAdmin },
+  });
+  assert.equal(staleLogin.status(), 200);
+  const staleUser = (await staleLogin.json()).user;
+  const stalePublic = await staleContext.newPage();
+  await stalePublic.goto(base + `/events/${id}`);
+  const staleLink = stalePublic.locator('#account-bar .admin-link');
+  await staleLink.waitFor();
+  const staleAdmin = await staleContext.newPage();
+  await staleAdmin.goto(base + '/admin');
+  await staleAdmin.bringToFront();
+  await staleAdmin.locator('#refresh-users:enabled').waitFor();
+  const rolePath = base + `/api/admin/users/${staleUser.id}`;
+  const demote = await adminContext.request.put(rolePath, { data: { active: true, role: 'user' } });
+  assert.equal(demote.status(), 200);
+  await staleAdmin.waitForURL(base + '/errors/403', { timeout: 12000 });
+  await staleAdmin.getByRole('heading', { name: '관리자 권한이 필요합니다' }).waitFor();
+  assert.equal(await staleAdmin.locator('#user-management').count(), 0);
+  await staleLink.click();
+  await stalePublic.waitForURL(base + '/errors/403');
+  await stalePublic.getByRole('heading', { name: '관리자 권한이 필요합니다' }).waitFor();
+
+  const restore = await adminContext.request.put(rolePath, {
+    data: { active: true, role: 'admin' },
+  });
+  assert.equal(restore.status(), 200);
+  await staleAdmin.goto(base + '/admin');
+  await staleAdmin.bringToFront();
+  await staleAdmin.locator('#refresh-users:enabled').waitFor();
+  assert.equal(
+    (await staleContext.request.post(base + '/api/auth/logout', { data: {} })).status(),
+    200,
+  );
+  await staleAdmin.waitForURL('**/errors/401?next=*', { timeout: 12000 });
+  await staleAdmin.getByRole('heading', { name: '로그인이 필요합니다' }).waitFor();
+  await staleAdmin.getByRole('link', { name: '로그인', exact: true }).click();
+  await staleAdmin.waitForURL('**/signin**');
+  assert.equal(new URL(staleAdmin.url()).searchParams.get('next'), '/admin');
+  assert.equal((await staleContext.request.get(base + eventApi)).status(), 401);
+  await staleAdmin.selectOption('#identity', 'developer@company.test');
+  await staleAdmin.click('#authenticate');
+  await staleAdmin.waitForURL(base + '/errors/403');
+  await staleAdmin.getByRole('heading', { name: '관리자 권한이 필요합니다' }).waitFor();
+  await staleContext.close();
+
   const saved = await user.evaluate(async () => {
     const response = await fetch('/api/algorithms?name=BrowserEntry&language=javascript', {
       method: 'POST',
@@ -626,6 +698,14 @@ try {
     assert.equal(await direct.locator('#watch-result').isVisible(), false);
     assert.equal(await direct.locator('#replay-controls').isVisible(), false);
     assert.equal(await direct.locator('#watch-final-scores .watch-player').count(), 0);
+    await user
+      .locator('#feedback')
+      .getByText('대회를 찾을 수 없습니다.')
+      .waitFor({ timeout: 20000 });
+    assert.equal(await user.locator('#event-detail').isVisible(), false);
+    assert.equal(await user.locator('#event-detail > *').count(), 0);
+    assert.equal(await user.title(), '이벤트전 · Coin Hunter');
+    assert.equal(await user.locator('#back-link').getAttribute('href'), '/events');
   } finally {
     await publish(true);
   }

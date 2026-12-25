@@ -97,9 +97,9 @@ internal static class BusinessChecks
                 if (cookie is not null) context.Request.Headers.Cookie = cookie;
                 return context;
             }
-            (DefaultHttpContext Callback, string Browser, string State) Begin(string? browser = null)
+            (DefaultHttpContext Callback, string Browser, string State) Begin(string? browser = null, string next = "/editor")
             {
-                var start = Context(browser is null ? null : "coinhunter-oauth=" + browser); var url = new Uri(auth.Begin(start, "/editor"));
+                var start = Context(browser is null ? null : "coinhunter-oauth=" + browser); var url = new Uri(auth.Begin(start, next));
                 var cookie = start.Response.Headers.SetCookie.ToString().Split(';')[0].Split('=')[1]; var state = QueryHelpers.ParseQuery(url.Query)["state"].ToString();
                 var callback = Context("coinhunter-oauth=" + cookie); callback.Request.QueryString = new QueryString("?state=" + state + "&code=synthetic-code");
                 return (callback, cookie, state);
@@ -117,6 +117,17 @@ internal static class BusinessChecks
                 fake.Reset(); var valid = Begin(); var final = auth.Callback(valid.Callback); await fake.Started.Task; fake.Finish(); Require(await final == "/editor");
                 var cookie = valid.Callback.Response.Headers.SetCookie.ToString().Split(';')[0]; Require(await sessions.Current(Context(cookie)) is not null);
                 var replay = Context("coinhunter-oauth=" + valid.Browser); replay.Request.QueryString = new QueryString("?state=" + valid.State + "&code=again"); Require((await auth.Callback(replay)).Contains("authError=failed", StringComparison.Ordinal));
+            });
+            await Check("OAuth directs a signed-in non-administrator to the access error page", async () =>
+            {
+                fake.Reset();
+                var flow = Begin(next: "/admin/tournaments");
+                var callback = auth.Callback(flow.Callback);
+                await fake.Started.Task;
+                fake.Finish();
+                Require(await callback == "/errors/403");
+                var cookie = flow.Callback.Response.Headers.SetCookie.ToString().Split(';')[0];
+                Require((await sessions.Current(Context(cookie))).Text("role") == "user");
             });
             await Check("OIDC verifies RSA signature, nonce, issuer, audience and lifetime", async () =>
             {
