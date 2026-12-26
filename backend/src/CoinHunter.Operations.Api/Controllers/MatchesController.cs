@@ -9,11 +9,15 @@ namespace CoinHunter.Operations.Api.Controllers;
 [ApiController]
 public sealed class MatchesController(SessionService sessions, MatchService matches, RequestInput input, StorageSettings settings, ExecutionClient execution, StreamAdmission streams) : ControllerBase
 {
-    private async Task<ExecutionScope> Scope()
+    private async Task<ExecutionScope?> ExistingScope()
     {
         var user = await sessions.Current(HttpContext);
-        return new ExecutionScope { Kind = user is null ? "guest" : "user", SubjectId = Guid.Parse(user?.Text("id") ?? sessions.Guest(HttpContext)) };
+        if (user is not null) return new ExecutionScope { Kind = "user", SubjectId = Guid.Parse(user.Text("id")) };
+        return SessionService.GuestId(HttpContext) is Guid guest ? new ExecutionScope { Kind = "guest", SubjectId = guest } : null;
     }
+
+    private async Task<ExecutionScope> Scope() =>
+        await ExistingScope() ?? new ExecutionScope { Kind = "guest", SubjectId = Guid.Parse(sessions.Guest(HttpContext)) };
     [HttpPost("/api/matches")]
     public Task<IActionResult> Create() => CreateMatch(waitForStart: false);
     [HttpPost("/api/matches/prepare")]
@@ -52,6 +56,14 @@ public sealed class MatchesController(SessionService sessions, MatchService matc
         }
         return StatusCode(201, new { id = await matches.Create(scope, options, source, requestKey) });
     }
+    [HttpGet("/api/matches/prepare/{requestKey:guid}")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<IActionResult> PreparationStatus(Guid requestKey)
+    {
+        var scope = await ExistingScope();
+        return Ok(new { stage = scope is null ? null : matches.PreparationStage(scope, requestKey) });
+    }
+
     [HttpDelete("/api/matches/prepare/{requestKey:guid}")]
     public async Task<IActionResult> CancelPreparation(Guid requestKey)
     {

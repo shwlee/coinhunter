@@ -93,11 +93,22 @@
                   <span>준비하세요</span><strong id="countdown-number">3</strong>
                 </div>
                 <div id="match-loading" class="arena-message" hidden>
-                  <div role="status">
+                  <div role="status" aria-atomic="true">
                     <strong id="match-loading-title">게임을 준비하고 있습니다</strong>
-                    <p id="match-loading-message">
-                      알고리즘을 확인하고 게임판을 불러오고 있습니다.
-                    </p>
+                    <p id="match-loading-message">맵과 참가자 설정을 확인하고 있습니다.</p>
+                  </div>
+                  <div class="match-loading-progress">
+                    <progress
+                      id="match-loading-bar"
+                      aria-label="게임 로딩 진행 상태"
+                      max="3"
+                      value="0"
+                    ></progress>
+                    <ol id="match-loading-steps" aria-label="게임 로딩 단계">
+                      <li data-stage="settings" aria-current="step">맵·참가자 확인</li>
+                      <li data-stage="validation">알고리즘 검사</li>
+                      <li data-stage="engine">엔진·플레이어 초기화</li>
+                    </ol>
                   </div>
                   <button id="cancel-preparation" class="setup-next" type="button">취소</button>
                 </div>

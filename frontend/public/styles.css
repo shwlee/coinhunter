@@ -1918,8 +1918,53 @@ footer > span:last-child {
   justify-content: center;
   padding: 12px;
 }
-#cancel-preparation {
-  margin-top: 4px;
+.match-loading-progress {
+  width: min(100%, 440px);
+  margin: 6px 0 12px;
+}
+.match-loading-progress progress {
+  appearance: none;
+  display: block;
+  width: 100%;
+  height: 10px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: #141e2c;
+  color: var(--accent);
+}
+.match-loading-progress progress::-webkit-progress-bar {
+  background: transparent;
+}
+.match-loading-progress progress::-webkit-progress-value {
+  border-radius: 999px;
+  background: var(--accent);
+}
+.match-loading-progress progress::-moz-progress-bar {
+  border-radius: 999px;
+  background: var(--accent);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .match-loading-progress progress::-webkit-progress-value {
+    transition: width 180ms ease-out;
+  }
+}
+#match-loading-steps {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+  color: var(--muted);
+  font-size: clamp(10px, 1.65vw, 12px);
+}
+#match-loading-steps .is-complete {
+  color: var(--text);
+}
+#match-loading-steps [aria-current='step'] {
+  color: var(--accent);
+  font-weight: 700;
 }
 .arena-overlay.show-game-over {
   background: #0c142099;

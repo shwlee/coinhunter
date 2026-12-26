@@ -309,6 +309,18 @@ export function createGameServer({
           return;
         }
         const mode = input.mode ?? 'practice';
+        if (input.workbenchTest != null && typeof input.workbenchTest !== 'boolean') {
+          json(response, 400, { error: '값의 형식을 확인하세요: workbenchTest' });
+          return;
+        }
+        const workbenchTest = input.workbenchTest === true;
+        if (workbenchTest) {
+          if (mode !== 'practice' || !waitForStart) {
+            json(response, 400, { error: '작업실 테스트는 연습 경기로 준비해야 합니다.' });
+            return;
+          }
+          authoring.requireUser(user);
+        }
         let opponentSourcePath = null;
         if (mode === 'duel') {
           authoring.requireUser(user);
@@ -417,6 +429,7 @@ export function createGameServer({
             clearTimeout(record.prepareExpiry);
             record.finishedAt = Date.now();
             if (
+              !workbenchTest &&
               user &&
               record.started &&
               match.state &&

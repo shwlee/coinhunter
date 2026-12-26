@@ -512,6 +512,57 @@ let preparation = null;
 const cancelPreparation = $('cancel-preparation');
 const loadingTitle = $('match-loading-title');
 const loadingMessage = $('match-loading-message');
+const loadingBar = $('match-loading-bar');
+const loadingSteps = [...$('match-loading-steps').children];
+const loadingMessages = [
+  '맵과 참가자 설정을 확인하고 있습니다.',
+  '참가자의 알고리즘을 검사하고 있습니다.',
+  '게임 엔진과 플레이어를 초기화하고 있습니다.',
+  '게임을 시작할 준비가 끝났습니다.',
+];
+
+function showLoadingProgress(completed) {
+  if (completed === loadingSteps.length) loadingTitle.textContent = '게임 준비 완료';
+  loadingBar.value = completed;
+  loadingBar.setAttribute('aria-valuetext', `${loadingSteps.length}단계 중 ${completed}단계 완료`);
+  loadingMessage.textContent = loadingMessages[completed];
+  loadingSteps.forEach((step, index) => {
+    step.classList.toggle('is-complete', index < completed);
+    if (index === completed) step.setAttribute('aria-current', 'step');
+    else step.removeAttribute('aria-current');
+  });
+}
+
+function watchPreparation(requestKey, signal) {
+  const controller = new AbortController();
+  let timer = setTimeout(update, 350);
+
+  function stop() {
+    clearTimeout(timer);
+    controller.abort();
+    signal.removeEventListener('abort', stop);
+  }
+
+  async function update() {
+    try {
+      const { stage } = await api(`/api/matches/prepare/${requestKey}`, {
+        signal: controller.signal,
+        cache: 'no-store',
+      });
+      const completed = loadingSteps.findIndex((step) => step.dataset.stage === stage);
+      if (!controller.signal.aborted && completed > loadingBar.value)
+        showLoadingProgress(completed);
+    } catch {
+      // The preparation request itself reports failure. Keep the last confirmed stage.
+    } finally {
+      if (!controller.signal.aborted) timer = setTimeout(update, 600);
+    }
+  }
+
+  signal.addEventListener('abort', stop, { once: true });
+  return stop;
+}
+
 cancelPreparation.addEventListener('click', () => {
   if (!preparation || preparation.signal.aborted) return;
   cancelPreparation.disabled = true;
@@ -544,8 +595,9 @@ $('setup-form').addEventListener('submit', async (event) => {
   const requestKey = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
   cancelPreparation.disabled = false;
   loadingTitle.textContent = '게임을 준비하고 있습니다';
-  loadingMessage.textContent = '알고리즘을 확인하고 게임판을 불러오고 있습니다.';
+  showLoadingProgress(0);
   cancelPreparation.focus();
+  const stopWatching = watchPreparation(requestKey, controller.signal);
   const selected = savedAlgorithm;
   let preparedId;
   let chooseAgain = false;
@@ -556,6 +608,7 @@ $('setup-form').addEventListener('submit', async (event) => {
       startSlot: selectedStartSlot,
       mapId: $('map-select').value,
       mode: testMode ? 'practice' : matchMode(),
+      workbenchTest: testMode || undefined,
       opponentHistoryId: !testMode && matchMode() === 'duel' ? historyId : undefined,
       opponentRegistrationId:
         !testMode && matchMode() === 'public-duel' ? selectedOpponent()?.id : undefined,
@@ -589,17 +642,21 @@ $('setup-form').addEventListener('submit', async (event) => {
             body: source,
           },
     );
-    if (controller.signal.aborted) throw controller.signal.reason;
-    preparation = null;
+    stopWatching();
     preparedId = prepared.id;
+    if (controller.signal.aborted) throw controller.signal.reason;
     if (prepared.state !== 'prepared' || !preparedId)
       throw new Error('게임 준비 상태를 확인할 수 없습니다.');
+    if (!testMode && (!Array.isArray(prepared.players) || !prepared.players.length))
+      throw new Error('준비된 경기의 참가자 정보를 확인할 수 없습니다.');
+    showLoadingProgress(loadingSteps.length);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    if (controller.signal.aborted) throw controller.signal.reason;
+    preparation = null;
     overlay.classList.remove('preparing-match');
     $('match-loading').hidden = true;
     $('setup-progress').hidden = true;
     if (!testMode) {
-      if (!Array.isArray(prepared.players) || !prepared.players.length)
-        throw new Error('준비된 경기의 참가자 정보를 확인할 수 없습니다.');
       countdownPlayers = prepared.players;
       overlay.classList.add('counting-down');
       renderInfo();
@@ -617,6 +674,7 @@ $('setup-form').addEventListener('submit', async (event) => {
     sessionStorage.setItem(matchStorageKey, matchId);
     connect();
   } catch (error) {
+    stopWatching();
     overlay.hidden = false;
     if (countdownPlayers) {
       countdownPlayers = null;
@@ -690,7 +748,7 @@ function connect() {
     if (game.status === 'finished') {
       events.close();
       sessionStorage.removeItem(matchStorageKey);
-      if (loggedIn) refreshHistory().catch((error) => setError(error.message));
+      if (loggedIn && !testMode) refreshHistory().catch((error) => setError(error.message));
     }
   });
   events.onopen = () => setError('');

@@ -2,6 +2,7 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
+using CoinHunter.Contracts;
 using CoinHunter.Infrastructure;
 using CoinHunter.Infrastructure.Storage;
 using CoinHunter.Operations.Api.Services;
@@ -225,6 +226,43 @@ internal static class BusinessChecks
                 await service.Refresh();
                 Require(transport.Paths.Count == 1 && transport.Paths[0] == $"/internal/v1/results/{id}/ack");
             });
+            await Check("match preparation reports active stages only to its owner and clears on failure", async () =>
+            {
+                using var transport = new PreparationTransport();
+                var execution = new ExecutionClient(transport, backend);
+                using var validation = new AlgorithmValidationService(accounts, settings, content, execution);
+                using var service = new MatchService(store, accounts, maps, content, settings, execution, validation);
+                var scope = new ExecutionScope { Kind = "guest", SubjectId = Guid.NewGuid() };
+                var requestKey = Guid.NewGuid();
+                using var source = new MemoryStream(Encoding.UTF8.GetBytes(content.Value.Text("example")));
+                var upload = await new FileSourceStore(settings.ExchangeRoot).Put(source);
+                var options = new JsonObject
+                {
+                    ["mode"] = "practice", ["dummyCount"] = 0, ["startSlot"] = 0,
+                    ["mapId"] = content.Value["samples"]![0]!["document"]!.Text("id"),
+                    ["blackMatter"] = false, ["destroyWalls"] = false
+                };
+                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                var prepare = Fault(() => service.Prepare(scope, options, upload, requestKey.ToString(), deadline.Token), 503);
+                try
+                {
+                    await transport.Validating.Task.WaitAsync(deadline.Token);
+                    Require(service.PreparationStage(scope, requestKey) == "validation");
+                    Require(service.PreparationStage(scope with { SubjectId = Guid.NewGuid() }, requestKey) is null);
+                    Require(service.PreparationStage(scope with { Kind = "user" }, requestKey) is null);
+                    Require(service.PreparationStage(scope, Guid.NewGuid()) is null);
+                    transport.CompleteValidation.TrySetResult();
+                    await transport.Initializing.Task.WaitAsync(deadline.Token);
+                    Require(service.PreparationStage(scope, requestKey) == "engine");
+                }
+                finally
+                {
+                    transport.CompleteValidation.TrySetResult();
+                    transport.RejectAdmission.TrySetResult();
+                    await prepare;
+                }
+                Require(service.PreparationStage(scope, requestKey) is null);
+            });
             checks += await ValidationChecks.Run(accounts, settings, content, backend);
             Console.WriteLine($"Backend business checks: {checks} passed.");
         }
@@ -278,5 +316,34 @@ internal sealed class MissingExecutionClient : HttpMessageHandler, IHttpClientFa
     {
         Paths.Add(request.RequestUri!.AbsolutePath);
         return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound) { Content = new StringContent("{\"error\":\"Execution unavailable\"}") });
+    }
+}
+
+internal sealed class PreparationTransport : HttpMessageHandler, IHttpClientFactory
+{
+    public readonly TaskCompletionSource Validating = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public readonly TaskCompletionSource CompleteValidation = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public readonly TaskCompletionSource Initializing = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public readonly TaskCompletionSource RejectAdmission = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public HttpClient CreateClient(string name) => new(this, false);
+
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+    {
+        if (request.RequestUri?.AbsolutePath == "/internal/v1/validations")
+        {
+            Validating.TrySetResult();
+            await CompleteValidation.Task.WaitAsync(token);
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("{\"ok\":true,\"calls\":36,\"profileVersion\":\"javascript-preflight-v2\",\"fixtureVersion\":\"2.0.0\"}")
+            };
+        }
+        if (request.RequestUri?.AbsolutePath != "/internal/v1/matches") throw new InvalidOperationException("Unexpected execution request.");
+        Initializing.TrySetResult();
+        await RejectAdmission.Task.WaitAsync(token);
+        return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)
+        {
+            Content = new StringContent(new JsonObject { ["error"] = "Admission unavailable", ["code"] = Protocol.AdmissionRejectedCode }.ToJsonString())
+        };
     }
 }

@@ -47,9 +47,12 @@ public sealed class SessionService(AccountService accounts, BackendSettings sett
         context.Response.Cookies.Delete("coinhunter-session", Cookie(0));
     }
     public void Revoke(string id) { foreach (var pair in sessions) if (pair.Value.UserId == id) sessions.TryRemove(pair.Key, out _); }
+    public static Guid? GuestId(HttpContext context) =>
+        context.Request.Cookies.TryGetValue("coinhunter", out var value) && Guid.TryParseExact(value, "D", out var id) ? id : null;
+
     public string Guest(HttpContext context)
     {
-        if (context.Request.Cookies.TryGetValue("coinhunter", out var value) && Guid.TryParseExact(value, "D", out var id)) return id.ToString();
+        if (GuestId(context) is Guid id) return id.ToString();
         var guest = Guid.NewGuid().ToString(); context.Response.Cookies.Append("coinhunter", guest, Cookie()); return guest;
     }
     public async Task<string[]> MockIdentities()

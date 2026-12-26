@@ -134,18 +134,19 @@ try {
   const maps = await request(ports.frontend, '/api/maps');
   const example = await request(ports.frontend, '/api/example');
   assert.equal(example.status, 200);
+  const matchOptions = {
+    mapId: maps.body.maps[0].id,
+    dummyCount: 0,
+    blackMatter: false,
+    destroyWalls: false,
+  };
   const game = await request(ports.frontend, '/api/matches/prepare', {
     method: 'POST',
     headers: {
       cookie,
       'content-type': 'text/plain',
       'idempotency-key': randomUUID(),
-      'x-coinhunter-options': JSON.stringify({
-        mapId: maps.body.maps[0].id,
-        dummyCount: 0,
-        blackMatter: false,
-        destroyWalls: false,
-      }),
+      'x-coinhunter-options': JSON.stringify(matchOptions),
     },
     body: example.text,
   });
@@ -176,6 +177,40 @@ try {
   console.log(
     'PASS isolated FE/BE packages: startup, mock session, source upload, SSE and FE restart with BE still running.',
   );
+
+  const history = () => request(ports.frontend, '/api/history', { headers: { cookie } });
+  const beforeTest = await history();
+  assert.equal(beforeTest.status, 200, beforeTest.text);
+  assert.ok(beforeTest.body.history.some((entry) => entry.id === game.body.id));
+  const testGame = await request(ports.frontend, '/api/matches/prepare', {
+    method: 'POST',
+    headers: {
+      cookie,
+      'content-type': 'text/plain',
+      'x-coinhunter-options': JSON.stringify({ ...matchOptions, workbenchTest: true }),
+    },
+    body: example.text,
+  });
+  assert.equal(testGame.status, 201, testGame.text);
+  const testPath = '/api/matches/' + testGame.body.id;
+  const startedTest = await request(ports.frontend, testPath + '/start', {
+    method: 'POST',
+    headers: { cookie },
+  });
+  assert.equal(startedTest.status, 200, startedTest.text);
+  const stoppedTest = await request(ports.frontend, testPath, {
+    method: 'DELETE',
+    headers: { cookie },
+  });
+  assert.equal(stoppedTest.status, 200, stoppedTest.text);
+  const testResult = await request(ports.frontend, testPath, { headers: { cookie } });
+  assert.equal(testResult.status, 200, testResult.text);
+  assert.equal(testResult.body.game.status, 'finished');
+  assert.equal(typeof testResult.body.game.players[0].score, 'number');
+  const afterTest = await history();
+  assert.equal(afterTest.status, 200, afterTest.text);
+  assert.deepEqual(afterTest.body.history, beforeTest.body.history);
+  console.log('PASS workbench test results are available without creating a history entry.');
 } finally {
   try {
     for (const host of hosts.reverse()) await stop(host);

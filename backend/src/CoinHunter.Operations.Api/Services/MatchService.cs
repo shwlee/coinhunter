@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -13,6 +14,7 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
     private readonly AlgorithmLanguages languagePolicy = new(configuration ?? new ConfigurationBuilder().Build());
     private readonly KeyedGate creation = new();
     private readonly KeyedGate applying = new();
+    private readonly ConcurrentDictionary<(string Owner, Guid RequestKey), string> preparationStages = new();
     private FileSourceStore Exchange => new(storage.ExchangeRoot);
     private static string Owner(ExecutionScope scope) => scope.Kind + ":" + scope.SubjectId;
     internal static Guid HistorySourceKey(string id) =>
@@ -23,21 +25,33 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
     public Task<(string Id, JsonArray? Players)> Prepare(ExecutionScope scope, JsonObject input, SourceReference? upload, string? idempotencyKey, CancellationToken token = default) =>
         CreateMatch(scope, input, upload, idempotencyKey, waitForStart: true, token: token);
 
+    public string? PreparationStage(ExecutionScope scope, Guid requestKey) =>
+        preparationStages.GetValueOrDefault((Owner(scope), requestKey));
+
     private async Task<(string Id, JsonArray? Players)> CreateMatch(ExecutionScope scope, JsonObject input, SourceReference? upload, string? idempotencyKey, bool waitForStart, CancellationToken token = default)
     {
         var staged = new HashSet<Guid>(); if (upload is not null) staged.Add(upload.SourceKey);
         var committed = false;
         IDisposable? ownerLease = null;
+        var owner = Owner(scope);
+        Guid? progressKey = null;
+        void ReportStage(string stage)
+        {
+            if (progressKey is Guid key) preparationStages[(owner, key)] = stage;
+        }
         try
         {
-            var owner = Owner(scope);
             ownerLease = await creation.Enter(owner, token);
             token.ThrowIfCancellationRequested();
             var mode = input.Text("mode", "practice"); var dummy = input.Int("dummyCount", -1); var slot = input.Int("startSlot"); var character = input.Text("characterId", "pengko");
             var duel = mode != "practice";
             var publicDuel = mode == "public-duel";
+            var workbenchTest = input.Bool("workbenchTest");
             if (mode is not ("practice" or "duel" or "public-duel") || dummy < 0 || dummy > (duel ? 2 : 3) || slot is < 0 or > 3 || !new[] { "pengko", "nyangtami", "dino", "lumi" }.Contains(character) || input["blackMatter"] is null || input["destroyWalls"] is null)
                 throw new ServiceFault(400, "맵·봇·캐릭터·기믹 설정을 확인하세요.");
+            if (workbenchTest && (duel || !waitForStart))
+                throw new ServiceFault(400, "작업실 테스트는 연습 경기로 준비해야 합니다.");
+            if (workbenchTest && scope.Kind != "user") throw new ServiceFault(401, "로그인이 필요합니다.");
             if (duel && scope.Kind != "user") throw new ServiceFault(publicDuel ? 401 : 400, "로그인이 필요합니다.");
             if ((mode == "duel") != input.ContainsKey("opponentHistoryId") ||
                 publicDuel != input.ContainsKey("opponentRegistrationId") ||
@@ -59,6 +73,11 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
             var requestKey = Guid.NewGuid();
             if (idempotencyKey is not null && (!Guid.TryParseExact(idempotencyKey, "D", out requestKey) || requestKey == Guid.Empty))
                 throw new ServiceFault(400, "Idempotency-Key는 UUID 형식이어야 합니다.");
+            if (waitForStart && idempotencyKey is not null)
+            {
+                progressKey = requestKey;
+                ReportStage("settings");
+            }
             if (idempotencyKey is not null && await store.FindMatchRequest(owner, requestKey) is { } existing)
             {
                 // A registered match owns its source snapshots even if the originals change.
@@ -70,6 +89,7 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
                     throw new ServiceFault(409, "요청 ID의 내용이 이전과 다릅니다.");
                 if (waitForStart)
                 {
+                    ReportStage("engine");
                     var prepared = await execution.Call(HttpMethod.Get, $"/internal/v1/matches/{existing.Text("id")}", token: token);
                     if (prepared.Text("state") != "prepared" || existing.Bool("startRequested") || existing.Text("stopReason").Length > 0)
                         throw new ServiceFault(409, "준비가 끝난 대기 중 경기만 다시 확인할 수 있습니다.");
@@ -131,6 +151,7 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
             }
             if ((await store.ActiveMatchIds(owner)).Length > 0)
                 throw new ServiceFault(409, "진행 중인 게임을 먼저 종료하세요.");
+            ReportStage("validation");
             // Revalidate immutable snapshots at server admission, including history opponents.
             // Client-supplied flags, old stored statuses and a successful save are not execution permission.
             await validation.RequirePassed(scope, primary, language, token);
@@ -142,6 +163,7 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
                     throw new ServiceFault(fault.Status, "등록한 상대 코드가 현재 실행 검사를 통과하지 못했습니다.");
                 }
             }
+            ReportStage("engine");
             var id = Guid.NewGuid();
             var selectedSlots = duel ? new[] { slot, 3 - slot } : new[] { slot };
             var slots = selectedSlots.Concat(Enumerable.Range(0, 4).Except(selectedSlots)).ToArray();
@@ -163,6 +185,7 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
                 ["mapName"] = map.Text("name"), ["createdAt"] = DateTimeOffset.UtcNow.ToString("O"), ["completed"] = false, ["applied"] = false
             };
             if (waitForStart) match["waitForStart"] = true;
+            if (workbenchTest) match["workbenchTest"] = true;
             // Register against the selected revision under the same writer lock as saves and deletions.
             token.ThrowIfCancellationRequested();
             await store.RegisterMatch(match, scope.Kind == "user" ? scope.SubjectId.ToString() : null, savedSource, opponent);
@@ -201,7 +224,11 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
         finally
         {
             try { if (!committed) foreach (var key in staged) await Exchange.Delete(key); }
-            finally { ownerLease?.Dispose(); }
+            finally
+            {
+                if (progressKey is Guid key) preparationStages.TryRemove((owner, key), out _);
+                ownerLease?.Dispose();
+            }
         }
     }
     private static string Fingerprint(JsonObject input, IEnumerable<string> hashes, IReadOnlyList<string> languages)
@@ -315,7 +342,10 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
             var scope = item["scope"]!.Deserialize<ExecutionScope>(Protocol.JsonOptions)!;
             // Reuse the immutable snapshot even when a previous metadata commit failed or its response was lost.
             JsonObject? history = null;
-            if (!item.Bool("applied") && (!item.Bool("waitForStart") || item.Bool("startRequested")) && scope.Kind == "user" && !new[] { "prepare-expired", "server-shutdown", "account-ended", "runtime-failure", "execution-host-restarted", "recording-failure", "resource-memory-limit", "resource-cleanup-unconfirmed" }.Contains(reason) && snapshot?["game"]?["players"]?[0] is JsonObject player)
+            if (!item.Bool("workbenchTest") && !item.Bool("applied") &&
+                (!item.Bool("waitForStart") || item.Bool("startRequested")) && scope.Kind == "user" &&
+                !new[] { "prepare-expired", "server-shutdown", "account-ended", "runtime-failure", "execution-host-restarted", "recording-failure", "resource-memory-limit", "resource-cleanup-unconfirmed" }.Contains(reason) &&
+                snapshot?["game"]?["players"]?[0] is JsonObject player)
             {
                 var request = item["request"]!.Deserialize<ExecutionRequest>(Protocol.JsonOptions)!;
                 var primary = request.Participants[0];
