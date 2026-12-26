@@ -35,7 +35,7 @@ internal static class TournamentChecks
             ["Backend:Root"] = root, ["Backend:DataRoot"] = Path.Combine(directory, "operations"),
             ["Backend:ExchangeRoot"] = Path.Combine(directory, "exchange"), ["Backend:ExecutionRoot"] = Path.Combine(directory, "execution"),
             ["Backend:CSharpValidation:Enabled"] = "true",
-            ["Backend:CSharpValidation:HostAssembly"] = Path.Combine(root, "src/CoinHunter.CSharp.Host/bin/Debug/net10.0/CoinHunter.CSharp.Host.dll"),
+            ["Backend:CSharpValidation:HostAssembly"] = TestServiceAssembly.CSharpHost(root),
             ["Backend:Languages:CSharpBetaEnabled"] = "true", ["Backend:Languages:CSharpPolicyEnabled"] = "true"
         }).Build();
         var settings = new StorageSettings(config);

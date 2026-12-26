@@ -16,9 +16,7 @@ internal static class CSharpPolicyAcceptanceChecks
     {
         var checks=new List<string>();void Check(bool ok,string label){if(!ok)throw new Exception(label);checks.Add(label);}
         var directory=Path.Combine(root,"artifacts","csharp-policy-acceptance-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(directory);
-        var tests=Path.GetDirectoryName(typeof(CSharpPolicyAcceptanceChecks).Assembly.Location)!;var bin=Directory.GetParent(Directory.GetParent(tests)!.FullName)!.FullName;
-        var host=Path.Combine(bin,"CoinHunter.CSharp.Host/debug/CoinHunter.CSharp.Host.dll");
-        if (!File.Exists(host)) host = Path.Combine(root, "src/CoinHunter.CSharp.Host/bin/Debug/net10.0/CoinHunter.CSharp.Host.dll");
+        var host=TestServiceAssembly.CSharpHost(root);
         var config=new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string,string?>{
             ["Backend:Root"]=root,["Backend:DataRoot"]=Path.Combine(directory,"operations"),["Backend:ExchangeRoot"]=Path.Combine(directory,"exchange"),["Backend:ExecutionRoot"]=Path.Combine(directory,"execution"),
             ["Backend:CSharpValidation:Enabled"]="true",["Backend:CSharpValidation:HostAssembly"]=host,["Backend:Languages:CSharpBetaEnabled"]="true",["Backend:Languages:CSharpPolicyEnabled"]="true"

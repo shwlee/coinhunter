@@ -54,8 +54,7 @@ internal static class CSharpPreflightChecks
         var resources=new ExecutionResources(new ExecutionResourceSettings(new ConfigurationBuilder().AddEnvironmentVariables().Build()));
         var manager=new CSharpHostManager(resources);await manager.StartAsync(default);
         var dir=Path.Combine(root,"artifacts","c4b-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(dir);
-        var output=Path.GetDirectoryName(typeof(CSharpPreflightChecks).Assembly.Location)!;var bin=Directory.GetParent(Directory.GetParent(output)!.FullName)!.FullName;
-        var host=Path.Combine(bin,"CoinHunter.CSharp.Host/debug/CoinHunter.CSharp.Host.dll");if(!File.Exists(host))host=Path.Combine(root,"src/CoinHunter.CSharp.Host/bin/Debug/net10.0/CoinHunter.CSharp.Host.dll");
+        var host=TestServiceAssembly.CSharpHost(root);
         var profile=new ResourceProfile("c4b",768L*1024*1024,OperatingSystem.IsWindows()?2:128,10000);
         var limits=new CSharpPreparationLimits(profile,TimeSpan.FromSeconds(30),16*1024*1024,1024*1024,64*1024*1024);
         var cache=Path.Combine(dir,"cache");await using var store=new CSharpPreparationStore(cache,host,resources,limits);

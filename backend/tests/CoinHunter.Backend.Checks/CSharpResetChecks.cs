@@ -16,8 +16,7 @@ internal static class CSharpResetChecks
     {
         var checks=new List<string>();void Assert(bool ok,string label){if(!ok)throw new Exception(label);checks.Add(label);}
         var dir=Path.Combine(root,"artifacts","csharp-reset-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(dir);
-        var tests=Path.GetDirectoryName(typeof(CSharpResetChecks).Assembly.Location)!;var bin=Directory.GetParent(Directory.GetParent(tests)!.FullName)!.FullName;
-        var host=Path.Combine(bin,"CoinHunter.CSharp.Host/debug/CoinHunter.CSharp.Host.dll");
+        var host=TestServiceAssembly.CSharpHost(root);
         var config=new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string,string?>{
             ["Backend:Root"]=root,["Backend:DataRoot"]=Path.Combine(dir,"operations"),["Backend:ExchangeRoot"]=Path.Combine(dir,"exchange"),["Backend:ExecutionRoot"]=Path.Combine(dir,"execution"),
             ["Backend:CSharpValidation:Enabled"]="true",["Backend:CSharpValidation:HostAssembly"]=host,["Backend:CSharpResetCandidate:Enabled"]="true"

@@ -69,10 +69,7 @@ internal static class CSharpHostChecks
         var directory=Path.Combine(root,"artifacts","c3-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(directory);
         var source=Path.Combine(directory,"player.cs");
         await File.WriteAllTextAsync(source,"public class Player{int turn; public void Initialize(int n,int c,int r){}public string GetName(){return \"C3\";}public int MoveNext(int[] map,int p,int[] items){turn++;if(p==1)while(true){}return turn%4;}}");
-        var testOutput=Path.GetDirectoryName(typeof(CSharpHostChecks).Assembly.Location)!;
-        var buildBin=Directory.GetParent(Directory.GetParent(testOutput)!.FullName)!.FullName;
-        var hostAssembly=Path.Combine(buildBin,"CoinHunter.CSharp.Host","debug","CoinHunter.CSharp.Host.dll");
-        if(!File.Exists(hostAssembly))hostAssembly=Path.Combine(root,"src/CoinHunter.CSharp.Host/bin/Debug/net10.0/CoinHunter.CSharp.Host.dll");
+        var hostAssembly=TestServiceAssembly.CSharpHost(root);
         async Task<Host> Start(int stall=0)
         {
             var group=resources.Reserve(new ResourceProfile("c3-host-probe",768L*1024*1024,OperatingSystem.IsWindows()?2:128,10000));

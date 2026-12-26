@@ -22,8 +22,7 @@ internal static class CSharpAccountValidationChecks
         int checks = 0; void Assert(bool ok, string message) { if (!ok) throw new Exception(message); checks++; }
         async Task Fault(Func<Task> action, int status) { try { await action(); } catch (ServiceFault e) when (e.Status == status) { checks++; return; } throw new Exception("Expected status " + status); }
         var dir = Path.Combine(root, "artifacts", "c4c-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(dir);
-        var output = Path.GetDirectoryName(typeof(CSharpAccountValidationChecks).Assembly.Location)!; var bin = Directory.GetParent(Directory.GetParent(output)!.FullName)!.FullName;
-        var host = Path.Combine(bin, "CoinHunter.CSharp.Host/debug/CoinHunter.CSharp.Host.dll"); if (!File.Exists(host)) host = Path.Combine(root, "src/CoinHunter.CSharp.Host/bin/Debug/net10.0/CoinHunter.CSharp.Host.dll");
+        var host = TestServiceAssembly.CSharpHost(root);
         var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["Backend:Root"] = root,
@@ -167,13 +166,13 @@ internal static class CSharpAccountValidationChecks
             }
             Assert(!Directory.EnumerateFiles(settings.ExchangeRoot, "*.js").Any(), "Account validation snapshot leaked.");
             Assert(hostManager.ManagedCount == 0 && JsonSerializer.SerializeToNode(resources.Status)!["reservedProcesses"]!.GetValue<int>() == 0, "C# account check leaked a host/reservation.");
-            if (OperatingSystem.IsWindows()) checks += await HttpCheck(root, bin, dir, host, resources);
+            if (OperatingSystem.IsWindows()) checks += await HttpCheck(root, dir, host, resources);
         }
         finally { transport.Release.TrySetResult(); await validation.StopAsync(default); await candidate.StopAsync(default); await execution.StopAsync(default); await hostManager.StopAsync(default); }
         await File.WriteAllTextAsync(Path.Combine(root, "artifacts/csharp-c4c-report.json"), JsonSerializer.Serialize(new { date = DateTimeOffset.UtcNow, checks, executionAllowed = false, resources = resources.Status }));
         Console.WriteLine($"C# C4-C account validation checks: {checks} passed; real preparation/preflight, language/hash/revision CAS, report binding and disabled gameplay.");
     }
-    private static async Task<int> HttpCheck(string root, string bin, string directory, string host, ExecutionResources resources)
+    private static async Task<int> HttpCheck(string root, string directory, string host, ExecutionResources resources)
     {
         int checks = 0; void Assert(bool value, string message) { if (!value) throw new Exception(message); checks++; }
         var portProbe = new TcpListener(IPAddress.Loopback, 0); portProbe.Start(); int port = ((IPEndPoint)portProbe.LocalEndpoint).Port; portProbe.Stop();
@@ -181,7 +180,7 @@ internal static class CSharpAccountValidationChecks
         var source = await exchange.Put(new MemoryStream(Encoding.UTF8.GetBytes("public class Player{public void Initialize(int n,int c,int r){}public string GetName(){return \"http\";}public int MoveNext(int[] map,int p,int[] items){return -1;}}")));
         using var group = resources.Reserve(new ResourceProfile("c4c-http-tree", 2L * 1024 * 1024 * 1024, 6, 10000));
         using var process = new Process { StartInfo = new ProcessStartInfo("dotnet") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true } };
-        CSharpHostSession.RestrictEnvironment(process.StartInfo); process.StartInfo.ArgumentList.Add(Path.Combine(bin, "CoinHunter.Execution.Host/debug/CoinHunter.Execution.Host.dll"));
+        CSharpHostSession.RestrictEnvironment(process.StartInfo); process.StartInfo.ArgumentList.Add(TestServiceAssembly.Resolve(root, "CoinHunter.Execution.Host"));
         foreach (var pair in new Dictionary<string, string>
         {
             ["DOTNET_ENVIRONMENT"] = "Development",

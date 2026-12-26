@@ -15,8 +15,7 @@ internal static class CSharpGcGameAdmissionChecks
         var dir=Path.Combine(root,"artifacts","gc-game-admission-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(dir);
         var config=new ConfigurationBuilder().AddEnvironmentVariables().AddInMemoryCollection(new Dictionary<string,string?>{["Backend:Root"]=root,["Backend:ExecutionRoot"]=Path.Combine(dir,"execution")}).Build();
         var resources=new ExecutionResources(new ExecutionResourceSettings(config));var manager=new CSharpHostManager(resources);await manager.StartAsync(default);
-        var bin=Directory.GetParent(Directory.GetParent(Path.GetDirectoryName(typeof(CSharpGcGameAdmissionChecks).Assembly.Location)!)!.FullName)!.FullName;
-        string host=Path.Combine(bin,"CoinHunter.CSharp.Host/debug/CoinHunter.CSharp.Host.dll");
+        string host=TestServiceAssembly.CSharpHost(root);
         var prepareProfile=new ResourceProfile("gc-game-compiler",768L*1024*1024,OperatingSystem.IsWindows()?2:128,10000);
         await using var store=new CSharpPreparationStore(Path.Combine(dir,"cache"),host,resources,new(prepareProfile,TimeSpan.FromSeconds(30),16L*1024*1024,1024*1024,64L*1024*1024));
         int actorTasks=OperatingSystem.IsWindows()?1:128,engineTasks=OperatingSystem.IsWindows()?1:64;

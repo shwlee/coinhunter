@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { pipeline } from 'node:stream/promises';
 import { assets } from './asset-catalog.js';
+import { loginDestination } from '../public/login-destination.js';
 
 const hopHeaders = new Set([
   'connection',
@@ -207,7 +208,7 @@ export function createFrontendServer({ operationsUrl, publicUrl }) {
       if (req.method === 'GET' && (path === '/errors/401' || path === '/errors/403')) {
         const status = Number(path.slice(-3));
         const { title, description, action } = accessErrors[status];
-        const next = url.searchParams.get('next') || '/admin';
+        const next = loginDestination(url.searchParams.get('next') || '/admin');
         const actionUrl = status === 401 ? `/signin?next=${encodeURIComponent(next)}` : '/';
         const template = await readFile(
           new URL('../public/access-error.html', import.meta.url),
@@ -274,8 +275,9 @@ export function createFrontendServer({ operationsUrl, publicUrl }) {
           return;
         }
         if (!current.user) {
+          const next = loginDestination(path + url.search);
           res.writeHead(302, {
-            Location: (adminPage ? '/errors/401' : '/signin') + '?next=' + encodeURIComponent(path),
+            Location: (adminPage ? '/errors/401' : '/signin') + '?next=' + encodeURIComponent(next),
           });
           res.end();
           return;

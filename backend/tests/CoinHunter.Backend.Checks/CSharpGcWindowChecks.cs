@@ -38,8 +38,7 @@ internal static class CSharpGcWindowChecks
     {
         int checks=0;var rows=new List<object>();void Assert(bool value,string message){if(!value)throw new Exception(message);checks++;}
         var directory=Path.Combine(root,"artifacts","prepared-gc-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(directory);
-        var bin=Directory.GetParent(Directory.GetParent(Path.GetDirectoryName(typeof(CSharpGcWindowChecks).Assembly.Location)!)!.FullName)!.FullName;
-        var host=Path.Combine(bin,"CoinHunter.CSharp.Host/debug/CoinHunter.CSharp.Host.dll");var owner=Guid.NewGuid();
+        var host=TestServiceAssembly.CSharpHost(root);var owner=Guid.NewGuid();
         var profile=new ResourceProfile("prepared-gc-probe",768L*1024*1024,OperatingSystem.IsWindows()?2:128,10000);
         await using var store=new CSharpPreparationStore(Path.Combine(directory,"cache"),host,resources,new(profile,TimeSpan.FromSeconds(30),16L*1024*1024,1024*1024,128L*1024*1024));
         var manager=new CSharpHostManager(resources);await manager.StartAsync(default);

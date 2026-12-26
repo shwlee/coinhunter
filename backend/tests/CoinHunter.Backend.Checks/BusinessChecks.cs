@@ -202,6 +202,18 @@ internal static class BusinessChecks
                 await Fault(() => accounts.UpdateUser(mock.Text("id"), new JsonObject { ["active"] = false, ["role"] = "user" }, "different-actor"), 409);
                 await Fault(() => accounts.UpdateUser(mock.Text("id"), new JsonObject { ["active"] = true, ["role"] = "admin", ["expectedActive"] = false, ["expectedRole"] = "admin" }, "different-actor"), 409);
             });
+            await Check("OAuth returns an administrator to the selected tournament map", async () =>
+            {
+                var user = await accounts.Login("flow@company.test", "flow-subject");
+                await accounts.UpdateUser(user.Text("id"), new JsonObject { ["active"] = true, ["role"] = "admin" }, mock.Text("id"));
+                fake.Reset();
+                var destination = $"/admin/tournaments/{Guid.NewGuid()}/maps/editor?mapId=event-map-1";
+                var flow = Begin(next: destination);
+                var callback = auth.Callback(flow.Callback);
+                await fake.Started.Task;
+                fake.Finish();
+                Require(await callback == destination);
+            });
             await Check("applied but unacknowledged result never recreates a lost execution", async () =>
             {
                 var id = Guid.NewGuid().ToString();

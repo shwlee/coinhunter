@@ -287,6 +287,12 @@ internal static class TournamentEventChecks
             Check(GoogleAuthentication.IsDestination($"/events/{id}") && GoogleAuthentication.IsDestination($"/events/{id}/games/{Guid.NewGuid()}") &&
                 !GoogleAuthentication.IsDestination($"/events/{id}/games/../admin") && GoogleAuthentication.IsDestination($"/admin/tournaments/{id}/maps/editor") &&
                 !GoogleAuthentication.IsDestination("//example.com") && !GoogleAuthentication.IsDestination($"/events/{id}/../admin"), "OAuth return destination accepted an unsafe path or lost the event link.");
+            var editor = $"/admin/tournaments/{id}/maps/editor";
+            Check(GoogleAuthentication.IsDestination(editor + "?mapId=event-map-1") &&
+                GoogleAuthentication.IsDestination("/admin/maps/editor?mapId=custom-map") &&
+                !GoogleAuthentication.IsDestination(editor + "?mapId=map1&mapId=map2") &&
+                !GoogleAuthentication.IsDestination(editor + "?mapId=../map1") &&
+                !GoogleAuthentication.IsDestination($"/events/{id}?mapId=map1"), "OAuth return destination must preserve only a valid map selection on a map editor page.");
         }
         finally { await app.StopAsync(); }
         Console.WriteLine($"Tournament stage 3 {mode}: {checks} checks passed (HTTP authorization, concurrent submissions, frozen versions, private maps, banners and real trial replay).");

@@ -16,9 +16,7 @@ internal static class CSharpPreparationChecks
         string code="public class Player{int turn;public void Initialize(int n,int c,int r){}public string GetName(){return \"cached\";}public int MoveNext(int[] map,int p,int[] items){turn++;if(p==1)while(true){}return turn%4;}}";
         string Hash(string value)=>Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value))).ToLowerInvariant();
         var source=Path.Combine(directory,"source.cs");await File.WriteAllTextAsync(source,code);var owner=Guid.NewGuid();
-        var tests=Path.GetDirectoryName(typeof(CSharpPreparationChecks).Assembly.Location)!;
-        var bin=Directory.GetParent(Directory.GetParent(tests)!.FullName)!.FullName;
-        var host=Path.Combine(bin,"CoinHunter.CSharp.Host/debug/CoinHunter.CSharp.Host.dll");if(!File.Exists(host))host=Path.Combine(root,"src/CoinHunter.CSharp.Host/bin/Debug/net10.0/CoinHunter.CSharp.Host.dll");
+        var host=TestServiceAssembly.CSharpHost(root);
         var limits=new CSharpPreparationLimits(new ResourceProfile("c4-prepare",768L*1024*1024,OperatingSystem.IsWindows()?2:128,10000),TimeSpan.FromSeconds(30),16*1024*1024,1024*1024,64*1024*1024);
         var cache=Path.Combine(directory,"cache");var store=new CSharpPreparationStore(cache,host,resources,limits);
         var watchdogs=new CSharpWatchdogs(TimeSpan.FromSeconds(15),TimeSpan.FromSeconds(1),TimeSpan.FromSeconds(2),TimeSpan.FromMilliseconds(100),TimeSpan.FromSeconds(1),TimeSpan.FromSeconds(1),TimeSpan.FromSeconds(5));

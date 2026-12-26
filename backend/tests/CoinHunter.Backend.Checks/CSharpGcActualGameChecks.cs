@@ -15,10 +15,9 @@ internal static class CSharpGcActualGameChecks
     {
         int checks=0;void Assert(bool value,string message){if(!value)throw new Exception(message);checks++;}
         var dir=Path.Combine(root,"artifacts","gc-actual-game-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(dir);
-        var bin=Directory.GetParent(Directory.GetParent(Path.GetDirectoryName(typeof(CSharpGcActualGameChecks).Assembly.Location)!)!.FullName)!.FullName;
         var config=new ConfigurationBuilder().AddEnvironmentVariables().AddInMemoryCollection(new Dictionary<string,string?>{
             ["Backend:Root"]=root,["Backend:DataRoot"]=Path.Combine(dir,"operations"),["Backend:ExchangeRoot"]=Path.Combine(dir,"exchange"),["Backend:ExecutionRoot"]=Path.Combine(dir,"execution"),
-            ["Backend:CSharpValidation:Enabled"]="true",["Backend:CSharpValidation:HostAssembly"]=Path.Combine(bin,"CoinHunter.CSharp.Host/debug/CoinHunter.CSharp.Host.dll"),
+            ["Backend:CSharpValidation:Enabled"]="true",["Backend:CSharpValidation:HostAssembly"]=TestServiceAssembly.CSharpHost(root),
             ["Backend:CSharpGameCandidate:Enabled"]="true",["Backend:CSharpGameCandidate:ExperimentalGcWindow"]="true",
             ["Backend:CSharpGameCandidate:GcEntryCollection"]=entryCollection?"true":"false",
             ["Backend:Resources:GameMemoryMiB"]="2304",["Backend:Resources:TotalMemoryMiB"]="8192",["Backend:Resources:GameCpuRate"]=cpuRate.ToString(System.Globalization.CultureInfo.InvariantCulture),

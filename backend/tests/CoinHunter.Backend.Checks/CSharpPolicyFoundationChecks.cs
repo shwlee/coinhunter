@@ -11,13 +11,6 @@ internal static class CSharpPolicyFoundationChecks
 {
     private const string Profile=CSharpProfiles.Foundations;
     private static string Source(string body,string members="",string helpers="")=>"using System;public class Player {"+members+" public void Initialize(int n,int c,int r){} public string GetName(){return \"후보\";} public int MoveNext(int[] map,int position,int[] items){"+body+"}}"+helpers;
-    private static string Host(string root)
-    {
-        var tests=Path.GetDirectoryName(typeof(CSharpPolicyFoundationChecks).Assembly.Location)!;
-        var bin=Directory.GetParent(Directory.GetParent(tests)!.FullName)!.FullName;
-        var host=Path.Combine(bin,"CoinHunter.CSharp.Host/debug/CoinHunter.CSharp.Host.dll");
-        return File.Exists(host)?host:Path.Combine(root,"src/CoinHunter.CSharp.Host/bin/Debug/net10.0/CoinHunter.CSharp.Host.dll");
-    }
     public static async Task Run(string root)
     {
         var resources=new ExecutionResources(new ExecutionResourceSettings(new ConfigurationBuilder().Build()));
@@ -158,7 +151,8 @@ internal static class CSharpPolicyFoundationChecks
         var source=Path.Combine(directory,"source.cs");var code="// 한글 원문\r\n"+Source("turn++;if(position==0)while(true){}return turn%4;","int turn;");
         await File.WriteAllTextAsync(source,code,new UTF8Encoding(false));var original=await File.ReadAllBytesAsync(source);var hash=CSharpArtifactKeys.Hash(original);var owner=Guid.NewGuid();
         var limits=new CSharpPreparationLimits(new ResourceProfile("policy-prepare",768L*1024*1024,OperatingSystem.IsWindows()?2:128,10000),TimeSpan.FromSeconds(30),16*1024*1024,1024*1024,64*1024*1024){CompilationProfile=Profile};
-        await using var store=new CSharpPreparationStore(Path.Combine(directory,"cache"),Host(root),resources,limits);
+        var host=TestServiceAssembly.CSharpHost(root);
+        await using var store=new CSharpPreparationStore(Path.Combine(directory,"cache"),host,resources,limits);
         var manager=new CSharpHostManager(resources);await manager.StartAsync(default);
         var watchdogs=new CSharpWatchdogs(TimeSpan.FromSeconds(20),TimeSpan.FromSeconds(2),TimeSpan.FromSeconds(2),TimeSpan.FromMilliseconds(100),TimeSpan.FromSeconds(1),TimeSpan.FromSeconds(1),TimeSpan.FromSeconds(10));
         try
@@ -166,7 +160,7 @@ internal static class CSharpPolicyFoundationChecks
             var build=await store.PrepareAsync(owner,source,hash);Assert(build.Status=="prepared"&&build.Inspection is{ExecutionAllowed:false,Admission:"requires-reset-support"},"OS-limited compiler creates internal candidate artifact only");
             Assert((await store.PrepareAsync(owner,source,hash)).CacheHit&&store.CompilationStarts==1,"candidate cache reuses derived build");
             Assert((await File.ReadAllBytesAsync(source)).SequenceEqual(original),"preparation leaves user source bytes intact");
-            var launch=new CSharpPreparedLaunch(Host(root),owner,build.Key!,0,3,3,limits.Resources,watchdogs){CompilationProfile=Profile};
+            var launch=new CSharpPreparedLaunch(host,owner,build.Key!,0,3,3,limits.Resources,watchdogs){CompilationProfile=Profile};
             try{await manager.CreatePreparedAsync(store,launch with{CompilationProfile=CSharpProfiles.Restricted});throw new Exception("Candidate game admission accepted.");}catch(InvalidDataException){checks.Add("public launch cannot consume candidate cache");}
             await using(var session=await manager.CreatePreparedAsync(store,launch))
             {
@@ -181,7 +175,7 @@ internal static class CSharpPolicyFoundationChecks
             Assert((await File.ReadAllBytesAsync(source)).SequenceEqual(original),"artifact eviction leaves original source intact");
             var failurePath=Path.Combine(directory,"allocation.cs");var failureCode=Source("for(int i=0;i<1000;i++){var a=new int[10000];}return 3;");await File.WriteAllTextAsync(failurePath,failureCode);
             var fastPath=Path.Combine(directory,"fast.cs");var fastCode=Source("return 3;");await File.WriteAllTextAsync(fastPath,fastCode);
-            var failedLaunch=new CSharpHostLaunch(Host(root),failurePath,CSharpArtifactKeys.Hash(Encoding.UTF8.GetBytes(failureCode)),0,3,3,limits.Resources,watchdogs){CompilationProfile=Profile};
+            var failedLaunch=new CSharpHostLaunch(host,failurePath,CSharpArtifactKeys.Hash(Encoding.UTF8.GetBytes(failureCode)),0,3,3,limits.Resources,watchdogs){CompilationProfile=Profile};
             await using(var failing=await manager.CreateAsync(failedLaunch))
             await using(var fast=await manager.CreateAsync(failedLaunch with{SourcePath=fastPath,SourceHash=CSharpArtifactKeys.Hash(Encoding.UTF8.GetBytes(fastCode))}))
             {

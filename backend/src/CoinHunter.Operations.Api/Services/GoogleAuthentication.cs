@@ -112,8 +112,18 @@ public sealed class GoogleAuthentication
     private static readonly string[] Destinations = ["/", "/editor", "/game", "/admin", "/admin/maps", "/admin/maps/editor", "/events", "/admin/tournaments"];
     public static bool IsDestination(string? path)
     {
-        if (Destinations.Contains(path)) return true;
         if (path is null) return false;
+        if (Destinations.Contains(path)) return true;
+        var queryIndex = path.IndexOf('?');
+        if (queryIndex >= 0)
+        {
+            var editor = path[..queryIndex];
+            const string mapQuery = "?mapId=";
+            if (!editor.EndsWith("/maps/editor", StringComparison.Ordinal) || !IsDestination(editor) ||
+                !path.AsSpan(queryIndex).StartsWith(mapQuery, StringComparison.Ordinal)) return false;
+            var mapId = path[(queryIndex + mapQuery.Length)..];
+            return MapRules.IdPattern().Match(mapId).Length == mapId.Length && mapId.Length > 0;
+        }
         var segments = path.Split('/');
         return (segments.Length == 3 || segments.Length == 5 && segments[3] == "games" && segments[4].Length == 36 && Guid.TryParseExact(segments[4], "D", out _)) &&
             segments[0] == "" && segments[1] == "events" && segments[2].Length == 36 && Guid.TryParseExact(segments[2], "D", out _) ||

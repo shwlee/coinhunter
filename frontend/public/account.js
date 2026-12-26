@@ -1,3 +1,5 @@
+import { loginDestination } from './login-destination.js';
+
 export async function api(path, options = {}) {
   const response = await fetch(path, {
     ...options,
@@ -25,7 +27,7 @@ export function redirectAdminAccess(status) {
     return false;
   if (!document.body.hidden) {
     document.body.hidden = true;
-    location.replace(adminErrorPath(status, path));
+    location.replace(adminErrorPath(status, loginDestination(path + location.search)));
   }
   return true;
 }

@@ -15,10 +15,9 @@ internal static class CSharpDirectChannelChecks
         var directory=Path.Combine(root,"artifacts","csharp-direct-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(directory);
         string code="public class Player{int turn;public void Initialize(int n,int c,int r){}public string GetName(){return \"direct\";}public int MoveNext(int[] map,int p,int[] items){turn++;for(int i=0;i<32;i++)Debug.Print(\""+new string('가',1100)+"\");if(p==1){while(true){}}return turn%4;}}";
         var source=Path.Combine(directory,"source.cs");await File.WriteAllTextAsync(source,code);
-        var bin=Directory.GetParent(Directory.GetParent(Path.GetDirectoryName(typeof(CSharpDirectChannelChecks).Assembly.Location)!)!.FullName)!.FullName;
         var resources=new ExecutionResources(new ExecutionResourceSettings(new ConfigurationBuilder().AddEnvironmentVariables().AddInMemoryCollection(new Dictionary<string,string?>{["Backend:Root"]=root,["Backend:ExecutionRoot"]=Path.Combine(directory,"execution")}).Build()));var manager=new CSharpHostManager(resources);await manager.StartAsync(default);
         var watchdogs=new CSharpWatchdogs(TimeSpan.FromSeconds(15),TimeSpan.FromSeconds(1),TimeSpan.FromMilliseconds(1200),TimeSpan.FromMilliseconds(100),TimeSpan.FromSeconds(1),TimeSpan.FromMilliseconds(300),TimeSpan.FromSeconds(5));
-        var launch=new CSharpHostLaunch(Path.Combine(bin,"CoinHunter.CSharp.Host/debug/CoinHunter.CSharp.Host.dll"),source,CSharpArtifactKeys.Hash(System.Text.Encoding.UTF8.GetBytes(code)),0,6,6,new("direct-test",768L*1024*1024,OperatingSystem.IsWindows()?2:128,10000),watchdogs);
+        var launch=new CSharpHostLaunch(TestServiceAssembly.CSharpHost(root),source,CSharpArtifactKeys.Hash(System.Text.Encoding.UTF8.GetBytes(code)),0,6,6,new("direct-test",768L*1024*1024,OperatingSystem.IsWindows()?2:128,10000),watchdogs);
         CSharpGameChannel Binding()=>new("coinhunter-direct-check-"+Guid.NewGuid().ToString("N"),new string('d',64),Guid.NewGuid(),0,Guid.NewGuid(),Guid.NewGuid());
         async Task Send(NamedPipeClientStream pipe,CSharpGameChannel binding,int call,int position,string? token=null)
         {

@@ -100,6 +100,33 @@ try {
   await admin.locator('#save-dialog').waitFor({ state: 'visible' });
   await admin.locator('#save-form button[type=submit]').click();
   await admin.locator('#save-dialog').waitFor({ state: 'hidden' });
+  const mapUrl = admin.url();
+  const parsedMapUrl = new URL(mapUrl);
+  assert.match(parsedMapUrl.searchParams.get('mapId'), /^event-map-[a-f0-9]{32}$/);
+  const mapDestination = parsedMapUrl.pathname + parsedMapUrl.search;
+  const mapContext = await browser.newContext();
+  const mapPage = await mapContext.newPage();
+  assert.equal((await mapPage.goto(mapUrl)).status(), 401);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await mapPage.waitForURL('**/errors/401?next=*');
+    assert.equal(new URL(mapPage.url()).searchParams.get('next'), mapDestination);
+    await mapPage.getByRole('link', { name: '로그인', exact: true }).click();
+    await mapPage.waitForURL('**/signin**');
+    assert.equal(new URL(mapPage.url()).searchParams.get('next'), mapDestination);
+    await mapPage.selectOption('#identity', 'admin@company.test');
+    await mapPage.click('#authenticate');
+    await mapPage.waitForURL(mapUrl);
+    await mapPage.locator('#map-identity').getByText('Private browser map · v1').waitFor();
+    if (attempt === 0) {
+      await mapPage.bringToFront();
+      assert.equal(
+        (await mapContext.request.post(base + '/api/auth/logout', { data: {} })).status(),
+        200,
+      );
+    }
+  }
+  await mapContext.close();
+  await admin.bringToFront();
   await admin.locator('.map-heading a').click();
   await admin.waitForURL(eventUrl);
   await admin.locator('#private-maps').getByText('Private browser map').waitFor();

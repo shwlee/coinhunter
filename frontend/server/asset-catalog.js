@@ -33,6 +33,7 @@ export const assets = new Map([
   ['/assets/login-gameplay.jpg', ['assets/login-gameplay.jpg', 'image/jpeg']],
   ['/algorithm-braces.svg', ['algorithm-braces.svg', 'image/svg+xml']],
   ['/entry.js', ['entry.js', 'text/javascript; charset=utf-8']],
+  ['/login-destination.js', ['login-destination.js', 'text/javascript; charset=utf-8']],
   ['/editor', ['editor.html', 'text/html; charset=utf-8']],
   ['/editor.js', ['editor.js', 'text/javascript; charset=utf-8']],
   ['/algorithm-languages.js', ['algorithm-languages.js', 'text/javascript; charset=utf-8']],

@@ -14,14 +14,14 @@ internal static class CSharpSettlementPolicyChecks
         var dir=Path.Combine(root,"artifacts","late-fatal-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(dir);
         var config=new ConfigurationBuilder().AddEnvironmentVariables().AddInMemoryCollection(new Dictionary<string,string?>{["Backend:Root"]=root,["Backend:ExecutionRoot"]=dir}).Build();
         var resources=new ExecutionResources(new ExecutionResourceSettings(config));var manager=new CSharpHostManager(resources);await manager.StartAsync(default);
-        var bin=Directory.GetParent(Directory.GetParent(Path.GetDirectoryName(typeof(CSharpSettlementPolicyChecks).Assembly.Location)!)!.FullName)!.FullName;
+        var hostAssembly=TestServiceAssembly.CSharpHost(root);
         string source="public class Player{public void Initialize(int n,int c,int r){}public string GetName(){return \"late-fatal\";}public int MoveNext(int[] map,int p,int[] items){return -1;}}";
         string path=Path.Combine(dir,"player.cs");await File.WriteAllTextAsync(path,source);var rows=new List<object>();
         try
         {
             foreach(int probe in new[]{-8,-9})
             {
-                var launch=new CSharpHostLaunch(Path.Combine(bin,"CoinHunter.CSharp.Host/debug/CoinHunter.CSharp.Host.dll"),path,CSharpArtifactKeys.Hash(Encoding.UTF8.GetBytes(source)),0,1,1,new("late-fatal",768L*1024*1024,OperatingSystem.IsWindows()?1:128,10000),CSharpRuntimePolicy.Read(config).Watchdogs){ProbeStall=probe};
+                var launch=new CSharpHostLaunch(hostAssembly,path,CSharpArtifactKeys.Hash(Encoding.UTF8.GetBytes(source)),0,1,1,new("late-fatal",768L*1024*1024,OperatingSystem.IsWindows()?1:128,10000),CSharpRuntimePolicy.Read(config).Watchdogs){ProbeStall=probe};
                 await using var host=await manager.CreateAsync(launch);
                 var result=await host.MoveNextAsync([0],0,[-1,-1,-1,-1]);
                 Assert(result.DeadlineReached&&result.ElapsedMs>=500&&result.ExecutionSettled&&result.Direction is null&&result.Status==(probe==-8?"operation-limit":"exception"),"Parent lost fatal judgement after deadline.");

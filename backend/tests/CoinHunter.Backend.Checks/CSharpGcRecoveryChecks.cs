@@ -14,8 +14,7 @@ internal static class CSharpGcRecoveryChecks
         var dir=Path.Combine(root,"artifacts","gc-recovery-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(dir);
         var config=new ConfigurationBuilder().AddEnvironmentVariables().AddInMemoryCollection(new Dictionary<string,string?>{["Backend:Root"]=root,["Backend:ExecutionRoot"]=dir}).Build();
         var resources=new ExecutionResources(new ExecutionResourceSettings(config));var manager=new CSharpHostManager(resources);await manager.StartAsync(default);
-        var bin=Directory.GetParent(Directory.GetParent(Path.GetDirectoryName(typeof(CSharpGcRecoveryChecks).Assembly.Location)!)!.FullName)!.FullName;
-        string host=Path.Combine(bin,"CoinHunter.CSharp.Host/debug/CoinHunter.CSharp.Host.dll");
+        string host=TestServiceAssembly.CSharpHost(root);
         var profile=new ResourceProfile("gc-recovery",768L*1024*1024,OperatingSystem.IsWindows()?2:128,10000);
         await using var store=new CSharpPreparationStore(Path.Combine(dir,"cache"),host,resources,new(profile,TimeSpan.FromSeconds(30),16L*1024*1024,1024*1024,64L*1024*1024));
         string fields=string.Concat(Enumerable.Range(0,16).Select(i=>"long[] m"+i+";"));
