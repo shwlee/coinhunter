@@ -1,0 +1,859 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>서비스 사용·설정 안내 · 코인 헌터</title>
+    <style>
+      :root {
+        color-scheme: light;
+        --ink: #182d31;
+        --quiet: #465d60;
+        --brand: #136052;
+        --deep: #123b38;
+        --mint: #e5f5eb;
+        --blue: #ebf2fa;
+        --amber: #fff4de;
+        --paper: #fff;
+        --line: #d9e4e0;
+        --background: #f2f6f4;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+      html {
+        scroll-padding-top: 20px;
+      }
+      body {
+        margin: 0;
+        background: var(--background);
+        color: var(--ink);
+        font:
+          16px/1.65 'Malgun Gothic',
+          'Apple SD Gothic Neo',
+          system-ui,
+          sans-serif;
+        word-break: keep-all;
+        overflow-wrap: anywhere;
+      }
+      a {
+        color: var(--brand);
+        text-underline-offset: 0.18em;
+      }
+      :focus-visible {
+        outline: 3px solid #b77512;
+        outline-offset: 4px;
+      }
+      h1,
+      h2,
+      h3,
+      h4,
+      p,
+      figure {
+        margin: 0;
+      }
+      h1,
+      h2,
+      h3,
+      h4 {
+        line-height: 1.27;
+        letter-spacing: -0.035em;
+      }
+      h1 {
+        max-width: 18em;
+        font-size: clamp(2rem, 4.9vw, 3.8rem);
+      }
+      h2 {
+        margin-bottom: 14px;
+        font-size: clamp(1.55rem, 3vw, 2rem);
+      }
+      h3 {
+        margin: 24px 0 10px;
+        font-size: 1.15rem;
+      }
+      h4 {
+        margin: 0 0 8px;
+        font-size: 1rem;
+      }
+      p + p,
+      p + ul {
+        margin-top: 10px;
+      }
+      ul {
+        margin-bottom: 0;
+        padding-left: 1.25rem;
+      }
+      li + li {
+        margin-top: 5px;
+      }
+      code {
+        font-family: Consolas, 'SFMono-Regular', monospace;
+        font-size: 0.91em;
+      }
+      :not(pre) > code {
+        padding: 0.12em 0.3em;
+        border-radius: 4px;
+        background: #edf3f0;
+      }
+      pre {
+        margin: 14px 0;
+        padding: 15px 18px;
+        border-radius: 10px;
+        background: #182d31;
+        color: #f3faf6;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        word-break: normal;
+      }
+      .intro {
+        margin: 14px 0 22px;
+      }
+      .intro p {
+        margin-top: 13px;
+        max-width: 46em;
+        color: #e0f1e8;
+      }
+      .masthead {
+        background: var(--deep);
+        color: #fff;
+      }
+      .masthead-inner {
+        max-width: 1260px;
+        margin-inline: auto;
+        padding: 28px 24px 30px;
+      }
+      .brand {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px 24px;
+      }
+      .brand strong {
+        color: #d7f4e2;
+        font-weight: 800;
+        letter-spacing: 0.02em;
+      }
+      .masthead a {
+        color: #ddf6e8;
+      }
+      .masthead .jump {
+        display: inline-flex;
+        padding: 7px 13px;
+        border: 1px solid #769b8a;
+        border-radius: 7px;
+        text-decoration: none;
+        font-weight: 700;
+      }
+      .masthead .jump:hover,
+      .masthead .jump:focus-visible {
+        background: #285b53;
+      }
+      .masthead .jumps {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px;
+      }
+      .layout {
+        max-width: 1260px;
+        margin-inline: auto;
+        padding: 25px 24px 57px;
+        display: grid;
+        grid-template-columns: 182px minmax(0, 1fr);
+        align-items: start;
+        gap: 22px;
+      }
+      nav {
+        position: sticky;
+        top: 20px;
+        padding: 15px;
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        background: var(--paper);
+      }
+      nav strong {
+        display: block;
+        margin: 0 8px 7px;
+      }
+      nav a {
+        display: block;
+        border-radius: 6px;
+        padding: 5px 8px;
+        text-decoration: none;
+      }
+      nav a:hover {
+        background: var(--mint);
+      }
+      main {
+        display: grid;
+        gap: 16px;
+        min-width: 0;
+      }
+      main > section {
+        padding: clamp(17px, 3vw, 28px);
+        background: var(--paper);
+        border: 1px solid var(--line);
+        border-radius: 15px;
+      }
+      .muted {
+        color: var(--quiet);
+      }
+      .pill {
+        display: inline-block;
+        color: var(--deep);
+        background: var(--mint);
+        padding: 0.18rem 0.58rem;
+        border-radius: 8px;
+        font-weight: 750;
+        font-size: 0.86rem;
+      }
+      .flow,
+      .grid {
+        display: grid;
+        gap: 12px;
+        margin: 14px 0;
+      }
+      .flow {
+        grid-template-columns: repeat(var(--steps, 4), minmax(0, 1fr));
+        list-style: none;
+        padding: 0;
+        gap: 22px;
+      }
+      .flow.three {
+        --steps: 3;
+      }
+      .flow.five {
+        --steps: 5;
+      }
+      .flow li,
+      .card {
+        min-width: 0;
+        margin: 0;
+        padding: 12px;
+        border: 1px solid var(--line);
+        border-radius: 9px;
+        background: var(--mint);
+      }
+      .flow li {
+        position: relative;
+      }
+      .flow li + li::before {
+        content: '';
+        position: absolute;
+        top: calc(50% - 4px);
+        left: -16px;
+        width: 6px;
+        height: 6px;
+        border-top: 2px solid #528076;
+        border-right: 2px solid #528076;
+        transform: rotate(45deg);
+      }
+      .flow b {
+        display: block;
+        margin-bottom: 4px;
+      }
+      .flow span {
+        display: block;
+        color: var(--quiet);
+        font-size: 0.91rem;
+      }
+      .grid {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+      }
+      .grid.two {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      .blue,
+      .flow .blue {
+        background: var(--blue);
+      }
+      .amber,
+      .flow .amber {
+        background: var(--amber);
+      }
+      .card p,
+      .card ul {
+        font-size: 0.94rem;
+      }
+      .card a {
+        display: inline-block;
+        margin-top: 8px;
+      }
+      .note {
+        margin-top: 14px;
+        padding: 10px 14px;
+        border-left: 4px solid #5c937a;
+        background: #f0f7f2;
+      }
+      details {
+        margin-top: 12px;
+        padding: 10px 13px;
+        border: 1px solid var(--line);
+        border-radius: 9px;
+      }
+      summary {
+        cursor: pointer;
+        color: var(--brand);
+        font-weight: 750;
+      }
+      details[open] > summary {
+        margin-bottom: 8px;
+      }
+      .settings {
+        display: grid;
+        gap: 8px;
+        margin: 10px 0 0;
+      }
+      .settings div {
+        min-width: 0;
+        padding: 9px 12px;
+        border-radius: 8px;
+        background: #f2f6f4;
+      }
+      .settings dt {
+        font-weight: 750;
+      }
+      .settings dd {
+        margin: 4px 0 0;
+        color: var(--quiet);
+      }
+      .settings dt code {
+        padding: 0;
+        background: transparent;
+      }
+      .questions {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 8px;
+        margin: 0;
+      }
+      .questions > div {
+        padding: 10px 12px;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+      }
+      .questions dt {
+        font-weight: 750;
+      }
+      .questions dd {
+        margin: 4px 0 0;
+      }
+      .references {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px 17px;
+        margin-top: 16px;
+      }
+
+      @media (max-width: 870px) {
+        .layout {
+          grid-template-columns: minmax(0, 1fr);
+          gap: 14px;
+        }
+        nav {
+          position: static;
+          display: flex;
+          flex-wrap: wrap;
+          gap: 0 8px;
+        }
+        nav strong {
+          width: 100%;
+        }
+      }
+      @media (max-width: 620px) {
+        .masthead-inner,
+        .layout {
+          padding-inline: 13px;
+        }
+        .flow,
+        .flow.three,
+        .flow.five,
+        .grid,
+        .grid.two,
+        .questions {
+          grid-template-columns: minmax(0, 1fr);
+        }
+        .flow {
+          gap: 17px;
+        }
+        .flow li + li::before {
+          left: calc(50% - 4px);
+          top: -14px;
+          transform: rotate(135deg);
+        }
+      }
+      @media print {
+        body {
+          background: #fff;
+          font-size: 11pt;
+        }
+        .masthead {
+          color: var(--ink);
+          background: #fff;
+          border-bottom: 1px solid var(--line);
+        }
+        .masthead p,
+        .masthead a,
+        .brand strong {
+          color: var(--ink);
+        }
+        .masthead .jumps,
+        nav {
+          display: none;
+        }
+        .layout,
+        main {
+          display: block;
+          padding: 0;
+        }
+        main > section {
+          margin-bottom: 12px;
+        }
+        .flow li,
+        .card,
+        pre {
+          break-inside: avoid;
+        }
+        h2,
+        h3 {
+          break-after: avoid;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header class="masthead">
+      <div class="masthead-inner">
+        <div class="brand">
+          <strong>코인 헌터 · 알고리즘 아레나</strong><a href="service-guide.md">Markdown 안내</a>
+        </div>
+        <div class="intro">
+          <h1>서비스 사용·설정 안내</h1>
+          <p>
+            로컬에서 처음 실행하는 방법, 내 코드로 경기하는 방법, 이벤트 대회를 여는 절차를
+            확인합니다.
+          </p>
+        </div>
+        <div class="jumps">
+          <a class="jump" href="#start">처음 실행하기</a>
+          <a class="jump" href="#play">바로 플레이하기</a>
+        </div>
+      </div>
+    </header>
+    <div class="layout">
+      <nav aria-label="문서 목차">
+        <strong>목차</strong>
+        <a href="#start">로컬 실행</a>
+        <a href="#play">플레이·코드 작성</a>
+        <a href="#manage">관리자·대회 운영</a>
+        <a href="#settings">서버·인증·저장 설정</a>
+        <a href="#troubleshoot">문제 해결</a>
+      </nav>
+      <main>
+        <section id="start" aria-labelledby="start-title">
+          <h2 id="start-title">로컬에서 처음 실행하기</h2>
+          <p>
+            Node.js와 npm, <a href="../backend/global.json">저장소에서 지정한 .NET SDK</a>가
+            필요합니다. CI에서는 Node.js 22를 사용합니다.
+          </p>
+          <ol class="flow" aria-label="처음 실행하는 순서">
+            <li><b>설정 준비</b><span>FE·BE의 .env 예시를 복사합니다.</span></li>
+            <li><b>의존성 설치</b><span>두 폴더에서 잠금 파일대로 설치합니다.</span></li>
+            <li>
+              <b>함께 빌드</b><span><code>npm run build</code></span>
+            </li>
+            <li>
+              <b>서비스 열기</b><span><code>npm start</code></span>
+            </li>
+          </ol>
+          <p>
+            Windows PowerShell에서 저장소 루트를 열고 실행합니다. 기존 설정 파일이 있으면 현재
+            설정을 사용합니다.
+          </p>
+          <pre><code>if (-not (Test-Path frontend/.env)) { Copy-Item frontend/.env.example frontend/.env }
+if (-not (Test-Path backend/.env)) { Copy-Item backend/.env.example backend/.env }
+npm --prefix frontend ci
+npm --prefix backend ci
+npm run build
+npm start</code></pre>
+          <p class="note">
+            기본 주소는 <a href="http://127.0.0.1:3000">127.0.0.1:3000</a>입니다. 신규 목업
+            설정에서는 <code>developer@company.test</code> 또는 <code>tester@company.test</code>로
+            로그인할 수 있습니다. 종료는 실행 터미널에서 <kbd>Ctrl+C</kbd>를 누릅니다.
+          </p>
+          <details>
+            <summary>FE와 BE를 따로 띄우기</summary>
+            <dl class="settings">
+              <div>
+                <dt><code>npm start -- --fe</code></dt>
+                <dd>FE만 시작합니다. 연결 가능한 운영 API가 필요합니다.</dd>
+              </div>
+              <div>
+                <dt><code>npm start -- --be</code></dt>
+                <dd>운영 API와 게임 실행 호스트를 시작합니다.</dd>
+              </div>
+            </dl>
+          </details>
+        </section>
+
+        <section id="play" aria-labelledby="play-title">
+          <h2 id="play-title">플레이와 알고리즘 작성</h2>
+          <div class="grid" aria-label="계정별 이용 범위">
+            <div class="card amber">
+              <h4>게스트</h4>
+              <p>JavaScript 파일로 경기를 실행합니다.</p>
+              <a href="#guest">게스트 플레이</a>
+            </div>
+            <div class="card">
+              <h4>로그인 사용자</h4>
+              <p>내 코드·게임 기록·대결·이벤트전을 이용합니다.</p>
+              <a href="#workshop">알고리즘 작업실</a>
+            </div>
+            <div class="card blue">
+              <h4>관리자</h4>
+              <p>사용자·맵·대회 설정을 관리합니다.</p>
+              <a href="#manage">관리자 안내</a>
+            </div>
+          </div>
+          <h3 id="guest">게스트로 첫 경기 시작하기</h3>
+          <ol class="flow" aria-label="게스트 경기 준비 순서">
+            <li><b>게스트로 게임 시작</b><span>로그인 화면에서 선택합니다.</span></li>
+            <li>
+              <b>로컬에서 불러오기</b
+              ><span>샘플이나 내 PC의 JS 파일을 선택하고 다음을 누릅니다.</span>
+            </li>
+            <li><b>맵과 참가 설정</b><span>맵·옵션·캐릭터·시작 위치를 고릅니다.</span></li>
+            <li>
+              <b>게임 시작</b
+              ><span>카운트다운 후 경기가 시작됩니다. 종료 후 순위와 점수를 봅니다.</span>
+            </li>
+          </ol>
+          <h3 id="workshop">내 알고리즘 작성하기</h3>
+          <ol class="flow" aria-label="알고리즘 작성 순서">
+            <li><b>새로 만들기</b><span>언어와 이름을 지정하거나 기존 코드를 불러옵니다.</span></li>
+            <li>
+              <b>코드 작성</b><span>직접 편집하거나 생성한 프롬프트를 외부 AI에 전달합니다.</span>
+            </li>
+            <li>
+              <b>검사·테스트</b
+              ><span>코드 검사에서 오류를 확인하고 맵과 위치를 골라 혼자 테스트합니다.</span>
+            </li>
+            <li>
+              <b>알고리즘 저장</b
+              ><span>검사를 통과한 코드를 저장하고 정식 경기에서 선택합니다.</span>
+            </li>
+          </ol>
+          <p>
+            프롬프트에는 전략을 최대 3개까지 우선순위대로 넣을 수 있습니다. 새 AI 대화에서는 전체
+            규약을 전달합니다. 답변에서 코드만 에디터에 붙여넣으세요. 게임의 프롬프트 생성에는 AI
+            API 키가 필요하지 않습니다.
+          </p>
+          <div class="grid two">
+            <div class="card">
+              <h4>내 코드·게임 기록</h4>
+              <p>
+                내 코드는 언어별로, 경기 기록은 맵별로 볼 수 있습니다. 이전 알고리즘과의 1:1
+                대결에서 본인이 완료한 경기의 코드 버전을 비교할 수 있습니다.
+              </p>
+            </div>
+            <div class="card blue">
+              <h4>다른 사람과 대결</h4>
+              <p>
+                상대가 등록한 버전을 상대 알고리즘으로 선택합니다. 본인도
+                <strong>내 코드 → 대결 상대로 등록</strong>을 사용할 수 있습니다. 원문은
+                작성자에게만 보입니다.
+              </p>
+            </div>
+          </div>
+          <h3>이벤트전에 참가하거나 관전하기</h3>
+          <p>
+            홈의 <strong>이벤트전</strong>이나 대회 주소 <code>/events/{대회ID}</code>를 엽니다.
+            모집 기간에 검사한 코드를 제출합니다. 출전 확정 또는 마감 시 해당 버전이 고정됩니다.
+            같은 대회 페이지에서 예선 결과·대진표·실시간 관전·완료 경기 리플레이를 확인합니다.
+          </p>
+        </section>
+
+        <section id="manage" aria-labelledby="manage-title">
+          <h2 id="manage-title">관리자와 대회 운영</h2>
+          <h3>첫 관리자와 맵 관리</h3>
+          <p>
+            로컬 목업 관리자는 빌드 후 서버를 중지한 상태에서 등록합니다. 시작한 뒤 해당 계정으로
+            로그인하고 프로필 메뉴의 <strong>관리자 페이지</strong>를 엽니다.
+          </p>
+          <pre><code>npm --prefix backend run admin:bootstrap -- admin@company.test --provider mock
+npm start</code></pre>
+          <p>
+            Google 첫 관리자는 Google 계정으로 먼저 가입한 뒤 <code>--provider google</code>로
+            등록합니다. 활성 관리자가 이미 있다면 사용자 관리에서 역할을 바꾸거나, 대상 계정의
+            <code>/api/session</code>에서 <code>user.id</code>를 확인하고 운영 API를 중지한 상태로
+            <code>npm --prefix backend run admin:grant -- &lt;계정 ID&gt;</code>를 실행합니다.
+          </p>
+          <p>
+            <strong>맵 관리</strong>에서 가로·세로를 정하고 벽·코인·경기 옵션을 설정합니다. 저장하면
+            초안이 되고, 게시한 버전이 일반 맵 목록에 표시됩니다. 복제와 순서 조정, JSON·<code
+              >int[]</code
+            >
+            가져오기·내보내기를 지원합니다. 이미 비노출 상태인 맵을 갱신했다면 맵 관리에서 다시
+            노출합니다.
+          </p>
+          <h3>이벤트 대회 개설부터 폐회까지</h3>
+          <ol class="flow five" aria-label="이벤트 대회 운영 순서">
+            <li><b>대회 만들기</b><span>대회명과 모집·마감·시작 시각을 저장합니다.</span></li>
+            <li>
+              <b>전용 맵과 시험</b><span>차전별 맵을 배정하고 비공개 시험 경기로 확인합니다.</span>
+            </li>
+            <li>
+              <b>대회 게시</b
+              ><span>링크를 공유합니다. 홈 배너는 목록에서 별도로 게시할 수 있습니다.</span>
+            </li>
+            <li>
+              <b>마감·대진 확정</b><span>출전본을 잠그고 필요한 경우 예선을 진행합니다.</span>
+            </li>
+            <li>
+              <b>경기·결과</b
+              ><span
+                >공식 경기와 복구 이력을 확인합니다. 게시된 종료 대회는 리플레이로 돌아볼 수
+                있습니다.</span
+              >
+            </li>
+          </ol>
+          <div class="grid two">
+            <div class="card amber">
+              <h4>8명부터 개최</h4>
+              <p>
+                확정 참가자가 65명 이상이면 참가자별 예선을 거쳐 64명을 선발합니다. 대진
+                미리보기에서 확인한 뒤 본선 대진을 확정합니다.
+              </p>
+            </div>
+            <div class="card blue">
+              <h4>공개 관리</h4>
+              <p>
+                <strong>홈 배너 내리기</strong>는 홈에서 링크만 숨깁니다.
+                <strong>대회 비공개</strong>는 사용자용 대회 목록과 상세 접근을 차단합니다.
+              </p>
+            </div>
+          </div>
+          <div class="references">
+            <a href="map-files.md">맵 파일 규약</a
+            ><a href="event-tournament-operations-runbook.md">대회 운영·복구 절차</a
+            ><a href="event-tournament-implementation-plan.html">이벤트전 구현과 검증 기록</a>
+          </div>
+        </section>
+
+        <section id="settings" aria-labelledby="settings-title">
+          <h2 id="settings-title">서버와 저장소 설정</h2>
+          <figure aria-labelledby="service-flow-title">
+            <h3 id="service-flow-title">브라우저에서 게임 엔진까지</h3>
+            <ol class="flow">
+              <li><b>브라우저</b><span>FE의 공개 주소로 접속합니다.</span></li>
+              <li class="blue">
+                <b>FE · 3000</b><span>페이지를 제공하고 운영 API 요청을 전달합니다.</span>
+              </li>
+              <li><b>운영 API · 3101</b><span>계정·코드·맵·대회를 관리합니다.</span></li>
+              <li class="amber">
+                <b>실행 호스트 · 3102</b
+                ><span>경기마다 Node.js 게임 엔진을 실행하고 기록을 적재합니다.</span>
+              </li>
+            </ol>
+          </figure>
+          <p>
+            FE와 BE는 각자 <code>.env</code>를 읽습니다. 두 파일의
+            <code>COINHUNTER_PUBLIC_URL</code>을 브라우저가 사용하는 주소로 맞춥니다. 같은 이름의
+            실행 셸 환경변수가 파일 설정보다 우선합니다.
+          </p>
+          <details>
+            <summary>주소와 포트에 쓰는 설정 이름</summary>
+            <dl class="settings">
+              <div>
+                <dt><code>frontend/.env</code></dt>
+                <dd>
+                  <code>COINHUNTER_FE_HOST</code>와 <code>COINHUNTER_FE_PORT</code>는 FE 수신
+                  주소입니다. <code>COINHUNTER_OPERATIONS_URL</code>은 FE의 운영 API 대상
+                  주소입니다.
+                </dd>
+              </div>
+              <div>
+                <dt><code>backend/.env</code></dt>
+                <dd>
+                  <code>COINHUNTER_OPERATIONS_URL</code>은 운영 API,
+                  <code>COINHUNTER_EXECUTION_URL</code>은 실행 호스트 주소입니다.
+                </dd>
+              </div>
+            </dl>
+            <p><a href="build-and-run.md">호스트 분리·신뢰 프록시 설정</a></p>
+          </details>
+          <h3>인증과 언어</h3>
+          <div class="grid two">
+            <div class="card">
+              <h4>인증</h4>
+              <p>
+                <code>AUTH_MODE=mock</code>은 로컬 개발용 로그인, <code>AUTH_MODE=google</code>은
+                Google 로그인입니다. 게스트만 제공하려면 <code>AUTH_MODE=disabled</code>를
+                사용합니다.
+              </p>
+              <a href="google-auth-setup.md">Google OAuth 상세 설정</a>
+            </div>
+            <div class="card blue">
+              <h4>지원 언어</h4>
+              <p>JavaScript가 기본입니다. C# 시험 사용은 Windows와 로그인 계정이 필요합니다.</p>
+              <a href="language-prompts.md">언어별 규약과 프롬프트</a>
+            </div>
+          </div>
+          <details>
+            <summary>Google 인증과 C# 설정값</summary>
+            <p>
+              Google 인증은 BE에 <code>GOOGLE_CLIENT_ID</code>, <code>GOOGLE_CLIENT_SECRET</code>,
+              <code>GOOGLE_REDIRECT_URI</code>를 설정합니다. 콜백 기본값은
+              <code>http://127.0.0.1:3000/api/auth/google/callback</code>입니다. 사내 배포에서는
+              허용 도메인 또는 이메일도 지정합니다.
+            </p>
+            <p>
+              C#을 시험하려면 <code>backend/.env</code>에 다음 값을 설정한 뒤 BE를 다시 시작합니다.
+            </p>
+            <pre><code>Backend__Languages__CSharpBetaEnabled=true
+Backend__Languages__CSharpPolicyEnabled=true</code></pre>
+          </details>
+          <h3>데이터가 저장되는 곳</h3>
+          <p>
+            로컬 기본은 파일 모드입니다. PostgreSQL을 사용하면 운영 DB·게임 DB를 독립적으로
+            관리합니다.
+          </p>
+          <div class="grid two" aria-label="운영과 실행 데이터의 보관 방식">
+            <div class="card">
+              <span class="pill">운영 DB v11</span>
+              <p>
+                계정·코드 메타데이터·맵·대회 운영 정보를 저장합니다. 코드 원문과 확정 출전본은
+                <code>backend/data/operations</code> 아래 파일로 보관합니다.
+              </p>
+            </div>
+            <div class="card blue">
+              <span class="pill">게임 DB v3</span>
+              <p>
+                경기·턴·호출 계측·결과 정보를 저장합니다. 원본 저널은
+                <code>backend/data/execution</code> 아래, 실행 교환 파일은
+                <code>backend/data/exchange</code>에 둡니다.
+              </p>
+            </div>
+          </div>
+          <details>
+            <summary>PostgreSQL 적용 명령과 설정</summary>
+            <p>
+              운영 DB와 게임 DB를 준비하고
+              <a href="../backend/appsettings.dev.example.json">개발 설정 예시</a>의 두 연결
+              문자열을 채웁니다. 서비스를 중지한 뒤 먼저 버전을 조회하고, 업데이트가 필요한 DB의
+              마이그레이션 명령을 실행합니다.
+            </p>
+            <pre><code>npm --prefix backend run maintenance -- postgres-status
+npm --prefix backend run maintenance -- migrate-postgres
+npm --prefix backend run maintenance -- games-status
+npm --prefix backend run maintenance -- migrate-games</code></pre>
+            <p>
+              <code>npm --prefix backend run maintenance --</code>는 백엔드 유지보수 도구를
+              실행합니다. 마지막 인자로 작업을 선택합니다.
+            </p>
+            <dl class="settings">
+              <div>
+                <dt><code>postgres-status</code> · 운영 DB 조회</dt>
+                <dd>
+                  <code>ConnectionStrings:Operations</code>에 연결해 현재 스키마 버전과 빌드가
+                  요구하는 버전을 보여줍니다. 스키마 변경 없이 <code>current</code> 또는
+                  <code>migration pending</code>을 표시합니다.
+                </dd>
+              </div>
+              <div>
+                <dt><code>migrate-postgres</code> · 운영 DB 적용</dt>
+                <dd>
+                  계정·맵·대회 등을 저장하는 운영 DB에 아직 적용되지 않은 스키마 변경을 순서대로
+                  적용합니다. 현재 목표는 v11입니다.
+                </dd>
+              </div>
+              <div>
+                <dt><code>games-status</code> · 게임 DB 조회</dt>
+                <dd>
+                  <code>ConnectionStrings:Games</code>에 연결해 <code>currentVersion</code>,
+                  <code>targetVersion</code>, <code>isCurrent</code>를 JSON으로 보여줍니다. 스키마
+                  변경 없이 현재 버전을 확인합니다.
+                </dd>
+              </div>
+              <div>
+                <dt><code>migrate-games</code> · 게임 DB 적용</dt>
+                <dd>
+                  경기·턴·결과를 저장하는 게임 DB에 아직 적용되지 않은 스키마 변경을 순서대로
+                  적용합니다. 현재 목표는 v3입니다.
+                </dd>
+              </div>
+            </dl>
+            <p class="note">
+              적용 후 <code>postgres-status</code>에서 v11과 <code>current</code>,
+              <code>games-status</code>에서 v3과 <code>isCurrent: true</code>를 확인합니다. 빈
+              DB에서는 마이그레이션 명령이 초기 스키마부터 생성합니다.
+            </p>
+            <p>
+              <code>backend/.env</code>에 <code>Backend__OperationsStore=postgresql</code>,
+              <code>Backend__GameStore=postgresql</code>을 설정합니다. 기존 파일 데이터는
+              <a href="game-operations-database-guide.md">이전 절차</a>로 옮깁니다. 데이터 경로는
+              <code>Backend__DataRoot</code>, <code>Backend__ExchangeRoot</code>,
+              <code>Backend__ExecutionRoot</code>로 지정할 수 있습니다.
+            </p>
+          </details>
+          <p class="note">
+            운영에서는 DB와 원문·저널 파일을 함께 백업합니다. 사내 배포에서 영속 볼륨, VPN·HTTPS와
+            Google 로그인을 확인하고 Key Vault에서 연결 문자열을 주입합니다. 서비스 개시 전
+            <a href="privacy-operations-plan.md">개인정보 운영 준비</a>를 완료합니다.
+          </p>
+        </section>
+
+        <section id="troubleshoot" aria-labelledby="troubleshoot-title">
+          <h2 id="troubleshoot-title">문제가 생기면 확인할 곳</h2>
+          <dl class="questions">
+            <div>
+              <dt>포트가 이미 사용 중입니다</dt>
+              <dd>
+                <code>EADDRINUSE</code>가 표시되면 같은 주소·포트에서 실행한 서버를 확인합니다.
+                포트를 변경할 때는 FE·BE 공개 주소와 Google 콜백도 맞춥니다.
+              </dd>
+            </div>
+            <div>
+              <dt>화면은 열리는데 API가 응답하지 않습니다</dt>
+              <dd>
+                <code>curl.exe -i http://127.0.0.1:3000/health/ready</code>에서 <code>204</code>면
+                준비 완료입니다. <code>503</code>이면 BE 상태, 내부 주소와 DB 연결을 확인합니다.
+              </dd>
+            </div>
+            <div>
+              <dt>관리자 메뉴가 보이지 않습니다</dt>
+              <dd>
+                <code>401</code> 화면에서는 다시 로그인하고 <code>403</code> 화면에서는 로그인
+                계정에 관리자 역할이 있는지 확인합니다.
+              </dd>
+            </div>
+            <div>
+              <dt>Google 콜백 주소 오류가 납니다</dt>
+              <dd>
+                브라우저의 주소, FE·BE 공개 주소, Google에 등록한 리디렉션 URI를 비교합니다. 기본
+                로컬 호스트는 <code>127.0.0.1:3000</code>입니다.
+              </dd>
+            </div>
+            <div>
+              <dt>DB 전환 후 내 코드가 보이지 않습니다</dt>
+              <dd>저장 모드와 셸 환경변수, 연결 대상 DB, 기존 데이터 이전 여부를 확인합니다.</dd>
+            </div>
+            <div>
+              <dt>저장 또는 출전 코드를 선택할 수 없습니다</dt>
+              <dd>
+                언어 활성 상태와 현재 코드 버전의 검사 결과를 확인합니다. 대회는 모집 기간과 제출
+                확정 상태도 함께 확인합니다.
+              </dd>
+            </div>
+          </dl>
+          <div class="references">
+            <a href="service-guide.md">Markdown 안내</a
+            ><a href="backend-cutover-runbook.md">기존 데이터 전환·복귀</a
+            ><a href="event-tournament-operations-runbook.md">대회 운영과 백업·복원</a>
+          </div>
+        </section>
+      </main>
+    </div>
+  </body>
+</html>

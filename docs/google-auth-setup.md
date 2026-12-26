@@ -13,7 +13,6 @@ GOOGLE_CLIENT_SECRET=콘솔에서 발급받은 클라이언트 비밀값
 GOOGLE_REDIRECT_URI=http://127.0.0.1:3000/api/auth/google/callback
 GOOGLE_ALLOWED_DOMAINS=
 GOOGLE_ALLOWED_EMAILS=
-PORT=3000
 ```
 
 FE와 BE는 각 폴더에서 `npm run build`, `npm start`를 실행한다. 인증 설정만 변경하면 BE를 재시작한다. 각 패키지는 자신의 `.env`를 읽고 기존 셸 변수를 우선한다. [빌드와 실행](build-and-run.md)
@@ -42,7 +41,7 @@ Google 콘솔의 웹 클라이언트에 승인된 리디렉션 URI를 **동일�
 
 Google 계정은 이메일이 같은 목업 계정과 자동 병합하지 않는다. 기존 목업 관리자와 같은 이메일로 로그인해도 새 Google 계정은 일반 사용자다. 기존 계정의 데이터·권한을 유지하려면 별도의 명시적 신원 이관 절차가 필요하며 현재 공개 계정 연결 API는 제공하지 않는다. 초기 관리자 정보는 계속 로컬 계정 메타데이터에 보관하며 저장소에 관리자 이메일을 추가하지 않는다.
 
-Google 모드의 `admin:bootstrap`은 먼저 로그인하여 등록된 Google 계정만 대상으로 한다. 기존 목업 관리자가 있으면 같은 이메일이라는 이유로 성공 처리하지 않는다. 관리자 접근 복구가 필요하면 서버를 중지하고 `npm run admin:grant -- --list --email <이메일>`에서 Google 계정의 ID를 확인한 다음 `npm run admin:grant -- --user-id <계정 ID>`로 해당 계정만 승격한다. 기존 목업 계정과 데이터는 그대로 유지한다. [유지보수 명령 안내](local-authoring.md)를 참고한다.
+Google 모드의 `admin:bootstrap`은 먼저 로그인하여 등록된 Google 계정만 대상으로 한다. 활성 목업 관리자가 있는 저장소에서 Google 계정을 승격하려면, 대상 Google 계정으로 로그인한 브라우저에서 `/api/session`의 `user.id`를 확인한다. 운영 API를 중지한 뒤 저장소 루트에서 `npm --prefix backend run admin:grant -- <계정 ID>`를 실행한다. [서비스 사용·설정 안내](service-guide.md#첫-관리자-등록)를 참고한다.
 
 ## 네트워크와 배포 경계
 

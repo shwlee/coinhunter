@@ -1,6 +1,6 @@
 # Coin Hunter
 
-FE와 BE는 각각의 npm 패키지와 실행 진입점을 사용합니다. [폴더 구조](docs/project-layout.md) · [빌드와 실행](docs/build-and-run.md) · [기존 데이터 전환·복귀](docs/backend-cutover-runbook.md)
+FE와 BE는 각각의 npm 패키지와 실행 진입점을 사용합니다. 서비스 사용·설정 안내는 [HTML 도식](docs/service-guide.html)과 [Markdown](docs/service-guide.md)으로 제공됩니다. [폴더 구조](docs/project-layout.md) · [빌드와 실행](docs/build-and-run.md) · [기존 데이터 전환·복귀](docs/backend-cutover-runbook.md)
 
 사용자 알고리즘으로 코인을 수집하는 웹 게임. **전략·프롬프트 생성 → 외부 AI에서 코드 작성 → 가져오기·검사·테스트 → 저장·경기**와 직접 JavaScript 파일 업로드 플레이를 제공합니다. 게임 내 직접 AI API 연결은 제거했습니다.
 
@@ -72,9 +72,9 @@ npm run test:google-auth
 
 `verify:runtime`은 같은 PID에서 정상 → 무한 루프 → 정상 호출의 상태·시간·반환값을 출력합니다. `demo`는 화면 없이 4인 경기를 실행합니다.
 
-## 아직 구현하지 않은 기능
+## 배포 전 남은 작업
 
-프롬프트 작성 흐름·오류/결과 기반 수정 지원, 배포 환경 Google OAuth·필요한 목업 신원 이관, 운영 DB·컨테이너·사내 배포와 마지막 필수 개인정보 운영 준비가 남아 있습니다. 선택적 공유 더미·대회는 별도 범위입니다. 작업실의 계정·알고리즘·완료 경기 메타데이터는 로컬 JSON에, 코드 원문과 경기 당시 코드 사본은 별도 `.js` 파일에 유지됩니다. 게스트 원문·기록은 영구 저장하지 않으며 완료 경기의 메모리 상태는 약 5분 유지됩니다. 직접 AI 연결 확장은 필수 작업에서 제외했습니다.
+다른 사용자 알고리즘과의 대결, 이벤트전 접수·경기·관전·리플레이는 로컬에서 사용할 수 있습니다. 운영 환경의 Google OAuth와 DB 연결, 컨테이너·사내 배포 및 배포 전 마지막 필수 개인정보 운영 준비가 남아 있습니다. [이벤트전 운영 절차](docs/event-tournament-operations-runbook.md) · [개인정보 운영 준비](docs/privacy-operations-plan.md)
 
 ## 문서
 
