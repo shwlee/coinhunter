@@ -1799,22 +1799,15 @@ footer > span:last-child {
   background: radial-gradient(ellipse at center, #25364af0, #0c1420ee 75%);
   backdrop-filter: blur(2px);
 }
-.show-results #play-again {
-  padding: 12px 28px;
-  background: var(--accent);
-  color: #172415;
-  border: 0;
-  font-weight: 700;
-}
 .result-actions {
   display: flex;
+  flex-wrap: wrap;
   justify-content: center;
   align-items: center;
   gap: 10px;
   width: 100%;
 }
-.result-actions #play-again,
-.result-actions #analysis-toggle {
+.result-actions button {
   width: auto;
   margin: 0;
   white-space: nowrap;
@@ -1873,8 +1866,7 @@ footer > span:last-child {
   .result-actions {
     gap: 8px;
   }
-  .result-actions #analysis-toggle,
-  .result-actions #play-again {
+  .result-actions button {
     padding: 10px 12px;
     font-size: 12px;
   }
@@ -1906,7 +1898,19 @@ footer > span:last-child {
 .arena-overlay.counting-down > :not(.start-countdown) {
   display: none !important;
 }
-.arena-overlay.preparing-match > :is(#arena-message, #setup-form) {
+.arena-overlay.preparing-match {
+  background: #0c1420;
+  backdrop-filter: none;
+}
+.arena-overlay.preparing-match
+  > :is(
+    #arena-message,
+    #setup-form,
+    #result-podium,
+    #result-analysis,
+    #result-actions,
+    #replay-hint
+  ) {
   visibility: hidden;
 }
 .arena-overlay.preparing-match #match-loading {

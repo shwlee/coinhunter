@@ -95,6 +95,7 @@ let maps = [],
   refreshLibrary = async () => {},
   game = null,
   matchId = null,
+  lastMatchSettings = null,
   events = null,
   lastLogKey = '',
   busy = false;
@@ -118,6 +119,7 @@ function active() {
 }
 const matchMode = () => $('match-mode').value;
 const isDuel = () => matchMode() !== 'practice';
+const selectedMap = () => maps.find((map) => map.id === $('map-select').value);
 let registeredOpponents = [];
 let loadingOpponents = false;
 let opponentLoadError = '';
@@ -143,8 +145,9 @@ function controls() {
       location.origin,
     );
   $('start-button').disabled =
-    !filesReady() || !charactersReady || setupStep !== 'position' || busy || active();
+    !filesReady() || !charactersReady || !selectedMap() || setupStep !== 'position' || locked;
   $('start-button').textContent = busy ? '준비 중…' : testMode ? '테스트 시작 →' : '게임 시작 →';
+  $('rematch').disabled = locked;
   $('stop-button').hidden = !active();
   $('registered-select').disabled = locked || loadingOpponents;
   $('registered-refresh').disabled = locked || loadingOpponents;
@@ -238,13 +241,7 @@ function showSetupStep(step) {
   updateArenaHeading();
   $('setup-form').hidden = false;
   showSetupProgress(step);
-  $('play-again').hidden = true;
-  $('replay-hint').hidden = true;
-  $('result-podium').hidden = true;
-  $('result-actions').hidden = true;
-  $('result-analysis').hidden = true;
-  analysisOpen = false;
-  $('arena-overlay').classList.remove('show-results');
+  hideMatchResults();
   const currentStep = setupSteps.indexOf(step);
   for (const name of setupSteps) $(`${name}-step`).hidden = name !== step;
   const corners = isDuel() ? [selectedStartSlot, 3 - selectedStartSlot] : [selectedStartSlot];
@@ -272,11 +269,18 @@ function showSetupStep(step) {
   }
   controls();
 }
+function hideMatchResults() {
+  for (const id of ['result-actions', 'result-podium', 'result-analysis', 'replay-hint'])
+    $(id).hidden = true;
+  analysisOpen = false;
+  $('arena-overlay').classList.remove('show-results');
+}
 $('play-again').addEventListener('click', () => {
   if (busy || active()) return;
   events?.close();
   events = null;
   matchId = null;
+  lastMatchSettings = null;
   sessionStorage.removeItem(matchStorageKey);
   setError('');
   renderLogs([]);
@@ -286,7 +290,7 @@ $('play-again').addEventListener('click', () => {
   $(codeInputMode === 'saved' ? 'choose-saved-code' : 'choose-local-code').focus();
 });
 $('analysis-toggle').addEventListener('click', () => {
-  if (game?.status !== 'finished' || finishStage !== 'results') return;
+  if (busy || game?.status !== 'finished' || finishStage !== 'results') return;
   analysisOpen = !analysisOpen;
   renderInfo();
   if (analysisOpen) $('result-analysis').focus();
@@ -483,11 +487,16 @@ $('match-mode').addEventListener('change', () => {
   controls();
   if (matchMode() === 'public-duel') void refreshOpponents();
 });
-$('map-select').addEventListener('change', preview);
+$('map-select').addEventListener('change', () => preview());
 
-function preview() {
-  const map = maps.find((map) => map.id === $('map-select').value);
-  if (!map) return;
+function preview(map = selectedMap()) {
+  if (!map) {
+    game = null;
+    presentation.reset();
+    $('rank-panel').hidden = true;
+    showSetupStep('file');
+    return;
+  }
   clearTimeout(finishTimer);
   finishTimer = null;
   finishStage = null;
@@ -567,24 +576,68 @@ cancelPreparation.addEventListener('click', () => {
   if (!preparation || preparation.signal.aborted) return;
   cancelPreparation.disabled = true;
   loadingTitle.textContent = '게임 준비를 취소하고 있습니다';
-  loadingMessage.textContent = '시작 위치 선택으로 돌아가는 중입니다.';
+  loadingMessage.textContent =
+    game?.status === 'finished'
+      ? '이전 경기 결과로 돌아가는 중입니다.'
+      : '시작 위치 선택으로 돌아가는 중입니다.';
   preparation.abort();
 });
 
-$('setup-form').addEventListener('submit', async (event) => {
+$('setup-form').addEventListener('submit', (event) => {
   event.preventDefault();
-  if (!filesReady() || !charactersReady || setupStep !== 'position' || busy || active()) return;
-  busy = true;
+  const map = selectedMap();
+  if (!map || !filesReady() || !charactersReady || setupStep !== 'position' || busy || active())
+    return;
   if (testMode) {
     const playable = CHARACTERS.filter((character) => character.playable);
     selectedCharacter = playable[Math.floor(Math.random() * playable.length)].id;
   }
+  const mode = testMode ? 'practice' : matchMode();
+  const opponent = mode === 'public-duel' ? selectedOpponent() : null;
+  const options = {
+    characterId: selectedCharacter,
+    language: sourceLanguage,
+    startSlot: selectedStartSlot,
+    mapId: map.id,
+    mapRevision: map.revision,
+    mode,
+    workbenchTest: testMode || undefined,
+    opponentHistoryId: mode === 'duel' ? historyId : undefined,
+    opponentRegistrationId: opponent?.id,
+    opponentRegistrationVersion: opponent?.revision,
+    dummyCount: testMode ? 0 : Number($('dummy-count').value),
+    blackMatter: !testMode && $('black-matter').checked,
+    destroyWalls: !testMode && $('destroy-walls').checked,
+  };
+  void startMatch({
+    map,
+    options,
+    selected: savedAlgorithm,
+    source: savedAlgorithm ? null : source,
+  });
+});
+
+$('rematch').addEventListener('click', () => {
+  if (
+    busy ||
+    testMode ||
+    game?.status !== 'finished' ||
+    finishStage !== 'results' ||
+    !lastMatchSettings
+  )
+    return;
+  void startMatch(lastMatchSettings, true);
+});
+
+async function startMatch(settings, rematch = false) {
+  const { map, options, selected, source: matchSource } = settings;
+  busy = true;
   controls();
   setError('');
   events?.close();
   const overlay = $('arena-overlay');
   overlay.classList.add('preparing-match');
-  showSetupProgress('start');
+  if (!rematch) showSetupProgress('start');
   $('match-loading').hidden = false;
   const controller = new AbortController();
   preparation = controller;
@@ -598,26 +651,10 @@ $('setup-form').addEventListener('submit', async (event) => {
   showLoadingProgress(0);
   cancelPreparation.focus();
   const stopWatching = watchPreparation(requestKey, controller.signal);
-  const selected = savedAlgorithm;
   let preparedId;
   let chooseAgain = false;
+  let returnToSetup = false;
   try {
-    const options = {
-      characterId: selectedCharacter,
-      language: sourceLanguage,
-      startSlot: selectedStartSlot,
-      mapId: $('map-select').value,
-      mode: testMode ? 'practice' : matchMode(),
-      workbenchTest: testMode || undefined,
-      opponentHistoryId: !testMode && matchMode() === 'duel' ? historyId : undefined,
-      opponentRegistrationId:
-        !testMode && matchMode() === 'public-duel' ? selectedOpponent()?.id : undefined,
-      opponentRegistrationVersion:
-        !testMode && matchMode() === 'public-duel' ? selectedOpponent()?.revision : undefined,
-      dummyCount: testMode ? 0 : Number($('dummy-count').value),
-      blackMatter: !testMode && $('black-matter').checked,
-      destroyWalls: !testMode && $('destroy-walls').checked,
-    };
     const prepared = await api(
       '/api/matches/prepare',
       selected
@@ -639,7 +676,7 @@ $('setup-form').addEventListener('submit', async (event) => {
               'X-Coinhunter-Options': JSON.stringify(options),
               'Idempotency-Key': requestKey,
             },
-            body: source,
+            body: matchSource,
           },
     );
     stopWatching();
@@ -658,6 +695,12 @@ $('setup-form').addEventListener('submit', async (event) => {
     $('setup-progress').hidden = true;
     if (!testMode) {
       countdownPlayers = prepared.players;
+      if (rematch) {
+        hideMatchResults();
+        setupStep = 'position';
+        preview(map);
+        renderLogs([]);
+      }
       overlay.classList.add('counting-down');
       renderInfo();
       drawBoard();
@@ -671,6 +714,7 @@ $('setup-form').addEventListener('submit', async (event) => {
     overlay.hidden = true;
     await api(`/api/matches/${preparedId}/start`, { method: 'POST' });
     matchId = preparedId;
+    lastMatchSettings = testMode ? null : settings;
     sessionStorage.setItem(matchStorageKey, matchId);
     connect();
   } catch (error) {
@@ -680,6 +724,8 @@ $('setup-form').addEventListener('submit', async (event) => {
       countdownPlayers = null;
       renderInfo();
     }
+    const returningToResults = rematch && game?.status === 'finished';
+    returnToSetup = rematch && !returningToResults;
     if (controller.signal.aborted) {
       try {
         await api(`/api/matches/prepare/${requestKey}`, { method: 'DELETE' });
@@ -687,11 +733,14 @@ $('setup-form').addEventListener('submit', async (event) => {
         setError('게임 준비 취소를 확인하지 못했습니다. 잠시 후 다시 시도하세요.');
       }
     } else {
-      showSetupProgress(setupStep);
+      if (!returningToResults) showSetupProgress(setupStep);
       if (error.code === 'opponent_unavailable') {
         $('registered-select').value = '';
-        showSetupStep('file');
-        void refreshOpponents().then(() => $('registered-select').focus());
+        if (!returningToResults) {
+          setupStep = 'file';
+          returnToSetup = true;
+        }
+        void refreshOpponents();
       }
       chooseAgain =
         Boolean(selected) &&
@@ -699,7 +748,26 @@ $('setup-form').addEventListener('submit', async (event) => {
       if (chooseAgain) {
         clearSelectedCode();
         fileValidation(error.message, true);
-      } else setError(error.message);
+      }
+      if (!chooseAgain || returningToResults) {
+        setError(
+          returningToResults && error.code === 'match_map_changed'
+            ? `${error.message} ‘다시 플레이’에서 맵을 확인할 수 있습니다.`
+            : error.message,
+        );
+      }
+      if (error.code === 'match_map_changed') {
+        try {
+          await refreshMaps();
+          if (!returningToResults) {
+            setupStep = 'settings';
+            preview();
+            returnToSetup = true;
+          }
+        } catch {
+          // Keep the admission error visible if published maps cannot be refreshed.
+        }
+      }
       if (preparedId)
         void fetch(`/api/matches/${preparedId}`, { method: 'DELETE' }).catch(() => {});
     }
@@ -709,17 +777,21 @@ $('setup-form').addEventListener('submit', async (event) => {
     $('start-countdown').hidden = true;
     overlay.classList.remove('preparing-match', 'counting-down');
     busy = false;
-    if (chooseAgain) {
+    if (rematch && game?.status === 'finished') {
+      controls();
+      $('rematch').focus();
+    } else if (chooseAgain) {
       showSetupStep('file');
       $('choose-saved-code').focus();
       void refreshLibrary().catch((error) => setError(error.message));
     } else {
+      if (returnToSetup) showSetupStep(setupStep);
       if (controller.signal.aborted) showSetupProgress(setupStep);
       controls();
       if (controller.signal.aborted) $('start-button').focus();
     }
   }
-});
+}
 
 function connect() {
   events?.close();
@@ -846,6 +918,7 @@ function renderInfo() {
       else renderPodium($('result-podium'), game.players);
     }
     $('setup-form').hidden = true;
+    $('rematch').hidden = showingMessage || !lastMatchSettings;
     $('play-again').hidden = showingMessage;
     $('replay-hint').hidden = showingMessage;
     const message = $('arena-message');
@@ -1177,16 +1250,17 @@ try {
 } catch {
   $('character-load-status').textContent = '게임 이미지를 불러오지 못했습니다. 새로고침해 주세요.';
 }
+async function refreshMaps() {
+  const { maps: published } = await api('/api/maps');
+  maps = published;
+  const select = $('map-select');
+  const selectedId = select.value;
+  select.replaceChildren(...maps.map((map) => new Option(map.name, map.id)));
+  if (maps.some((map) => map.id === selectedId)) select.value = selectedId;
+}
+
 try {
-  const response = await fetch('/api/maps');
-  const data = await response.json();
-  maps = data.maps;
-  for (const map of maps) {
-    const option = document.createElement('option');
-    option.value = map.id;
-    option.textContent = map.name;
-    $('map-select').append(option);
-  }
+  await refreshMaps();
   preview();
   const previous = sessionStorage.getItem(matchStorageKey);
   if (previous) {

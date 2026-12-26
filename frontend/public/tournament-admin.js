@@ -58,7 +58,8 @@ let state,
   bracketPreview,
   operationPage = 1,
   operationRequest,
-  qualificationPage = 0;
+  qualificationPage = 0,
+  renameTarget;
 const date = (value) => new Date(value).toLocaleString('ko-KR');
 const local = (value) => {
   const d = new Date(value);
@@ -217,16 +218,20 @@ $('hide-banner').onclick = async () => {
     error(e);
   }
 };
-function mapOptions(select, assigned) {
+const assignmentMapValue = (a) => `${a.mapId}:${a.revision}`;
+const draftMapValue = (map) => `${map.id}:${map.draftRevision}`;
+function mapOptions(select, assignments = [], selected = select.value) {
   select.replaceChildren(new Option('맵 선택', ''));
   for (const m of state.maps)
-    select.add(new Option(`${m.name} · v${m.draftRevision}`, `${m.id}:${m.draftRevision}`));
-  if (assigned) {
-    const value = `${assigned.mapId}:${assigned.revision}`;
-    if (![...select.options].some((o) => o.value === value))
-      select.add(new Option(`기존 배정 · v${assigned.revision}`, value));
-    select.value = value;
+    select.add(new Option(`${m.name} · v${m.draftRevision}`, draftMapValue(m)));
+  for (const assigned of assignments) {
+    const value = assignmentMapValue(assigned);
+    if (![...select.options].some((option) => option.value === value)) {
+      const name = state.maps.find((m) => m.id === assigned.mapId)?.name || '기존 맵';
+      select.add(new Option(`${name} · 배정 v${assigned.revision}`, value));
+    }
   }
+  if ([...select.options].some((option) => option.value === selected)) select.value = selected;
 }
 function scheduleRow(round, kind, leg, assigned) {
   const tr = node('tr');
@@ -246,7 +251,10 @@ function scheduleRow(round, kind, leg, assigned) {
   } else rcell.textContent = roundLabel;
   const mapSelect = node('select');
   mapSelect.className = 'assigned-map';
-  mapOptions(mapSelect, assigned);
+  if (assigned) {
+    mapSelect.dataset.assignedMap = assignmentMapValue(assigned);
+    mapOptions(mapSelect, [assigned], mapSelect.dataset.assignedMap);
+  } else mapOptions(mapSelect);
   const mapCell = node('td');
   mapCell.append(mapSelect);
   const flag = (className, checked) => {
@@ -349,6 +357,100 @@ function renderTests(tests = state.tests) {
     );
   if (tests.some((t) => t.executionId === current)) $('test-history').value = current;
 }
+function renderPrivateMaps() {
+  const list = $('private-maps');
+  list.replaceChildren();
+  for (const map of state.maps) {
+    const card = node('div', undefined, 'event-card');
+    const actions = node('div', undefined, 'event-actions');
+    const rename = node('button', '이름 변경', 'secondary');
+    rename.type = 'button';
+    rename.dataset.renameMap = map.id;
+    rename.setAttribute('aria-label', `${map.name} 이름 변경`);
+    rename.hidden = (competition ?? state.competition).settingsLocked;
+    rename.onclick = () => {
+      if (busy) return;
+      renameTarget = map;
+      $('rename-map-name').value = map.name;
+      renameError('');
+      $('rename-map-dialog').showModal();
+      $('rename-map-name').select();
+    };
+    actions.append(
+      anchor(
+        '편집',
+        `/admin/tournaments/${eventId}/maps/editor?mapId=${encodeURIComponent(map.id)}`,
+      ),
+      rename,
+    );
+    card.append(
+      node('h2', map.name),
+      node('p', `${map.columns} × ${map.rows} · v${map.draftRevision}`),
+      actions,
+    );
+    list.append(card);
+  }
+  if (!state.maps.length) list.append(node('p', '저장된 전용 맵이 없습니다.'));
+}
+function renameError(message) {
+  const status = $('rename-map-error');
+  status.textContent = message;
+  status.hidden = !message;
+}
+$('cancel-map-rename').onclick = () => $('rename-map-dialog').close();
+$('rename-map-dialog').addEventListener('cancel', (event) => {
+  if (busy) event.preventDefault();
+});
+$('rename-map-dialog').addEventListener('close', () => {
+  renameTarget = null;
+});
+$('rename-map-form').onsubmit = async (event) => {
+  event.preventDefault();
+  if (busy || !renameTarget) return;
+  const name = $('rename-map-name').value.trim();
+  if (!name) {
+    renameError('맵 이름을 입력하세요.');
+    $('rename-map-name').focus();
+    return;
+  }
+  const previous = renameTarget;
+  busy = true;
+  renameError('');
+  for (const control of event.currentTarget.elements) control.disabled = true;
+  try {
+    const result = await api(`${path(eventId)}/maps/${encodeURIComponent(previous.id)}/name`, {
+      method: 'PUT',
+      body: JSON.stringify({ name, expectedRevision: previous.draftRevision }),
+    });
+    if (state.revision === result.previousEventRevision) state.revision = result.revision;
+    const renamed = result.map;
+    state.maps = state.maps.map((map) =>
+      map.id === renamed.id && map.draftRevision <= renamed.draftRevision ? renamed : map,
+    );
+    // Keep unsaved schedule fields and the versions already pinned to saved assignments.
+    for (const select of document.querySelectorAll('#schedule-rows .assigned-map, #test-map')) {
+      const assignments =
+        select.id === 'test-map'
+          ? state.assignments
+          : state.assignments.filter((a) => assignmentMapValue(a) === select.dataset.assignedMap);
+      const selection = select.value;
+      const wasUnassignedDraft =
+        selection === draftMapValue(previous) &&
+        !assignments.some((a) => assignmentMapValue(a) === selection);
+      mapOptions(select, assignments, wasUnassignedDraft ? draftMapValue(renamed) : selection);
+    }
+    $('rename-map-dialog').close();
+    renderPrivateMaps();
+    document.querySelector(`[data-rename-map="${CSS.escape(renamed.id)}"]`)?.focus();
+    message('맵 이름을 저장했습니다.');
+    void refreshCompetition().catch(error);
+  } catch (e) {
+    renameError(e.message);
+  } finally {
+    busy = false;
+    for (const control of $('rename-map-form').elements) control.disabled = false;
+  }
+};
 function renderDetail() {
   $('page-title').textContent = state.summary.name;
   $('back-link').href = '/admin/tournaments';
@@ -361,17 +463,7 @@ function renderDetail() {
   for (const id of ['maps-panel', 'schedule-panel', 'participants-panel', 'test-panel'])
     $(id).hidden = false;
   $('new-map').href = `/admin/tournaments/${eventId}/maps/editor`;
-  $('private-maps').replaceChildren();
-  for (const m of state.maps) {
-    const card = node('div', undefined, 'event-card');
-    card.append(
-      node('h2', m.name),
-      node('p', `${m.columns} × ${m.rows} · v${m.draftRevision}`),
-      anchor('편집', `/admin/tournaments/${eventId}/maps/editor?mapId=${encodeURIComponent(m.id)}`),
-    );
-    $('private-maps').append(card);
-  }
-  if (!state.maps.length) $('private-maps').append(node('p', '저장된 전용 맵이 없습니다.'));
+  renderPrivateMaps();
   renderSchedule();
   $('participants').replaceChildren();
   for (const p of state.participants) {
@@ -394,16 +486,7 @@ function renderDetail() {
       ? '8명 미만으로 미개최 처리됩니다.'
       : '접수 마감 · 출전본 확정'
     : '마감 시 제출된 출전본이 확정됩니다.';
-  const map = $('test-map').value;
-  mapOptions($('test-map'));
-  for (const assigned of state.assignments) {
-    const value = `${assigned.mapId}:${assigned.revision}`;
-    if (![...$('test-map').options].some((option) => option.value === value)) {
-      const name = state.maps.find((m) => m.id === assigned.mapId)?.name || '배정 맵';
-      $('test-map').add(new Option(`${name} · 배정 v${assigned.revision}`, value));
-    }
-  }
-  if ([...$('test-map').options].some((o) => o.value === map)) $('test-map').value = map;
+  mapOptions($('test-map'), state.assignments);
   const code = $('test-code').value;
   $('test-code').replaceChildren(new Option('코드 선택', ''));
   for (const c of codes) $('test-code').add(new Option(`${c.name} · v${c.revision}`, c.id));
@@ -511,8 +594,12 @@ async function refreshOperations() {
               `${statusNames[item.state] || item.state}${item.connectionRetryPending ? ' · 재연결 대기' : ''}`,
               [
                 mainReason(item.reviewReason || item.reason),
-                ...(item.initializationFailures || []).map((p) => `${p.nickname} · 초기화 실패 (${p.reason})`),
-              ].filter(Boolean).join(' / ') || '—',
+                ...(item.initializationFailures || []).map(
+                  (p) => `${p.nickname} · 초기화 실패 (${p.reason})`,
+                ),
+              ]
+                .filter(Boolean)
+                .join(' / ') || '—',
               `${date(item.reservedAt)}${item.retryAfter ? ` / ${date(item.retryAfter)}` : ''}`,
               item.resultVersion == null
                 ? '—'
@@ -596,7 +683,9 @@ function renderQualificationRanking() {
     for (const value of [
       row.rank,
       row.nickname,
-      row.initializationFailure ? `${row.score} · 초기화 실패 (${row.initializationFailure})` : row.score,
+      row.initializationFailure
+        ? `${row.score} · 초기화 실패 (${row.initializationFailure})`
+        : row.score,
       row.selected ? '본선 진출' : '탈락',
       row.timingNs == null ? '—' : `${(row.timingNs / 1000000).toFixed(6)} ms`,
       row.submissionOrder ?? '—',
@@ -670,7 +759,12 @@ function renderMainProgress(card, progress) {
     if (fixture.players?.length) {
       const list = node('ul');
       for (const player of [...fixture.players].sort((a, b) => b.score - a.score))
-        list.append(node('li', `${player.name}${player.bot ? ' (봇)' : ''} · ${player.score}점${player.initializationFailure ? ` · 초기화 실패 (${player.initializationFailure})` : ''}`));
+        list.append(
+          node(
+            'li',
+            `${player.name}${player.bot ? ' (봇)' : ''} · ${player.score}점${player.initializationFailure ? ` · 초기화 실패 (${player.initializationFailure})` : ''}`,
+          ),
+        );
       card.append(list);
     }
   }
@@ -704,6 +798,8 @@ function renderBracket(groups, progress = []) {
 function renderCompetition(value) {
   if (competition && value.expectedRevision < competition.expectedRevision) return;
   competition = value;
+  for (const button of $('private-maps').querySelectorAll('[data-rename-map]'))
+    button.hidden = value.settingsLocked;
   if (bracketPreview && bracketPreview.expectedRevision !== value.expectedRevision)
     bracketPreview = null;
   $('competition-panel').hidden = false;

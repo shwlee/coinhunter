@@ -427,10 +427,15 @@ public sealed class TournamentEventService(ITournamentStore store, TournamentCoo
         return new { map, state = MapSummary(map) };
     }
 
-    public Task<object> SaveMap(Guid id, string? mapId, JsonObject input, CancellationToken token) => store.ChangeAsync<object>(id, state =>
+    private static void RequireMapEditing(TournamentState state)
     {
         TournamentEventTransitions.Event(state);
         Require(state.Bracket is null && !state.Attempts.Any(a => a.Purpose == "official"), "대진 확정 또는 공식 경기 시작 후 전용 맵을 편집할 수 없습니다.", 409);
+    }
+
+    public Task<object> SaveMap(Guid id, string? mapId, JsonObject input, CancellationToken token) => store.ChangeAsync<object>(id, state =>
+    {
+        RequireMapEditing(state);
         var previous = mapId is null ? null : PrivateMap(state, mapId);
         Require(previous is null || input.Int("expectedRevision", -1) == previous.Int("revision"), "맵 버전이 변경되었습니다.", 409);
         var map = new JsonObject { ["schemaVersion"] = 1, ["id"] = mapId ?? "event-map-" + Guid.NewGuid().ToString("N"),
@@ -442,6 +447,24 @@ public sealed class TournamentEventService(ITournamentStore store, TournamentCoo
         state.PrivateMaps.Add(map);
         state.EventRevision++;
         return new { map, state = MapSummary(map) };
+    }, token);
+
+    public Task<object> RenameMap(Guid id, string mapId, JsonObject input, CancellationToken token) => store.ChangeAsync<object>(id, state =>
+    {
+        RequireMapEditing(state);
+        var map = PrivateMap(state, mapId);
+        var revision = map.Int("revision");
+        Require(input.Int("expectedRevision", -1) == revision, "맵 버전이 변경되었습니다. 대회 관리 화면을 새로고침해 주세요.", 409);
+        var name = input.Text("name").Trim();
+        var previousEventRevision = state.EventRevision;
+        if (name != map.Text("name"))
+        {
+            map["name"] = name;
+            map["revision"] = revision + 1;
+            MapRules.Validate(map, content, false);
+            state.EventRevision++;
+        }
+        return new { map = MapSummary(map), previousEventRevision, revision = state.EventRevision };
     }, token);
 
     private MapSnapshot Snapshot(JsonObject map)

@@ -104,6 +104,37 @@ try {
   const parsedMapUrl = new URL(mapUrl);
   assert.match(parsedMapUrl.searchParams.get('mapId'), /^event-map-[a-f0-9]{32}$/);
   const mapDestination = parsedMapUrl.pathname + parsedMapUrl.search;
+  await admin.locator('.map-heading a').click();
+  await admin.waitForURL(eventUrl);
+  await admin.locator('#private-maps').getByText('Private browser map').waitFor();
+  const regular = admin.locator(
+    '#schedule-rows tr[data-round="round16"][data-kind="regular"] select.assigned-map',
+  );
+  await regular.selectOption({ index: 1 });
+  await admin.locator('#schedule-form button[type=submit]').click();
+  await admin.getByText('차전별 맵 배정을 저장했습니다.').waitFor();
+  const assignedMap = await regular.inputValue();
+  const nextGame = admin.locator('#schedule-rows tr[data-round="quarterfinal"][data-leg="1"]');
+  await nextGame.locator('input.black').check();
+  await admin.selectOption('#test-map', assignedMap);
+  const renameButton = admin.getByRole('button', { name: 'Private browser map 이름 변경' });
+  await renameButton.click();
+  assert.equal(await admin.locator('#rename-map-name').inputValue(), 'Private browser map');
+  await admin.fill('#rename-map-name', 'Renamed browser map');
+  await admin.click('#save-map-name');
+  await admin.locator('#rename-map-dialog').waitFor({ state: 'hidden' });
+  await admin.locator('#private-maps').getByText('Renamed browser map', { exact: true }).waitFor();
+  assert.equal(await regular.inputValue(), assignedMap);
+  assert.equal(
+    await regular.locator('option:checked').textContent(),
+    'Renamed browser map · 배정 v1',
+  );
+  assert.equal(await nextGame.locator('input.black').isChecked(), true);
+  assert.equal(await admin.locator('#test-map').inputValue(), assignedMap);
+  assert.equal(
+    await admin.locator('#test-map option:checked').textContent(),
+    'Renamed browser map · 배정 v1',
+  );
   const mapContext = await browser.newContext();
   const mapPage = await mapContext.newPage();
   assert.equal((await mapPage.goto(mapUrl)).status(), 401);
@@ -116,7 +147,10 @@ try {
     await mapPage.selectOption('#identity', 'admin@company.test');
     await mapPage.click('#authenticate');
     await mapPage.waitForURL(mapUrl);
-    await mapPage.locator('#map-identity').getByText('Private browser map · v1').waitFor();
+    await mapPage
+      .locator('#map-identity')
+      .filter({ hasText: 'Renamed browser map · v2' })
+      .waitFor();
     if (attempt === 0) {
       await mapPage.bringToFront();
       assert.equal(
@@ -127,15 +161,6 @@ try {
   }
   await mapContext.close();
   await admin.bringToFront();
-  await admin.locator('.map-heading a').click();
-  await admin.waitForURL(eventUrl);
-  await admin.locator('#private-maps').getByText('Private browser map').waitFor();
-  const regular = admin.locator(
-    '#schedule-rows tr[data-round="round16"][data-kind="regular"] select.assigned-map',
-  );
-  await regular.selectOption({ index: 1 });
-  await admin.locator('#schedule-form button[type=submit]').click();
-  await admin.getByText('차전별 맵 배정을 저장했습니다.').waitFor();
   await admin.click('#publish');
   await admin.getByText('대회를 게시했습니다.').waitFor();
   await admin.click('#public-link');
@@ -278,7 +303,7 @@ try {
   await user.click('#confirm-code');
   await user.getByText('출전 코드를 확정했습니다.').waitFor();
   assert.equal(await user.locator('#submit-form').isVisible(), false);
-  assert.equal(await user.locator('#event-detail').getByText('Private browser map').count(), 0);
+  assert.equal(await user.locator('#event-detail').getByText('Renamed browser map').count(), 0);
 
   // Populate additional frozen entrants in the isolated integration store.
   // The actual browser submission above supplies the verified source fixture.

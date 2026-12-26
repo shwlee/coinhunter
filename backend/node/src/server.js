@@ -359,6 +359,21 @@ export function createGameServer({
           return;
         }
         const map = maps.getPublished(input.mapId);
+        if (input.mapRevision != null) {
+          if (!Number.isInteger(input.mapRevision) || input.mapRevision < 1) {
+            json(response, 400, { error: '맵 버전을 확인하세요.' });
+            return;
+          }
+          if (!map || map.revision !== input.mapRevision) {
+            json(response, map ? 409 : 404, {
+              error: map
+                ? '게시된 맵이 변경되었습니다. 최신 맵을 선택하세요.'
+                : '선택한 맵이 게시 목록에서 제외되었습니다. 다른 맵을 선택하세요.',
+              code: 'match_map_changed',
+            });
+            return;
+          }
+        }
         if (
           !map ||
           !Number.isInteger(input.dummyCount) ||

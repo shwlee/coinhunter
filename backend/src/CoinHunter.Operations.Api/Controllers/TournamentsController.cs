@@ -184,6 +184,10 @@ public sealed class TournamentsController(SessionService sessions, TournamentEve
     public async Task<IActionResult> SaveMap(Guid id, string? mapId = null)
     { await Admin(); return Ok(await events.SaveMap(id, mapId, await RequestInput.Json(Request), Token)); }
 
+    [HttpPut("/api/admin/tournaments/{id:guid}/maps/{mapId}/name")]
+    public async Task<IActionResult> RenameMap(Guid id, string mapId)
+    { await Admin(); return Ok(await events.RenameMap(id, mapId, await RequestInput.Json(Request, 4096), Token)); }
+
     public sealed record ScheduleRequest(long ExpectedRevision, TournamentMapAssignmentRequest[] Assignments);
     [HttpPut("/api/admin/tournaments/{id:guid}/schedule")]
     public async Task<IActionResult> Schedule(Guid id)

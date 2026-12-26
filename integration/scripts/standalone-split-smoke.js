@@ -136,10 +136,25 @@ try {
   assert.equal(example.status, 200);
   const matchOptions = {
     mapId: maps.body.maps[0].id,
+    mapRevision: maps.body.maps[0].revision,
     dummyCount: 0,
     blackMatter: false,
     destroyWalls: false,
   };
+  const staleMap = await request(ports.frontend, '/api/matches/prepare', {
+    method: 'POST',
+    headers: {
+      cookie,
+      'content-type': 'text/plain',
+      'x-coinhunter-options': JSON.stringify({
+        ...matchOptions,
+        mapRevision: matchOptions.mapRevision + 1,
+      }),
+    },
+    body: example.text,
+  });
+  assert.equal(staleMap.status, 409, staleMap.text);
+  assert.equal(staleMap.body.code, 'match_map_changed');
   const game = await request(ports.frontend, '/api/matches/prepare', {
     method: 'POST',
     headers: {

@@ -199,8 +199,17 @@ internal static class TournamentEventChecks
             await Send(second, HttpMethod.Post, publicPath + $"/submissions/{changed.Text("id")}/confirm", new { }, HttpStatusCode.Conflict);
             Check((await Send(first, HttpMethod.Get, publicPath))["submission"].Bool("confirmed"), "Early confirmation did not lock the selected entry.");
 
-            await Send(owner, HttpMethod.Put, adminPath + $"/maps/{mapId}/draft", new { name = "secret-map-v2", description = "", columns = 6,
-                rows = 6, tiles = cells, settings = defaults, expectedRevision = mapRevision });
+            var namePath = adminPath + $"/maps/{mapId}/name";
+            var rename = new { name = " secret-map-v2 ", expectedRevision = mapRevision };
+            await Send(first, HttpMethod.Put, namePath, rename, HttpStatusCode.Forbidden);
+            await Send(owner, HttpMethod.Put, namePath, rename with { name = " " }, HttpStatusCode.BadRequest);
+            var renamed = await Send(owner, HttpMethod.Put, namePath, rename);
+            Check(renamed["map"].Text("id") == mapId && renamed["map"].Text("name") == "secret-map-v2" &&
+                renamed["map"].Int("draftRevision") == mapRevision + 1, "Renaming did not update the same private map draft.");
+            await Send(owner, HttpMethod.Put, namePath, rename, HttpStatusCode.Conflict);
+            var renamedMap = (await Send(owner, HttpMethod.Get, adminPath + $"/maps/{mapId}/draft"))["map"]!;
+            Check(JsonNode.DeepEquals(renamedMap["tiles"], mapReply["map"]!["tiles"]) && JsonNode.DeepEquals(renamedMap["settings"], mapReply["map"]!["settings"]) &&
+                (await store.GetAsync(id))!.Plan.Maps.Single().Map.Revision == mapRevision, "Renaming changed the terrain, settings, or the pinned assignment.");
             // Damage a different event in this isolated test store, then prove
             // reservation, polling, result adoption and registration close still work.
             var damagedPath = Path.Combine(settings.DataRoot, "tournaments", otherId.ToString("N") + ".json");

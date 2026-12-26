@@ -32,6 +32,25 @@
 .event-card + .event-card {
   margin-top: 0;
 }
+.event-dialog {
+  width: min(420px, calc(100% - 32px));
+  box-sizing: border-box;
+  color: inherit;
+}
+.event-dialog::backdrop {
+  background: #061615bb;
+}
+.event-dialog .event-actions {
+  justify-content: flex-end;
+  margin: 0;
+}
+.event-dialog h2,
+.event-dialog .event-errors {
+  margin: 0;
+}
+#private-maps h2 {
+  overflow-wrap: anywhere;
+}
 .event-link {
   display: block;
   color: inherit;

@@ -280,6 +280,21 @@
           />
         </section>
       </div>
+      <dialog
+        id="rename-map-dialog"
+        class="event-card event-dialog"
+        aria-labelledby="rename-map-title"
+      >
+        <form id="rename-map-form">
+          <h2 id="rename-map-title">맵 이름 변경</h2>
+          <label>새 맵 이름<input id="rename-map-name" maxlength="100" required autofocus /></label>
+          <p id="rename-map-error" class="event-errors" role="alert" hidden></p>
+          <div class="event-actions">
+            <button id="cancel-map-rename" class="secondary" type="button">취소</button>
+            <button id="save-map-name" type="submit">저장</button>
+          </div>
+        </form>
+      </dialog>
     </main>
   </body>
 </html>

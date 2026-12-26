@@ -98,7 +98,17 @@ public sealed class MatchService(IAccountStore store, AccountService accounts, I
                 return (existing.Text("id"), null);
             }
 
-            var map = await maps.Get(input.Text("mapId"), published: true); MapRules.Validate(map, content, true);
+            var mapRevision = input["mapRevision"] is null ? (int?)null : input.Int("mapRevision");
+            if (mapRevision is <= 0) throw new ServiceFault(400, "맵 버전을 확인하세요.");
+            JsonObject map;
+            try { map = await maps.Get(input.Text("mapId"), published: true); }
+            catch (ServiceFault fault) when (mapRevision.HasValue && fault.Status == 404)
+            {
+                throw new ServiceFault(404, "선택한 맵이 게시 목록에서 제외되었습니다. 다른 맵을 선택하세요.", "match_map_changed");
+            }
+            if (mapRevision.HasValue && map.Int("revision") != mapRevision.Value)
+                throw new ServiceFault(409, "게시된 맵이 변경되었습니다. 최신 맵을 선택하세요.", "match_map_changed");
+            MapRules.Validate(map, content, true);
             SourceReference primary;
             MatchAlgorithmSource? savedSource = null;
             string language = input.Text("language", "javascript");
